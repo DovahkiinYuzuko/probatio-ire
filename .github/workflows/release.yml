@@ -23,6 +23,7 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: true
+          cache: false
 
       - name: Run go vet
         run: go vet ./...
@@ -46,6 +47,7 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: true
+          cache: false
 
       - name: Build release archives
         shell: bash
