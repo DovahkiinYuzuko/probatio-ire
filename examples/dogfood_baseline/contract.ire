@@ -1,0 +1,59 @@
+// Probatio Ire dogfooding sample: baseline policy update gate.
+// Updates baseline_policy.json only when:
+//   1. test_report.json records status == "SUCCESS" and false_green == 0
+//   2. diff_report.json has high_count == 0, OR an explicit approval ticket is passed
+//   3. the candidate manifest SHA-256 differs from the currently pinned digest
+
+type ReportStatus = "SUCCESS" | "FAILURE" | "FALSE_GREEN"
+  accept("SUCCESS", "FAILURE", "FALSE_GREEN")
+  reject("PASS", "OK", "")
+
+type Count = int where 0..1000000
+  accept(0, 1, 42)
+  reject(-1)
+
+type SemVer = string where pattern("^(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})$")
+  accept("1.0.0", "2.3.4")
+  reject("v1.0.0", "1.0")
+
+type Sha256Hex = string where pattern("^[0-9a-f]{64}$")
+  accept("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+  reject("", "abcd", "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF")
+
+type OperatorId = string where nonempty, len(2..32), pattern("^[a-z][a-z0-9._-]{1,31}$")
+  accept("ci.bot", "yuzuko")
+  reject("", "A", "bad user")
+
+type ApprovalTicket = string where pattern("^(APR|REL|INC)-[1-9][0-9]{0,5}$")
+  accept("APR-101", "REL-42", "INC-7")
+  reject("APR-0", "JIRA-9", "")
+
+type LogFileName = string where nonempty, len(1..128)
+  accept("test_SUCCESS_20261213.log")
+  reject("")
+
+schema TestReport @ "test_report.json" {
+  status: ReportStatus
+  false_green: Count
+  passed: Count
+  log_file: LogFileName
+}
+
+schema DiffReport @ "diff_report.json" {
+  has_expansion: bool
+  high_count: Count
+}
+
+schema BaselinePolicy @ "baseline_policy.json" {
+  version: SemVer
+  manifest_sha256: Sha256Hex
+  approved_by: OperatorId
+  approval_ticket: ApprovalTicket?
+  last_log: LogFileName
+}
+
+tag TestsGreen
+tag DiffCleared
+tag PolicyHashChecked(hash)
+
+extern pure fn strings.TrimSpace(s: string) -> string as trimSpace

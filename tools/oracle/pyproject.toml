@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "probatio-ire-oracle"
+version = "0.1.0"
+description = "Independent Python SMT (Z3) and property-based (Hypothesis) verification oracle for Probatio Ire."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "z3-solver>=4.12",
+]
+
+[project.optional-dependencies]
+verify = [
+    "pytest>=8.0",
+    "hypothesis>=6.100",
+    "z3-solver>=4.12",
+]
+
+[project.scripts]
+probatio-solve-smt = "solve_smt:main"
+
+[tool.setuptools]
+py-modules = ["solve_smt"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

@@ -1,0 +1,24 @@
+{
+  "freeze": false,
+  "rollout": {
+    "new_checkout": 10,
+    "ai_search": 50,
+    "dark_ui": 100
+  },
+  "killswitch": {
+    "payments": false
+  },
+  "audit": {
+    "updated_by": "yuzuko",
+    "ticket": "REL-2041",
+    "last_action": "release 1.4.1 -> 1.4.2"
+  },
+  "meta": {
+    "note": "steady after ap-northeast-1 canary",
+    "canary_region": "ap-northeast-1",
+    "incident_ref": null
+  },
+  "unmanaged_cohorts": [
+    { "id": "staff", "sticky_seed": 9007199254740999 }
+  ]
+}

@@ -1,0 +1,96 @@
+// 純粋関数 (fn) にはファイルI/Oや書き込み権限が存在しない
+
+fn normalizeTheme(raw: string) -> Result<Theme, Error> {
+  let cleaned = toLower(trimSpace(raw))
+  return Theme.parse(cleaned)
+}
+
+fn themeLabel(t: Theme) -> string {
+  return match t {
+    "light" => "ライト",
+    "dark" => "ダーク",
+    "system" => "システム連動",
+  }
+}
+
+fn formatBanner(banner: string?) -> string {
+  if banner != None {
+    return banner
+  }
+  return "(未設定)"
+}
+
+fn formatSummary(s: Summary) -> string {
+  return "owner=${s.owner} theme=${s.theme}(${themeLabel(s.theme)}) port=${s.port} banner=${s.banner}"
+}
+
+// flow にだけ読み書き権限と処理順タグを付与できる
+
+flow loadSummary() -> Result<Summary, Error>
+  read Config.owner, Config.ui.theme, Config.ui.banner, Config.server.port
+  produces Loaded
+{
+  let owner = Config.owner.get()?
+  let theme = Config.ui.theme.get()?
+  let port = Config.server.port.get()?
+  let bannerOpt = Config.ui.banner.get()?
+  return Ok(Summary {
+    owner: owner,
+    theme: theme,
+    port: port,
+    banner: formatBanner(bannerOpt),
+  })
+}
+
+flow resolveNextTheme(raw: string) -> Result<Theme, Error>
+  requires Loaded
+  produces Validated
+{
+  return normalizeTheme(raw)
+}
+
+flow applyTheme(next: Theme)
+  write Config.ui.theme
+  requires Validated
+{
+  // emit は即座にファイルを書き換えず Plan に積む。終了時に一括検証・原子的置換する。
+  emit Config.ui.theme.set(next)
+}
+
+entry flow main() -> Result<Unit, Error>
+  read Config.owner, Config.ui.theme, Config.ui.banner, Config.ui.accent, Config.server.port
+  write Config.ui.theme, Config.ui.accent
+{
+  let current = loadSummary()?
+  print("before: ${formatSummary(current)}")
+
+  // 動的キー読み取りは許可リストで射影した JsonView 経由
+  let keyName = match envArg(2) {
+    Some(k) => k,
+    None => "ui.accent",
+  }
+  let view = Config.view("ui.theme", "ui.accent")?
+  let inspected = match view.getString(keyName) {
+    Some(v) => v,
+    None => "(none)",
+  }
+  print("view[${keyName}]: ${inspected}")
+
+  let requested = match envArg(0) {
+    Some(arg) => arg,
+    None => "dark",
+  }
+  let nextTheme = resolveNextTheme(requested)?
+  applyTheme(nextTheme)
+
+  // 第2引数があれば動的キー書き込み (emit setDynamic) を検証付きでステージ
+  let accentArg = envArg(1)
+  if accentArg != None {
+    let validColor = HexColor.parse(accentArg)?
+    emit Config.setDynamic("ui.accent", jsonStr(toString(validColor)))
+  }
+
+  let updated = current with { theme: nextTheme }
+  print("after:  ${formatSummary(updated)}")
+  return Ok(unit())
+}

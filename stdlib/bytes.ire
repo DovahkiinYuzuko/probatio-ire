@@ -1,0 +1,15 @@
+extern pure fn bytes.Contains(b: bytes, subslice: bytes) -> bool as bytesContains
+extern pure fn bytes.Count(s: bytes, sep: bytes) -> int as bytesCount
+extern pure fn bytes.HasPrefix(s: bytes, prefix: bytes) -> bool as bytesHasPrefix
+extern pure fn bytes.HasSuffix(s: bytes, suffix: bytes) -> bool as bytesHasSuffix
+extern pure fn bytes.Index(s: bytes, sep: bytes) -> int as bytesIndex
+extern pure fn bytes.LastIndex(s: bytes, sep: bytes) -> int as bytesLastIndex
+extern pure fn bytes.Repeat(b: bytes, count: int) -> bytes as bytesRepeat
+extern pure fn bytes.Replace(s: bytes, old: bytes, newVal: bytes, n: int) -> bytes as bytesReplace
+extern pure fn bytes.ReplaceAll(s: bytes, old: bytes, newVal: bytes) -> bytes as bytesReplaceAll
+extern pure fn bytes.ToLower(s: bytes) -> bytes as bytesToLower
+extern pure fn bytes.ToUpper(s: bytes) -> bytes as bytesToUpper
+extern pure fn bytes.Trim(s: bytes, cutset: string) -> bytes as bytesTrim
+extern pure fn bytes.TrimPrefix(s: bytes, prefix: bytes) -> bytes as bytesTrimPrefix
+extern pure fn bytes.TrimSpace(s: bytes) -> bytes as bytesTrimSpace
+extern pure fn bytes.TrimSuffix(s: bytes, suffix: bytes) -> bytes as bytesTrimSuffix

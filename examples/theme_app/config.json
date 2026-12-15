@@ -1,0 +1,16 @@
+{
+  "owner": "yuzuko",
+  "ui": {
+    "theme": "light",
+    "banner": "hello probatio-ire",
+    "accent": "#0066cc"
+  },
+  "server": {
+    "port": 8080
+  },
+  "big_id": 9007199254740993,
+  "unmanaged": {
+    "note": "untouched verbatim",
+    "ratio": 1.5000
+  }
+}

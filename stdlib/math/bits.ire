@@ -1,0 +1,7 @@
+extern pure fn math/bits.OnesCount64(x: uint64) -> int as bitsOnesCount64
+extern pure fn math/bits.LeadingZeros64(x: uint64) -> int as bitsLeadingZeros64
+extern pure fn math/bits.TrailingZeros64(x: uint64) -> int as bitsTrailingZeros64
+extern pure fn math/bits.Len64(x: uint64) -> int as bitsLen64
+extern pure fn math/bits.Reverse64(x: uint64) -> uint64 as bitsReverse64
+extern pure fn math/bits.ReverseBytes64(x: uint64) -> uint64 as bitsReverseBytes64
+extern pure fn math/bits.RotateLeft64(x: uint64, k: int) -> uint64 as bitsRotateLeft64

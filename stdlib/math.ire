@@ -1,0 +1,13 @@
+extern pure fn math.Abs(x: float64) -> float64 as mathAbs
+extern pure fn math.Ceil(x: float64) -> float64 as mathCeil
+extern pure fn math.Floor(x: float64) -> float64 as mathFloor
+extern pure fn math.Max(x: float64, y: float64) -> float64 as mathMax
+extern pure fn math.Min(x: float64, y: float64) -> float64 as mathMin
+extern pure fn math.Mod(x: float64, y: float64) -> float64 as mathMod
+extern pure fn math.Pow(x: float64, y: float64) -> float64 as mathPow
+extern pure fn math.Round(x: float64) -> float64 as mathRound
+extern pure fn math.RoundToEven(x: float64) -> float64 as mathRoundToEven
+extern pure fn math.Sqrt(x: float64) -> float64 as mathSqrt
+extern pure fn math.Trunc(x: float64) -> float64 as mathTrunc
+extern pure fn math.IsNaN(f: float64) -> bool as mathIsNaN
+extern pure fn math.IsInf(f: float64, sign: int) -> bool as mathIsInf

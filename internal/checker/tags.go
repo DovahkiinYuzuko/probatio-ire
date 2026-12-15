@@ -1,0 +1,771 @@
+package checker
+
+import (
+	"fmt"
+	"math"
+	"math/big"
+	"sort"
+	"strings"
+
+	"probatio-ire/internal/ast"
+	"probatio-ire/internal/diag"
+	"probatio-ire/internal/types"
+)
+
+// TagBaseName strips any optional "(arg)" binding suffix from a tag reference.
+func TagBaseName(ref string) string {
+	if idx := strings.IndexByte(ref, '('); idx >= 0 {
+		return strings.TrimSpace(ref[:idx])
+	}
+	return strings.TrimSpace(ref)
+}
+
+// TagArgNames extracts all ordered bound parameter names from a parameterized tag reference.
+func TagArgNames(ref string) []string {
+	open := strings.IndexByte(ref, '(')
+	closeIdx := strings.LastIndexByte(ref, ')')
+	if open <= 0 || closeIdx <= open+1 {
+		return nil
+	}
+	raw := ref[open+1 : closeIdx]
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			out = append(out, part)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// TagArgName extracts the sole bound parameter name from a 1-argument tag reference.
+func TagArgName(ref string) (string, bool) {
+	args := TagArgNames(ref)
+	if len(args) == 1 {
+		return args[0], true
+	}
+	return "", false
+}
+
+// TagHasParam reports whether ref carries one or more value-binding arguments.
+func TagHasParam(ref string) bool {
+	return len(TagArgNames(ref)) > 0
+}
+
+func makeTagFactKey(base string, valKeys []string) string {
+	if len(valKeys) == 0 {
+		return base
+	}
+	var b strings.Builder
+	b.WriteString(base)
+	b.WriteByte('@')
+	for i, vk := range valKeys {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, "%d:%s", len(vk), vk)
+	}
+	return b.String()
+}
+
+// DeferredTagSlot identifies a per-binding deferred witness slot for a Result-returning producer call.
+type DeferredTagSlot struct {
+	SymID   int
+	VarName string
+	Base    string
+}
+
+// WriteInvalidation classifies tag witness invalidation caused by a schema write or write-capable call.
+type WriteInvalidation struct {
+	LiveFull  []string
+	LivePrune map[string][]string
+	Deferred  []DeferredTagSlot
+}
+
+// Empty reports whether w carries no live or deferred invalidations.
+func (w *WriteInvalidation) Empty() bool {
+	return w == nil || (len(w.LiveFull) == 0 && len(w.LivePrune) == 0 && len(w.Deferred) == 0)
+}
+
+// LiveBases returns the sorted union of fully cleared and selectively pruned live tag bases.
+func (w *WriteInvalidation) LiveBases() []string {
+	if w == nil {
+		return nil
+	}
+	seen := make(map[string]bool, len(w.LiveFull)+len(w.LivePrune))
+	for _, b := range w.LiveFull {
+		seen[b] = true
+	}
+	for b, deps := range w.LivePrune {
+		if len(deps) > 0 {
+			seen[b] = true
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for b := range seen {
+		out = append(out, b)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// CanonicalReadDeps deduplicates, sorts, and comma-joins a producer's read capabilities.
+func CanonicalReadDeps(reads []string) string {
+	if len(reads) == 0 {
+		return ""
+	}
+	return strings.Join(unionStrings(nil, reads), ",")
+}
+
+func appendDeferredSlot(dst []DeferredTagSlot, slot DeferredTagSlot) []DeferredTagSlot {
+	for _, ex := range dst {
+		if ex.SymID == slot.SymID && ex.Base == slot.Base {
+			return dst
+		}
+	}
+	return append(dst, slot)
+}
+
+func mergeDeferredSlots(dst, src []DeferredTagSlot) []DeferredTagSlot {
+	for _, slot := range src {
+		dst = appendDeferredSlot(dst, slot)
+	}
+	sort.Slice(dst, func(i, j int) bool {
+		if dst[i].SymID != dst[j].SymID {
+			return dst[i].SymID < dst[j].SymID
+		}
+		if dst[i].Base != dst[j].Base {
+			return dst[i].Base < dst[j].Base
+		}
+		return dst[i].VarName < dst[j].VarName
+	})
+	return dst
+}
+
+func mergeWriteInvalidation(dst, src *WriteInvalidation) *WriteInvalidation {
+	if src.Empty() {
+		return dst
+	}
+	if dst == nil {
+		dst = &WriteInvalidation{}
+	}
+	dst.LiveFull = unionStrings(dst.LiveFull, src.LiveFull)
+	fullSet := make(map[string]bool, len(dst.LiveFull))
+	for _, b := range dst.LiveFull {
+		fullSet[b] = true
+		delete(dst.LivePrune, b)
+	}
+	for b, deps := range src.LivePrune {
+		if fullSet[b] || len(deps) == 0 {
+			continue
+		}
+		if dst.LivePrune == nil {
+			dst.LivePrune = make(map[string][]string)
+		}
+		dst.LivePrune[b] = unionStrings(dst.LivePrune[b], deps)
+	}
+	if len(dst.LivePrune) == 0 {
+		dst.LivePrune = nil
+	}
+	dst.Deferred = mergeDeferredSlots(dst.Deferred, src.Deferred)
+	return dst
+}
+
+type tagFact struct {
+	factKey    string
+	base       string
+	readDeps   []string
+	originDeps []string
+	borrowed   bool // true when acquired solely via `requires` (read-only borrow; cannot satisfy `consumes`)
+}
+
+func (tf tagFact) clone() tagFact {
+	cp := tf
+	if tf.readDeps != nil {
+		cp.readDeps = append([]string(nil), tf.readDeps...)
+	}
+	if tf.originDeps != nil {
+		cp.originDeps = append([]string(nil), tf.originDeps...)
+	}
+	return cp
+}
+
+func intersectTagFacts(lists [][]tagFact) []tagFact {
+	if len(lists) == 0 || len(lists[0]) == 0 {
+		return nil
+	}
+	var out []tagFact
+	for _, item := range lists[0] {
+		merged := item.clone()
+		all := true
+		for _, l := range lists[1:] {
+			found := false
+			for _, cand := range l {
+				if cand.factKey == item.factKey {
+					merged.readDeps = unionStrings(merged.readDeps, cand.readDeps)
+					merged.originDeps = unionStrings(merged.originDeps, cand.originDeps)
+					merged.borrowed = merged.borrowed || cand.borrowed
+					found = true
+					break
+				}
+			}
+			if !found {
+				all = false
+				break
+			}
+		}
+		if all {
+			out = append(out, merged)
+		}
+	}
+	return out
+}
+
+func (ec *envChecker) checkTagProvesContracts() {
+	for _, entry := range ec.cp.TagOrder {
+		base := TagBaseName(entry)
+		td := ec.cp.TagDecls[base]
+		if td == nil || td.Proves == nil {
+			continue
+		}
+		paramTypes := make(map[string]*types.Type, len(td.Params))
+		pts := ec.cp.TagParamTypes[base]
+		for i, tp := range td.Params {
+			var t *types.Type
+			if i < len(pts) && pts[i] != nil {
+				t = pts[i]
+			} else if tp.Type != nil {
+				t = ec.resolveTypeRef(tp.Type, fmt.Sprintf("__tag_%s_%s", base, tp.Name))
+			}
+			paramTypes[tp.Name] = t
+		}
+		readSet := make(map[string]bool)
+		rt := ec.checkTagProvesExpr(td, td.Proves, paramTypes, readSet)
+		if rt != nil && rt.Kind != types.KInvalid && rt.PrimitiveKind() != types.KBool {
+			ec.err(td.Proves.GetPos(), "E_TAG_PROOF_TYPE", "tag", diag.CatCodeFix, td.Name,
+				"Ensure the `proves (...)` expression evaluates to bool",
+				"tag %q `proves` expression has type %s, expected bool", td.Name, rt.String())
+		}
+		var reads []string
+		for r := range readSet {
+			reads = append(reads, r)
+		}
+		sort.Strings(reads)
+		ec.cp.TagProves[base] = td.Proves
+		ec.cp.TagProvesText[base] = ast.FormatExpr(td.Proves)
+		ec.cp.TagProvesReads[base] = reads
+	}
+	for _, fname := range ec.cp.FuncOrder {
+		fi := ec.cp.Funcs[fname]
+		if fi == nil || !fi.Decl.IsFlow {
+			continue
+		}
+		for _, prod := range fi.Produces {
+			base := TagBaseName(prod)
+			for _, reqCap := range ec.cp.TagProvesReads[base] {
+				sn, kp, _ := strings.Cut(reqCap, ".")
+				if !capCovers(fi.Reads, sn, kp) {
+					ec.err(fi.Decl.Pos, "E_TAG_PROOF_UNREAD", "capability", diag.CatContractChange, fi.Decl.Name,
+						fmt.Sprintf("Add `read %s` to flow %q", reqCap, fi.Decl.Name),
+						"flow %q produces tag %q whose `proves` predicate reads %s without declaring `read %s`",
+						fi.Decl.Name, base, reqCap, reqCap)
+				}
+			}
+		}
+	}
+}
+
+func (ec *envChecker) checkTagProvesExpr(td *ast.TagDecl, e ast.Expr, paramTypes map[string]*types.Type, readSet map[string]bool) *types.Type {
+	if e == nil {
+		return types.TInvalid
+	}
+	switch x := e.(type) {
+	case *ast.LitExpr:
+		switch x.Lit.Kind {
+		case ast.LitBool:
+			return types.TBool
+		case ast.LitInt:
+			if x.Lit.Raw != "" {
+				bi, ok := new(big.Int).SetString(x.Lit.Raw, 10)
+				if !ok || !bi.IsInt64() {
+					ec.err(x.Lit.Pos, "E_OVERFLOW", "overflow", diag.CatCodeFix, td.Name,
+						fmt.Sprintf("Keep integer constants within %d..%d", math.MinInt64, math.MaxInt64),
+						"integer literal %s overflows int64 in tag %q `proves` clause", x.Lit.Raw, td.Name)
+					return types.TInvalid
+				}
+			}
+			return types.TInt
+		case ast.LitFloat:
+			return types.TFloat
+		case ast.LitString:
+			return types.TString
+		default:
+			ec.err(x.GetPos(), "E_TAG_PROOF_EXPR", "tag", diag.CatCodeFix, td.Name, "", "unsupported literal in tag %q `proves` clause", td.Name)
+			return types.TInvalid
+		}
+	case *ast.IdentExpr:
+		if pt, isParam := paramTypes[x.Name]; isParam {
+			if pt == nil {
+				ec.err(x.Pos, "E_TAG_PROOF_PARAM_TYPE", "tag", diag.CatCodeFix, td.Name,
+					fmt.Sprintf("Annotate parameter %q with an explicit type in `tag %s(...)`", x.Name, td.Name),
+					"untyped tag parameter %q cannot be used inside `proves (...)` of tag %q", x.Name, td.Name)
+				return types.TInvalid
+			}
+			ec.cp.ExprTypes[x] = pt
+			return pt
+		}
+		if ci, isConst := ec.cp.Consts[x.Name]; isConst {
+			if ci.Type == nil {
+				return types.TInvalid
+			}
+			ec.cp.ExprTypes[x] = ci.Type
+			return ci.Type
+		}
+		ec.err(x.Pos, "E_UNDEF", "tag", diag.CatCodeFix, td.Name,
+			"Reference only declared tag parameters, top-level constants, or Schema.key fields in `proves (...)`",
+			"undefined identifier %q in tag %q `proves` expression", x.Name, td.Name)
+		return types.TInvalid
+	case *ast.FieldExpr:
+		parts, ok := ast.FlattenFieldChain(x)
+		if !ok || len(parts) < 2 {
+			ec.err(x.Pos, "E_TAG_PROOF_EXPR", "tag", diag.CatCodeFix, td.Name, "", "invalid field access in tag %q `proves` clause", td.Name)
+			return types.TInvalid
+		}
+		sc, isSchema := ec.cp.Schemas[parts[0]]
+		if !isSchema {
+			ec.err(x.Pos, "E_UNDEF", "tag", diag.CatCodeFix, td.Name, "", "unknown schema %q in tag %q `proves` clause", parts[0], td.Name)
+			return types.TInvalid
+		}
+		keyPath := strings.Join(parts[1:], ".")
+		fld, exists := sc.FieldMap[keyPath]
+		if !exists {
+			ec.err(x.Pos, "E_UNKNOWN_FIELD", "tag", diag.CatCodeFix, td.Name, "", "unknown schema field %s.%s in tag %q `proves` clause", sc.Name, keyPath, td.Name)
+			return types.TInvalid
+		}
+		if fld.Optional {
+			ec.err(x.Pos, "E_TAG_PROOF_EXPR", "tag", diag.CatCodeFix, td.Name, "", "optional schema field %s.%s is not supported directly in `proves (...)`", sc.Name, keyPath)
+			return types.TInvalid
+		}
+		readSet[sc.Name+"."+keyPath] = true
+		ec.cp.ExprTypes[x] = fld.Type
+		return fld.Type
+	case *ast.UnaryExpr:
+		it := ec.checkTagProvesExpr(td, x.X, paramTypes, readSet)
+		if it.Kind == types.KInvalid {
+			return types.TInvalid
+		}
+		if x.Op == "!" && it.PrimitiveKind() == types.KBool {
+			ec.cp.ExprTypes[x] = types.TBool
+			return types.TBool
+		}
+		if x.Op == "-" && it.PrimitiveKind() == types.KInt {
+			if lit, ok := x.X.(*ast.LitExpr); ok && lit.Lit.Kind == ast.LitInt && lit.Lit.Int == math.MinInt64 {
+				ec.err(x.Pos, "E_OVERFLOW", "overflow", diag.CatCodeFix, td.Name,
+					fmt.Sprintf("Keep integer constants within %d..%d", math.MinInt64, math.MaxInt64),
+					"negation of %d overflows int64 in tag %q `proves` clause", lit.Lit.Int, td.Name)
+				return types.TInvalid
+			}
+			ec.cp.ExprTypes[x] = types.TInt
+			return types.TInt
+		}
+		ec.err(x.Pos, "E_TAG_PROOF_TYPE", "tag", diag.CatCodeFix, td.Name, "", "invalid unary operator %q on %s in tag %q `proves` clause", x.Op, it.String(), td.Name)
+		return types.TInvalid
+	case *ast.BinaryExpr:
+		lt := ec.checkTagProvesExpr(td, x.X, paramTypes, readSet)
+		rt := ec.checkTagProvesExpr(td, x.Y, paramTypes, readSet)
+		if lt.Kind == types.KInvalid || rt.Kind == types.KInvalid {
+			return types.TInvalid
+		}
+		lpk, rpk := lt.PrimitiveKind(), rt.PrimitiveKind()
+		switch x.Op {
+		case "&&", "||":
+			if lpk != types.KBool || rpk != types.KBool {
+				ec.err(x.Pos, "E_TAG_PROOF_TYPE", "tag", diag.CatCodeFix, td.Name, "", "operator %q requires bool operands in tag %q `proves` clause", x.Op, td.Name)
+				return types.TInvalid
+			}
+			ec.cp.ExprTypes[x] = types.TBool
+			return types.TBool
+		case "==", "!=":
+			if !isComparableType(lt) || !isComparableType(rt) || (!types.Equal(lt, rt) && !isNamedBaseScalarCompat(lt, rt)) {
+				ec.err(x.Pos, "E_TAG_PROOF_TYPE", "tag", diag.CatCodeFix, td.Name, "", "cannot compare %s and %s in tag %q `proves` clause", lt.String(), rt.String(), td.Name)
+				return types.TInvalid
+			}
+			ec.cp.ExprTypes[x] = types.TBool
+			return types.TBool
+		case "<", "<=", ">", ">=":
+			if lpk != types.KInt || rpk != types.KInt {
+				ec.err(x.Pos, "E_TAG_PROOF_TYPE", "tag", diag.CatCodeFix, td.Name, "", "ordering operator %q requires int operands in tag %q `proves` clause", x.Op, td.Name)
+				return types.TInvalid
+			}
+			ec.cp.ExprTypes[x] = types.TBool
+			return types.TBool
+		case "+", "-", "*", "/", "%":
+			if lpk != types.KInt || rpk != types.KInt {
+				ec.err(x.Pos, "E_TAG_PROOF_TYPE", "tag", diag.CatCodeFix, td.Name, "", "arithmetic operator %q requires int operands in tag %q `proves` clause", x.Op, td.Name)
+				return types.TInvalid
+			}
+			ec.cp.ExprTypes[x] = types.TInt
+			return types.TInt
+		}
+		ec.err(x.Pos, "E_TAG_PROOF_EXPR", "tag", diag.CatCodeFix, td.Name, "", "unsupported operator %q in tag %q `proves` clause", x.Op, td.Name)
+		return types.TInvalid
+	default:
+		ec.err(e.GetPos(), "E_TAG_PROOF_EXPR", "tag", diag.CatCodeFix, td.Name, "", "unsupported expression in tag %q `proves` clause", td.Name)
+		return types.TInvalid
+	}
+}
+
+func capsOverlap(writeSchema string, writeKeys []string, readDeps []string) bool {
+	if len(readDeps) == 0 || len(writeKeys) == 0 {
+		return false
+	}
+	for _, rd := range readDeps {
+		rs, rk := splitCap(rd)
+		if rs != writeSchema {
+			continue
+		}
+		rk = strings.TrimRight(rk, ".")
+		if rk == "" {
+			return true
+		}
+		for _, wk := range writeKeys {
+			wk = strings.TrimRight(wk, ".")
+			if wk == "" || wk == rk || strings.HasPrefix(wk, rk+".") || strings.HasPrefix(rk, wk+".") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (ec *envChecker) addFuncDeferredTag(fnName string, slot DeferredTagSlot) {
+	ec.cp.FuncDeferredTags[fnName] = mergeDeferredSlots(ec.cp.FuncDeferredTags[fnName], []DeferredTagSlot{slot})
+}
+
+func (ec *envChecker) addCallClearedDeferred(call *ast.CallExpr, slots []DeferredTagSlot) {
+	ec.cp.CallClearedDeferred[call] = mergeDeferredSlots(ec.cp.CallClearedDeferred[call], slots)
+}
+
+func (ec *envChecker) recordEmitInvalidation(em *ast.EmitStmt, winv *WriteInvalidation) {
+	if winv.Empty() {
+		return
+	}
+	ec.cp.EmitWriteInvalidations[em] = mergeWriteInvalidation(ec.cp.EmitWriteInvalidations[em], winv)
+	if live := winv.LiveBases(); len(live) > 0 {
+		ec.cp.EmitInvalidatedTags[em] = unionStrings(ec.cp.EmitInvalidatedTags[em], live)
+	}
+}
+
+func (ec *envChecker) recordCallInvalidation(call *ast.CallExpr, winv *WriteInvalidation) {
+	if winv.Empty() {
+		return
+	}
+	ec.cp.CallWriteInvalidations[call] = mergeWriteInvalidation(ec.cp.CallWriteInvalidations[call], winv)
+	if live := winv.LiveBases(); len(live) > 0 {
+		ec.cp.CallInvalidatedTags[call] = unionStrings(ec.cp.CallInvalidatedTags[call], live)
+	}
+}
+
+func (ec *envChecker) funcHasNonOverlappingProducer(base, writeSchema string, writeKeys []string) bool {
+	if ec.curFn == nil || ec.curFn.Decl == nil || ec.curFn.Decl.Body == nil {
+		return false
+	}
+	found := false
+	var walkBlock func(*ast.BlockStmt)
+	var walkExpr func(ast.Expr)
+	walkExpr = func(e ast.Expr) {
+		if e == nil || found {
+			return
+		}
+		switch x := e.(type) {
+		case *ast.CallExpr:
+			if id, ok := x.Fun.(*ast.IdentExpr); ok {
+				if fi, ok := ec.cp.Funcs[id.Name]; ok && fi.Decl.IsFlow {
+					for _, p := range fi.Produces {
+						if TagBaseName(p) == base && !capsOverlap(writeSchema, writeKeys, fi.Reads) {
+							found = true
+							return
+						}
+					}
+				}
+			}
+			walkExpr(x.Fun)
+			for _, a := range x.Args {
+				walkExpr(a)
+			}
+		case *ast.InterpExpr:
+			for _, p := range x.Parts {
+				if p.IsExpr {
+					walkExpr(p.Expr)
+				}
+			}
+		case *ast.FieldExpr:
+			walkExpr(x.X)
+		case *ast.StructLitExpr:
+			for _, f := range x.Fields {
+				walkExpr(f.Value)
+			}
+		case *ast.WithExpr:
+			walkExpr(x.Base)
+			for _, u := range x.Updates {
+				walkExpr(u.Value)
+			}
+		case *ast.ListLitExpr:
+			for _, el := range x.Elems {
+				walkExpr(el)
+			}
+		case *ast.MapLitExpr:
+			for _, en := range x.Entries {
+				walkExpr(en.Key)
+				walkExpr(en.Value)
+			}
+		case *ast.TryExpr:
+			walkExpr(x.X)
+		case *ast.BinaryExpr:
+			walkExpr(x.X)
+			walkExpr(x.Y)
+		case *ast.UnaryExpr:
+			walkExpr(x.X)
+		case *ast.MatchExpr:
+			walkExpr(x.Subject)
+			for _, arm := range x.Arms {
+				walkBlock(arm.Body)
+				walkExpr(arm.Expr)
+			}
+		}
+	}
+	walkBlock = func(b *ast.BlockStmt) {
+		if b == nil || found {
+			return
+		}
+		for _, st := range b.Stmts {
+			switch x := st.(type) {
+			case *ast.EmitStmt:
+				walkExpr(x.KeyExp)
+				walkExpr(x.Value)
+			case *ast.LetStmt:
+				walkExpr(x.Value)
+			case *ast.AssignStmt:
+				walkExpr(x.Value)
+			case *ast.ReturnStmt:
+				walkExpr(x.Value)
+			case *ast.ExprStmt:
+				walkExpr(x.Expr)
+			case *ast.BlockStmt:
+				walkBlock(x)
+			case *ast.IfStmt:
+				for _, br := range x.Branches {
+					walkExpr(br.Cond)
+					walkBlock(br.Body)
+				}
+				walkBlock(x.Else)
+			case *ast.ForInStmt:
+				walkExpr(x.Iter)
+				walkBlock(x.Body)
+			case *ast.WhileStmt:
+				walkExpr(x.Cond)
+				walkBlock(x.Body)
+			}
+		}
+	}
+	walkBlock(ec.curFn.Decl.Body)
+	return found
+}
+
+func (ec *envChecker) invalidateTagsForWrite(sc *scope, writeSchema string, writeKeys []string, label string, inLoopProbe bool) *WriteInvalidation {
+	if len(writeKeys) == 0 {
+		return nil
+	}
+	var winv WriteInvalidation
+	liveHit := make(map[string]bool)
+	liveHitDeps := make(map[string][]string)
+	survivingLive := make(map[string]bool)
+	for fk, tf := range sc.tags {
+		if capsOverlap(writeSchema, writeKeys, tf.readDeps) {
+			delete(sc.tags, fk)
+			sc.invalidated[tf.base] = label
+			liveHit[tf.base] = true
+			liveHitDeps[tf.base] = unionStrings(liveHitDeps[tf.base], tf.originDeps)
+		} else {
+			survivingLive[tf.base] = true
+		}
+	}
+	hitBases := make([]string, 0, len(liveHit))
+	for b := range liveHit {
+		hitBases = append(hitBases, b)
+	}
+	sort.Strings(hitBases)
+	for _, base := range hitBases {
+		usePrune := ec.cp.TagParams[base] != "" && (survivingLive[base] || ((inLoopProbe || ec.inLoop > 0) && ec.funcHasNonOverlappingProducer(base, writeSchema, writeKeys)))
+		if usePrune {
+			var pruneDeps []string
+			for _, dep := range liveHitDeps[base] {
+				if dep != "" && capsOverlap(writeSchema, writeKeys, strings.Split(dep, ",")) {
+					pruneDeps = append(pruneDeps, dep)
+				}
+			}
+			if len(pruneDeps) > 0 {
+				if winv.LivePrune == nil {
+					winv.LivePrune = make(map[string][]string)
+				}
+				sort.Strings(pruneDeps)
+				winv.LivePrune[base] = pruneDeps
+				continue
+			}
+		}
+		winv.LiveFull = append(winv.LiveFull, base)
+	}
+	for name, s := range sc.vars {
+		if len(s.okTags) == 0 {
+			continue
+		}
+		var kept []tagFact
+		changed := false
+		for _, tf := range s.okTags {
+			if capsOverlap(writeSchema, writeKeys, tf.readDeps) {
+				changed = true
+				sc.invalidated[tf.base] = label
+				if s.id > 0 {
+					winv.Deferred = appendDeferredSlot(winv.Deferred, DeferredTagSlot{SymID: s.id, VarName: name, Base: tf.base})
+				}
+			} else {
+				kept = append(kept, tf)
+			}
+		}
+		if changed {
+			s.okTags = kept
+			sc.vars[name] = s
+		}
+	}
+	if winv.Empty() {
+		return nil
+	}
+	winv.Deferred = mergeDeferredSlots(nil, winv.Deferred)
+	return &winv
+}
+
+// AllProducerReads returns the sorted transitive union of read capabilities across all
+// flows that produce base and their prerequisite tag producers.
+func (cp *CheckedProgram) AllProducerReads(base string) []string {
+	visited := make(map[string]bool)
+	var collect func(b string) []string
+	collect = func(b string) []string {
+		if b == "" || visited[b] {
+			return nil
+		}
+		visited[b] = true
+		var reads []string
+		for _, name := range cp.FuncOrder {
+			fi := cp.Funcs[name]
+			producesBase := false
+			for _, p := range fi.Produces {
+				if TagBaseName(p) == b {
+					producesBase = true
+					break
+				}
+			}
+			if !producesBase {
+				continue
+			}
+			reads = unionStrings(reads, fi.Reads)
+			for _, req := range fi.Requires {
+				reads = unionStrings(reads, collect(TagBaseName(req)))
+			}
+			for _, cons := range fi.Consumes {
+				reads = unionStrings(reads, collect(TagBaseName(cons)))
+			}
+		}
+		return reads
+	}
+	return collect(base)
+}
+
+func (ec *envChecker) allProducerReads(base string) []string {
+	return ec.cp.AllProducerReads(base)
+}
+
+func hasAnyFactForBase(tags map[string]tagFact, base string) bool {
+	for _, tf := range tags {
+		if tf.base == base {
+			return true
+		}
+	}
+	return false
+}
+
+func (ec *envChecker) producersOf(tag string) []string {
+	wantBase := TagBaseName(tag)
+	var out []string
+	for _, name := range ec.cp.FuncOrder {
+		for _, p := range ec.cp.Funcs[name].Produces {
+			if TagBaseName(p) == wantBase {
+				out = append(out, name)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func clearPendingOkTags(sc *scope, varName, valKey string) {
+	for k, v := range sc.vars {
+		if k == varName || (valKey != "" && v.valKey == valKey) {
+			if len(v.okTags) > 0 {
+				v.okTags = nil
+				sc.vars[k] = v
+			}
+		}
+	}
+}
+
+func stripOverwrittenOkTags(sc *scope, facts []tagFact, skipSymID int) []DeferredTagSlot {
+	if len(facts) == 0 {
+		return nil
+	}
+	var stripped []DeferredTagSlot
+	for name, v := range sc.vars {
+		if (skipSymID > 0 && v.id == skipSymID) || len(v.okTags) == 0 {
+			continue
+		}
+		var kept []tagFact
+		changed := false
+		for _, existing := range v.okTags {
+			overwritten := false
+			for _, nf := range facts {
+				if existing.factKey == nf.factKey || (existing.base == nf.base && existing.factKey == existing.base && nf.factKey == nf.base) {
+					overwritten = true
+					break
+				}
+			}
+			if overwritten {
+				changed = true
+				if v.id > 0 {
+					stripped = appendDeferredSlot(stripped, DeferredTagSlot{SymID: v.id, VarName: name, Base: existing.base})
+				}
+			} else {
+				kept = append(kept, existing)
+			}
+		}
+		if changed {
+			v.okTags = kept
+			sc.vars[name] = v
+		}
+	}
+	return mergeDeferredSlots(nil, stripped)
+}
+
+func matchSubjectIdent(subj ast.Expr, sc *scope) (string, string) {
+	if id, ok := subj.(*ast.IdentExpr); ok {
+		if s, exists := sc.vars[id.Name]; exists && len(s.okTags) > 0 {
+			return id.Name, s.valKey
+		}
+	}
+	return "", ""
+}

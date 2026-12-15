@@ -1,0 +1,153 @@
+// ============================================================================
+// Probatio Ire サンプルアプリ: release_gate — 契約定義 (contract.ire)
+// ============================================================================
+// 人間がレビュー・承認対象とする境界ファイルです。
+// 型・値制約・自己テスト・2つの設定ファイルのスキーマ・処理順タグ・Go 標準ライブラリ境界を定義します。
+// 意図的に `service.json` の `account_id` / `secrets` / `upstream_pools` は
+// スキーマへ載せず、コードから参照も変更もできない verbatim 保護領域に残します。
+
+const MAX_PROD_ROLLOUT_STEP = 25
+const PROD_MIN_RATE_LIMIT_RPS = 100
+const PROD_MAX_TIMEOUT_MS = 15000
+
+// --- 値型・制約型（コンパイル時 accept / reject 自己テスト付き） ---
+
+type Env = "dev" | "staging" | "prod"
+  accept("dev", "staging", "prod")
+  reject("production", "local", "")
+
+type FlagName = "new_checkout" | "ai_search" | "dark_ui"
+  accept("new_checkout", "ai_search", "dark_ui")
+  reject("legacy_ui", "*")
+
+type KillSwitchName = "payments"
+  accept("payments")
+  reject("all", "auth")
+
+type Toggle = "on" | "off"
+  accept("on", "off")
+  reject("true", "yes", "1")
+
+type MetaKey = "meta.note" | "meta.canary_region" | "meta.incident_ref"
+  accept("meta.note", "meta.canary_region", "meta.incident_ref")
+  reject("meta.secret", "secrets.webhook_key_ref", "freeze")
+
+type SemVer = string where pattern("^(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})$")
+  accept("0.1.0", "1.4.2", "2.10.0")
+  reject("v1.4.2", "01.2.3", "1.4", "1.4.2-beta", "")
+
+type Port = int where 1..65535
+  accept(80, 443, 8443)
+  reject(0, -1, 65536)
+
+type RateLimit = int where 10..100000
+  accept(10, 500, 100000)
+  reject(0, 9, 100001)
+
+type TimeoutMs = int where 100..60000
+  accept(100, 3000, 60000)
+  reject(0, 99, 60001)
+
+type Percent = int where 0..100
+  accept(0, 25, 100)
+  reject(-1, 101)
+
+type OperatorId = string where nonempty, len(2..32), pattern("^[a-z][a-z0-9._-]{1,31}$")
+  accept("yuzuko", "sre.bot-01", "a1")
+  reject("", "a", "Root", "bad user")
+
+type TicketId = string where pattern("^(REL|INC|OPS)-[1-9][0-9]{0,5}$")
+  accept("REL-2048", "INC-42", "OPS-9")
+  reject("REL-0", "JIRA-100", "rel-1", "")
+
+type MaintenanceMsg = string where nonempty, len(4..160)
+  accept("DBメンテナンスのため一時停止中です", "Planned upgrade in progress")
+  reject("", "wip")
+
+type MetaValue = string where nonempty, len(1..120)
+  accept("ap-northeast-1", "canary phase 2")
+  reject("")
+
+// --- 不変データ構造 ---
+
+struct VersionParts {
+  major: int
+  minor: int
+  patch: int
+}
+
+struct AuditStamp {
+  operator: OperatorId
+  ticket: TicketId
+  action: string
+}
+
+struct RolloutSnapshot {
+  newCheckout: Percent
+  aiSearch: Percent
+  darkUi: Percent
+}
+
+struct ServiceStatus {
+  name: string
+  env: Env
+  version: SemVer
+  previous: SemVer
+  port: Port
+  tls: bool
+  rateLimit: RateLimit
+  timeoutMs: TimeoutMs
+  maintEnabled: bool
+  maintMessage: MaintenanceMsg?
+  frozen: bool
+  paymentsKilled: bool
+  rollout: RolloutSnapshot
+  updatedBy: OperatorId
+  ticket: TicketId
+  lastAction: string
+}
+
+// --- 2つの設定ファイルに対するスキーマ境界 ---
+
+schema Service @ "service.json" {
+  name: string
+  env: Env
+  release.version: SemVer
+  release.previous: SemVer
+  network.port: Port
+  network.tls: bool
+  limits.rate_limit_rps: RateLimit
+  limits.timeout_ms: TimeoutMs
+  maintenance.enabled: bool
+  maintenance.message: MaintenanceMsg?
+}
+
+schema Flags @ "flags.json" {
+  freeze: bool
+  rollout.new_checkout: Percent
+  rollout.ai_search: Percent
+  rollout.dark_ui: Percent
+  killswitch.payments: bool
+  audit.updated_by: OperatorId
+  audit.ticket: TicketId
+  audit.last_action: string
+  meta.note: MetaValue?
+  meta.canary_region: MetaValue?
+  meta.incident_ref: MetaValue?
+}
+
+// --- 処理順をコンパイル時に強制する軽量証明タグ ---
+
+tag GateChecked proves (Flags.freeze == false && Flags.killswitch.payments == false)
+tag ProdHardened
+tag VersionVerified(target)
+tag RollbackVerified(target)
+tag RolloutApproved(flag: FlagName, next: Percent)
+
+// --- Go 標準ライブラリの単一戻り値関数（pure のみ） ---
+
+extern pure fn strings.TrimSpace(s: string) -> string as trimSpace
+extern pure fn strings.ToLower(s: string) -> string as toLower
+extern pure fn strings.ToUpper(s: string) -> string as toUpper
+extern pure fn strings.HasPrefix(s: string, prefix: string) -> bool as hasPrefix
+extern pure fn strings.TrimPrefix(s: string, prefix: string) -> string as trimPrefix

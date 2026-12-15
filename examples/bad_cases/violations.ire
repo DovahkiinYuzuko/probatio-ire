@@ -1,0 +1,58 @@
+// わざと各種ルール違反を集めたチェック用サンプル (`probatio-ire check --json examples/bad_cases`)
+
+type Mode = "fast" | "safe"
+  accept("invalid_mode")
+  reject("fast")
+
+type SmallPort = int where 1..1024
+
+schema Settings @ "settings.json" {
+  mode: Mode
+  port: SmallPort
+}
+
+tag AuthChecked
+
+// 1. extern は制約型を直接返せない (Result<Mode, Error> が必須)
+extern pure fn os.Getenv(key: string) -> Mode as badEnvMode
+
+// 2. code_fix 系: 型不一致・網羅漏れ・Option未絞り込み・オーバーフロー・ゼロ除算
+fn badPureLogic(m: Mode, maybeName: string?) -> string {
+  let wrong: SmallPort = 9999
+  let overflow: int = 9223372036854775807 + 1
+  let divZero: int = 10 / 0
+  let unnarrowed: string = maybeName
+  let label = match m {
+    "fast" => "FAST",
+  }
+  return "${wrong}-${overflow}-${divZero}-${unnarrowed}-${label}"
+}
+
+// 3. contract_change 系: 純粋関数からのI/O
+fn illegalReadInPure() -> Result<Mode, Error> {
+  return Settings.mode.get()
+}
+
+// 4. contract_change 系: 宣言外の read / write 権限
+flow missingCaps() -> Result<Unit, Error>
+  read Settings.mode
+{
+  let p = Settings.port.get()?
+  emit Settings.mode.set("safe")
+  print(p)
+  return Ok(unit())
+}
+
+// 5. contract_change 系: 必要な処理順タグを満たさない呼び出し
+flow protectedWrite()
+  write Settings.mode
+  requires AuthChecked
+{
+  emit Settings.mode.set("safe")
+}
+
+entry flow main()
+  write Settings.mode
+{
+  protectedWrite()
+}

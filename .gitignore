@@ -1,3 +1,57 @@
+# project:probatio-ire
 *
 !.gitignore
 # ---AUTO-Generated---
+# .gitignores/cmd.gitignore
+# CLI commands
+!cmd/
+!cmd/**/
+!cmd/**/*.go
+# .gitignores/examples.gitignore
+# Example programs and fixtures
+!examples/
+!examples/**/
+!examples/**/*.ire
+!examples/**/*.json
+!examples/**/*.md
+# .gitignores/internal.gitignore
+# Compiler and verifier internal packages
+!internal/
+!internal/**/
+!internal/**/*.go
+# .gitignores/puritycore.gitignore
+# Purity analysis core package
+!puritycore/
+!puritycore/*.go
+# .gitignores/root.gitignore
+# Root published files
+!go.mod
+!README.md
+!LICENSE.*
+!purity.lock.json
+# .gitignores/runtime.gitignore
+# Runtime package
+!runtime/
+!runtime/**/
+!runtime/**/*.go
+# .gitignores/stdlib.gitignore
+# Standard library
+!stdlib/
+!stdlib/**/
+!stdlib/**/*.go
+!stdlib/**/*.ire
+# .gitignores/tools.gitignore
+# Oracle & Z3 shim tools (explicit files only; excludes .hypothesis, egg-info, __pycache__)
+!tools/
+!tools/oracle/
+!tools/oracle/NOTICE.md
+!tools/oracle/README.md
+!tools/oracle/pyproject.toml
+!tools/oracle/solve_smt.py
+!tools/oracle/uv.lock
+!tools/oracle/tests/
+!tools/oracle/tests/*.py
+!tools/pyz3shim/
+!tools/pyz3shim/NOTICE.md
+!tools/pyz3shim/main.go
+!tools/pyz3shim/z3_shim.py

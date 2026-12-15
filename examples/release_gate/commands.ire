@@ -1,0 +1,465 @@
+// ============================================================================
+// release_gate — 最小権限コマンド & エントリポイント (commands.ire)
+// ============================================================================
+// 意図的に `Service.env` / `Service.network.port` / `Service.network.tls` には
+// どの flow にも（main にすら）`write` 権限を与えていません。
+
+flow requireArg(index: int, name: string) -> Result<string, Error> {
+  return match envArg(index) {
+    Some(v) => Ok(v),
+    None => Err(error("引数が不足しています: <${name}>")),
+  }
+}
+
+flow writeAudit(stamp: AuditStamp)
+  write Flags.audit.updated_by, Flags.audit.ticket, Flags.audit.last_action
+{
+  emit Flags.audit.updated_by.set(stamp.operator)
+  emit Flags.audit.ticket.set(stamp.ticket)
+  emit Flags.audit.last_action.set(stamp.action)
+}
+
+// --- 1. status（完全読み取り専用） ---
+
+flow cmdStatus() -> Result<Unit, Error>
+  read Service.name,
+       Service.env,
+       Service.release.version,
+       Service.release.previous,
+       Service.network.port,
+       Service.network.tls,
+       Service.limits.rate_limit_rps,
+       Service.limits.timeout_ms,
+       Service.maintenance.enabled,
+       Service.maintenance.message,
+       Flags.freeze,
+       Flags.killswitch.payments,
+       Flags.rollout.new_checkout,
+       Flags.rollout.ai_search,
+       Flags.rollout.dark_ui,
+       Flags.audit.updated_by,
+       Flags.audit.ticket,
+       Flags.audit.last_action,
+       Flags.meta.note,
+       Flags.meta.canary_region,
+       Flags.meta.incident_ref
+{
+  let s = loadStatus()?
+  let view = Flags.view("meta.note", "meta.canary_region", "meta.incident_ref")?
+  let hardeningLabel = match verifyProdLimits(s.env, s.tls, s.rateLimit, s.timeoutMs) {
+    Ok(_) => "OK",
+    Err(e) => "FAIL (${e})",
+  }
+  print("=== ${s.name} [${envBadge(s.env)}] ===")
+  print("release     : ${s.version} (previous: ${s.previous})")
+  print("network     : port=${s.port} tls=${onOff(s.tls)}")
+  print("limits      : rate_limit=${s.rateLimit} rps / timeout=${s.timeoutMs} ms [hardening: ${hardeningLabel}]")
+  print("maintenance : ${formatMaint(s.maintEnabled, s.maintMessage)}")
+  print("guards      : freeze=${onOff(s.frozen)} / killswitch.payments=${onOff(s.paymentsKilled)}")
+  print("rollout     : new_checkout=${s.rollout.newCheckout}% ai_search=${s.rollout.aiSearch}% dark_ui=${s.rollout.darkUi}%")
+  print("meta        : note=${formatOptional(view.getString("meta.note"))} | canary_region=${formatOptional(view.getString("meta.canary_region"))} | incident_ref=${formatOptional(view.getString("meta.incident_ref"))}")
+  print("last_audit  : ${s.lastAction} by ${s.updatedBy} (${s.ticket})")
+  return Ok(unit())
+}
+
+// --- 2. release（3つの証明タグすべてが必須） ---
+
+flow commitRelease(previous: SemVer, next: SemVer, stamp: AuditStamp)
+  write Service.release.version,
+        Service.release.previous,
+        Flags.audit.updated_by,
+        Flags.audit.ticket,
+        Flags.audit.last_action
+  requires GateChecked, ProdHardened, VersionVerified(next)
+{
+  emit Service.release.previous.set(previous)
+  emit Service.release.version.set(next)
+  writeAudit(stamp)
+}
+
+flow cmdRelease() -> Result<Unit, Error>
+  read Service.env,
+       Service.release.version,
+       Service.network.tls,
+       Service.limits.rate_limit_rps,
+       Service.limits.timeout_ms,
+       Flags.freeze,
+       Flags.killswitch.payments
+  write Service.release.version,
+        Service.release.previous,
+        Flags.audit.updated_by,
+        Flags.audit.ticket,
+        Flags.audit.last_action
+{
+  let rawVer = requireArg(1, "semver")?
+  let rawOp = requireArg(2, "operator")?
+  let rawTicket = requireArg(3, "ticket")?
+  let next = SemVer.parse(trimSpace(rawVer))?
+
+  // 3つの読取専用ゲートをすべて通過しないと commitRelease がコンパイル不可
+  ensureReleaseGateOpen()?
+  ensureProdHardened()?
+  let current = ensureUpgradeVersion(next)?
+
+  let stamp = parseAudit(rawOp, rawTicket, "release ${current} -> ${next}")?
+  commitRelease(current, next, stamp)
+  print("staged release: ${current} -> ${next} (${stamp.ticket} by ${stamp.operator})")
+  return Ok(unit())
+}
+
+// --- 3. rollback（緊急時は凍結中でも実行可能） ---
+
+flow commitRollback(current: SemVer, target: SemVer, stamp: AuditStamp)
+  write Service.release.version,
+        Service.release.previous,
+        Flags.audit.updated_by,
+        Flags.audit.ticket,
+        Flags.audit.last_action
+  requires RollbackVerified(target)
+{
+  emit Service.release.previous.set(current)
+  emit Service.release.version.set(target)
+  writeAudit(stamp)
+}
+
+flow cmdRollback() -> Result<Unit, Error>
+  read Service.release.version
+  write Service.release.version,
+        Service.release.previous,
+        Flags.audit.updated_by,
+        Flags.audit.ticket,
+        Flags.audit.last_action
+{
+  let rawVer = requireArg(1, "semver")?
+  let rawOp = requireArg(2, "operator")?
+  let rawTicket = requireArg(3, "ticket")?
+  let target = SemVer.parse(trimSpace(rawVer))?
+
+  let current = ensureRollbackVersion(target)?
+  let stamp = parseAudit(rawOp, rawTicket, "rollback ${current} -> ${target}")?
+  commitRollback(current, target, stamp)
+  print("staged rollback: ${current} -> ${target} (${stamp.ticket} by ${stamp.operator})")
+  return Ok(unit())
+}
+
+// --- 4. rollout（prod は 1 回 +25% 上限／縮小は凍結中でも即許可） ---
+
+flow commitRollout(flag: FlagName, next: Percent, stamp: AuditStamp)
+  write Flags.rollout.new_checkout,
+        Flags.rollout.ai_search,
+        Flags.rollout.dark_ui,
+        Flags.audit.updated_by,
+        Flags.audit.ticket,
+        Flags.audit.last_action
+  requires RolloutApproved(flag, next)
+{
+  match flag {
+    "new_checkout" => {
+      emit Flags.rollout.new_checkout.set(next)
+    },
+    "ai_search" => {
+      emit Flags.rollout.ai_search.set(next)
+    },
+    "dark_ui" => {
+      emit Flags.rollout.dark_ui.set(next)
+    },
+  }
+  writeAudit(stamp)
+}
+
+flow cmdRollout() -> Result<Unit, Error>
+  read Service.env,
+       Flags.freeze,
+       Flags.killswitch.payments,
+       Flags.rollout.new_checkout,
+       Flags.rollout.ai_search,
+       Flags.rollout.dark_ui
+  write Flags.rollout.new_checkout,
+        Flags.rollout.ai_search,
+        Flags.rollout.dark_ui,
+        Flags.audit.updated_by,
+        Flags.audit.ticket,
+        Flags.audit.last_action
+{
+  let rawFlag = requireArg(1, "flag")?
+  let rawPct = requireArg(2, "percent")?
+  let rawOp = requireArg(3, "operator")?
+  let rawTicket = requireArg(4, "ticket")?
+
+  let flag = FlagName.parse(toLower(trimSpace(rawFlag)))?
+  let pctInt = parseUInt(rawPct)?
+  let next = Percent.parse(pctInt)?
+
+  let summary = ensureRolloutChange(flag, next)?
+  let stamp = parseAudit(rawOp, rawTicket, "rollout ${flag}: ${summary}")?
+  commitRollout(flag, next, stamp)
+  print("staged rollout: ${flag} ${summary} (${stamp.ticket} by ${stamp.operator})")
+  return Ok(unit())
+}
+
+// --- 5. killswitch（ON にすると new_checkout も同一 Plan で 0% へ遮断） ---
+
+flow cmdKillSwitch() -> Result<Unit, Error>
+  read Flags.killswitch.payments, Flags.rollout.new_checkout
+  write Flags.killswitch.payments,
+        Flags.rollout.new_checkout,
+        Flags.audit.updated_by,
+        Flags.audit.ticket,
+        Flags.audit.last_action
+{
+  let rawTarget = requireArg(1, "target")?
+  let rawState = requireArg(2, "on|off")?
+  let rawOp = requireArg(3, "operator")?
+  let rawTicket = requireArg(4, "ticket")?
+
+  let target = KillSwitchName.parse(toLower(trimSpace(rawTarget)))?
+  let enable = parseToggleBool(rawState)?
+  let current = Flags.killswitch.payments.get()?
+  if enable == current {
+    return Err(error("killswitch.${target} はすでに ${onOff(current)} です"))
+  }
+
+  let stamp = parseAudit(rawOp, rawTicket, "killswitch ${target} -> ${onOff(enable)}")?
+  emit Flags.killswitch.payments.set(enable)
+  if enable {
+    let prevPct = Flags.rollout.new_checkout.get()?
+    if prevPct > 0 {
+      emit Flags.rollout.new_checkout.set(0)
+      print("auto-halted rollout.new_checkout: ${prevPct}% -> 0%")
+    }
+  }
+  writeAudit(stamp)
+  print("staged killswitch.${target}: ${onOff(current)} -> ${onOff(enable)} (${stamp.ticket} by ${stamp.operator})")
+  return Ok(unit())
+}
+
+// --- 6. freeze（service.json への書き込み権限ゼロ） ---
+
+flow cmdFreeze() -> Result<Unit, Error>
+  read Flags.freeze
+  write Flags.freeze,
+        Flags.audit.updated_by,
+        Flags.audit.ticket,
+        Flags.audit.last_action
+{
+  let rawState = requireArg(1, "on|off")?
+  let rawOp = requireArg(2, "operator")?
+  let rawTicket = requireArg(3, "ticket")?
+
+  let enable = parseToggleBool(rawState)?
+  let current = Flags.freeze.get()?
+  if enable == current {
+    return Err(error("freeze はすでに ${onOff(current)} です"))
+  }
+  let stamp = parseAudit(rawOp, rawTicket, "freeze -> ${onOff(enable)}")?
+  emit Flags.freeze.set(enable)
+  writeAudit(stamp)
+  print("staged freeze: ${onOff(current)} -> ${onOff(enable)} (${stamp.ticket} by ${stamp.operator})")
+  return Ok(unit())
+}
+
+// --- 7. maintenance（ON はメッセージ必須／OFF は null を明示設定） ---
+
+flow cmdMaintenance() -> Result<Unit, Error>
+  read Service.maintenance.enabled
+  write Service.maintenance.enabled,
+        Service.maintenance.message,
+        Flags.audit.updated_by,
+        Flags.audit.ticket,
+        Flags.audit.last_action
+{
+  let rawState = requireArg(1, "on|off")?
+  let rawOp = requireArg(2, "operator")?
+  let rawTicket = requireArg(3, "ticket")?
+  let enable = parseToggleBool(rawState)?
+
+  if enable {
+    let rawMsg = requireArg(4, "message")?
+    let msg = MaintenanceMsg.parse(trimSpace(rawMsg))?
+    let stamp = parseAudit(rawOp, rawTicket, "maintenance -> ON")?
+    emit Service.maintenance.enabled.set(true)
+    emit Service.maintenance.message.set(msg)
+    writeAudit(stamp)
+    print("staged maintenance: ON — ${msg} (${stamp.ticket} by ${stamp.operator})")
+    return Ok(unit())
+  }
+
+  let stamp = parseAudit(rawOp, rawTicket, "maintenance -> OFF")?
+  emit Service.maintenance.enabled.set(false)
+  emit Service.maintenance.message.set(None)
+  writeAudit(stamp)
+  print("staged maintenance: OFF (${stamp.ticket} by ${stamp.operator})")
+  return Ok(unit())
+}
+
+// --- 8. tune（prod 安全下限/上限チェック付きでレート制限とタイムアウト調整） ---
+
+flow cmdTune() -> Result<Unit, Error>
+  read Service.env, Service.network.tls, Service.limits.rate_limit_rps, Service.limits.timeout_ms
+  write Service.limits.rate_limit_rps,
+        Service.limits.timeout_ms,
+        Flags.audit.updated_by,
+        Flags.audit.ticket,
+        Flags.audit.last_action
+{
+  let rawRps = requireArg(1, "rate_limit_rps")?
+  let rawTimeout = requireArg(2, "timeout_ms")?
+  let rawOp = requireArg(3, "operator")?
+  let rawTicket = requireArg(4, "ticket")?
+
+  let rpsInt = parseUInt(rawRps)?
+  let timeoutInt = parseUInt(rawTimeout)?
+  let nextRps = RateLimit.parse(rpsInt)?
+  let nextTimeout = TimeoutMs.parse(timeoutInt)?
+
+  let env = Service.env.get()?
+  let tls = Service.network.tls.get()?
+  verifyProdLimits(env, tls, nextRps, nextTimeout)?
+
+  let stamp = parseAudit(rawOp, rawTicket, "tune rps=${nextRps} timeout=${nextTimeout}ms")?
+  emit Service.limits.rate_limit_rps.set(nextRps)
+  emit Service.limits.timeout_ms.set(nextTimeout)
+  writeAudit(stamp)
+  print("staged tune: rate_limit=${nextRps} rps, timeout=${nextTimeout} ms (${stamp.ticket} by ${stamp.operator})")
+  return Ok(unit())
+}
+
+// --- 9. meta（動的キー view / setDynamic / deleteDynamic） ---
+
+flow cmdMeta() -> Result<Unit, Error>
+  read Flags.meta.note, Flags.meta.canary_region, Flags.meta.incident_ref
+  write Flags.meta.note,
+        Flags.meta.canary_region,
+        Flags.meta.incident_ref,
+        Flags.audit.updated_by,
+        Flags.audit.ticket,
+        Flags.audit.last_action
+{
+  let sub = toLower(trimSpace(requireArg(1, "get|set|del")?))
+  let rawKey = trimSpace(requireArg(2, "meta.note|meta.canary_region|meta.incident_ref")?)
+  let key = MetaKey.parse(rawKey)?
+
+  if sub == "get" {
+    let view = Flags.view("meta.note", "meta.canary_region", "meta.incident_ref")?
+    print("${key} = ${formatOptional(view.getString(toString(key)))}")
+    return Ok(unit())
+  }
+  if sub == "set" {
+    let rawVal = requireArg(3, "value")?
+    let rawOp = requireArg(4, "operator")?
+    let rawTicket = requireArg(5, "ticket")?
+    let val = MetaValue.parse(trimSpace(rawVal))?
+    let stamp = parseAudit(rawOp, rawTicket, "meta set ${key}")?
+    emit Flags.setDynamic(toString(key), jsonStr(toString(val)))
+    writeAudit(stamp)
+    print("staged meta set: ${key} = ${val} (${stamp.ticket} by ${stamp.operator})")
+    return Ok(unit())
+  }
+  if sub == "del" {
+    let rawOp = requireArg(3, "operator")?
+    let rawTicket = requireArg(4, "ticket")?
+    let stamp = parseAudit(rawOp, rawTicket, "meta del ${key}")?
+    emit Flags.deleteDynamic(toString(key))
+    writeAudit(stamp)
+    print("staged meta del: ${key} (${stamp.ticket} by ${stamp.operator})")
+    return Ok(unit())
+  }
+  return Err(error("meta のサブコマンドは get / set / del のみです: ${sub}"))
+}
+
+// --- ヘルプ & ディスパッチャ ---
+
+flow printUsage() {
+  print("release_gate (powered by Probatio Ire)")
+  print("commands:")
+  print("  status")
+  print("  release <semver> <operator> <ticket>")
+  print("  rollback <semver> <operator> <ticket>")
+  print("  rollout <new_checkout|ai_search|dark_ui> <0..100> <operator> <ticket>")
+  print("  killswitch <payments> <on|off> <operator> <ticket>")
+  print("  freeze <on|off> <operator> <ticket>")
+  print("  maintenance <on|off> <operator> <ticket> [message]")
+  print("  tune <rate_limit_rps> <timeout_ms> <operator> <ticket>")
+  print("  meta get <meta.note|meta.canary_region|meta.incident_ref>")
+  print("  meta set <key> <value> <operator> <ticket>")
+  print("  meta del <key> <operator> <ticket>")
+}
+
+entry flow main() -> Result<Unit, Error>
+  read Service.name,
+       Service.env,
+       Service.release.version,
+       Service.release.previous,
+       Service.network.port,
+       Service.network.tls,
+       Service.limits.rate_limit_rps,
+       Service.limits.timeout_ms,
+       Service.maintenance.enabled,
+       Service.maintenance.message,
+       Flags.freeze,
+       Flags.killswitch.payments,
+       Flags.rollout.new_checkout,
+       Flags.rollout.ai_search,
+       Flags.rollout.dark_ui,
+       Flags.audit.updated_by,
+       Flags.audit.ticket,
+       Flags.audit.last_action,
+       Flags.meta.note,
+       Flags.meta.canary_region,
+       Flags.meta.incident_ref
+  write Service.release.version,
+        Service.release.previous,
+        Service.limits.rate_limit_rps,
+        Service.limits.timeout_ms,
+        Service.maintenance.enabled,
+        Service.maintenance.message,
+        Flags.freeze,
+        Flags.killswitch.payments,
+        Flags.rollout.new_checkout,
+        Flags.rollout.ai_search,
+        Flags.rollout.dark_ui,
+        Flags.audit.updated_by,
+        Flags.audit.ticket,
+        Flags.audit.last_action,
+        Flags.meta.note,
+        Flags.meta.canary_region,
+        Flags.meta.incident_ref
+{
+  let cmd = match envArg(0) {
+    Some(c) => toLower(trimSpace(c)),
+    None => "status",
+  }
+  if cmd == "help" || cmd == "-h" || cmd == "--help" {
+    printUsage()
+    return Ok(unit())
+  }
+  if cmd == "status" {
+    return cmdStatus()
+  }
+  if cmd == "release" {
+    return cmdRelease()
+  }
+  if cmd == "rollback" {
+    return cmdRollback()
+  }
+  if cmd == "rollout" {
+    return cmdRollout()
+  }
+  if cmd == "killswitch" {
+    return cmdKillSwitch()
+  }
+  if cmd == "freeze" {
+    return cmdFreeze()
+  }
+  if cmd == "maintenance" {
+    return cmdMaintenance()
+  }
+  if cmd == "tune" {
+    return cmdTune()
+  }
+  if cmd == "meta" {
+    return cmdMeta()
+  }
+  printUsage()
+  return Err(error("不明なコマンドです: ${cmd}"))
+}

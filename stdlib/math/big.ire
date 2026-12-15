@@ -1,0 +1,5 @@
+opaque type BigInt = *"math/big".Int
+opaque type BigRat = *"math/big".Rat
+
+extern pure fn math/big.NewInt(x: int64) -> BigInt as bigNewInt
+extern pure fn math/big.NewRat(a: int64, b: int64) -> BigRat as bigNewRat

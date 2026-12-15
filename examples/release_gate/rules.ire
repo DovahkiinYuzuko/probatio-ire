@@ -1,0 +1,225 @@
+// ============================================================================
+// release_gate — 純粋ドメインロジック (rules.ire)
+// ============================================================================
+// このファイルは `fn` のみで構成され、ファイル読み書き・emit・print・CLI 引数参照は
+// コンパイラによって全面禁止されています。
+
+fn parseToggleBool(raw: string) -> Result<bool, Error> {
+  let t = Toggle.parse(toLower(trimSpace(raw)))?
+  return match t {
+    "on" => Ok(true),
+    "off" => Ok(false),
+  }
+}
+
+fn parseAudit(rawOp: string, rawTicket: string, action: string) -> Result<AuditStamp, Error> {
+  let op = OperatorId.parse(toLower(trimSpace(rawOp)))?
+  let ticket = TicketId.parse(toUpper(trimSpace(rawTicket)))?
+  return Ok(AuditStamp {
+    operator: op,
+    ticket: ticket,
+    action: action,
+  })
+}
+
+fn parseUInt(raw: string) -> Result<int, Error> {
+  let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+  var rest = trimSpace(raw)
+  if len(rest) == 0 {
+    return Err(error("空文字列は整数として解釈できません"))
+  }
+  var acc = 0
+  while len(rest) > 0 {
+    var found = -1
+    var d = 0
+    for ch in digits {
+      if hasPrefix(rest, ch) {
+        found = d
+        rest = trimPrefix(rest, ch)
+        break
+      }
+      d = d + 1
+    }
+    if found < 0 {
+      return Err(error("非負整数ではありません: ${raw}"))
+    }
+    if acc > 99999999 {
+      return Err(error("整数が許容上限を超えています: ${raw}"))
+    }
+    acc = acc * 10 + found
+  }
+  return Ok(acc)
+}
+
+fn parseSemVerParts(v: SemVer) -> Result<VersionParts, Error> {
+  let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+  var rest: string = v
+  var parts: List<int> = []
+  var segment = 0
+
+  while segment < 3 {
+    var value = 0
+    var count = 0
+    while len(rest) > 0 {
+      if hasPrefix(rest, ".") {
+        break
+      }
+      var found = -1
+      var d = 0
+      for ch in digits {
+        if hasPrefix(rest, ch) {
+          found = d
+          rest = trimPrefix(rest, ch)
+          break
+        }
+        d = d + 1
+      }
+      if found < 0 {
+        return Err(error("SemVer 解析に失敗しました: ${v}"))
+      }
+      value = value * 10 + found
+      count = count + 1
+    }
+    if count == 0 {
+      return Err(error("SemVer の数値セグメントが空です: ${v}"))
+    }
+    parts = parts.append(value)
+    if segment < 2 {
+      if !hasPrefix(rest, ".") {
+        return Err(error("SemVer の区切り '.' が不足しています: ${v}"))
+      }
+      rest = trimPrefix(rest, ".")
+    }
+    segment = segment + 1
+  }
+
+  let maj = parts.get(0)
+  let min = parts.get(1)
+  let pat = parts.get(2)
+  if maj == None || min == None || pat == None || len(rest) != 0 {
+    return Err(error("SemVer の形式が不正です: ${v}"))
+  }
+  return Ok(VersionParts {
+    major: maj,
+    minor: min,
+    patch: pat,
+  })
+}
+
+// a < b => -1, a == b => 0, a > b => 1
+fn compareSemVer(a: SemVer, b: SemVer) -> Result<int, Error> {
+  let pa = parseSemVerParts(a)?
+  let pb = parseSemVerParts(b)?
+  if pa.major != pb.major {
+    if pa.major < pb.major {
+      return Ok(-1)
+    }
+    return Ok(1)
+  }
+  if pa.minor != pb.minor {
+    if pa.minor < pb.minor {
+      return Ok(-1)
+    }
+    return Ok(1)
+  }
+  if pa.patch != pb.patch {
+    if pa.patch < pb.patch {
+      return Ok(-1)
+    }
+    return Ok(1)
+  }
+  return Ok(0)
+}
+
+fn verifyProdLimits(env: Env, tls: bool, rateLimit: RateLimit, timeoutMs: TimeoutMs) -> Result<Unit, Error> {
+  let isProd = match env {
+    "prod" => true,
+    "staging" => false,
+    "dev" => false,
+  }
+  if !isProd {
+    return Ok(unit())
+  }
+  if !tls {
+    return Err(error("prod 環境では network.tls = true が必須です"))
+  }
+  if rateLimit < PROD_MIN_RATE_LIMIT_RPS {
+    return Err(error("prod 環境の rate_limit_rps は ${PROD_MIN_RATE_LIMIT_RPS} 以上が必要です (現在/指定: ${rateLimit})"))
+  }
+  if timeoutMs > PROD_MAX_TIMEOUT_MS {
+    return Err(error("prod 環境の timeout_ms は ${PROD_MAX_TIMEOUT_MS}ms 以下が必要です (現在/指定: ${timeoutMs})"))
+  }
+  return Ok(unit())
+}
+
+fn verifyRolloutDelta(
+  env: Env,
+  flag: FlagName,
+  current: Percent,
+  next: Percent,
+  frozen: bool,
+  paymentsKilled: bool,
+) -> Result<string, Error> {
+  if next == current {
+    return Err(error("フラグ ${flag} はすでに ${current}% です（変更なし）"))
+  }
+  // 縮小や 0% 停止は障害対応を妨げないため凍結中でも常に許可する
+  if next < current {
+    let drop = current - next
+    return Ok("shrink -${drop}% (${current}% -> ${next}%)")
+  }
+  // ここから先は拡大方向のみ
+  if frozen {
+    return Err(error("リリース凍結中 (freeze=true) のため ${flag} を拡大できません（縮小のみ可）"))
+  }
+  let blocksByPayments = match flag {
+    "new_checkout" => paymentsKilled,
+    "ai_search" => false,
+    "dark_ui" => false,
+  }
+  if blocksByPayments {
+    return Err(error("killswitch.payments が ON のため new_checkout を拡大できません"))
+  }
+  let delta = next - current
+  let isProd = match env {
+    "prod" => true,
+    "staging" => false,
+    "dev" => false,
+  }
+  if isProd && delta > MAX_PROD_ROLLOUT_STEP {
+    return Err(error("prod 環境では 1 回の拡大幅は +${MAX_PROD_ROLLOUT_STEP}% 以内です (${current}% -> ${next}%, +${delta}%)"))
+  }
+  return Ok("expand +${delta}% (${current}% -> ${next}%)")
+}
+
+fn onOff(b: bool) -> string {
+  return match b {
+    true => "ON",
+    false => "OFF",
+  }
+}
+
+fn envBadge(env: Env) -> string {
+  return match env {
+    "prod" => "PROD (strict)",
+    "staging" => "STAGING",
+    "dev" => "DEV",
+  }
+}
+
+fn formatOptional(v: string?) -> string {
+  return match v {
+    Some(s) => s,
+    None => "(none)",
+  }
+}
+
+fn formatMaint(enabled: bool, msg: MaintenanceMsg?) -> string {
+  if !enabled {
+    return "OFF"
+  }
+  if msg != None {
+    return "ON — ${msg}"
+  }
+  return "ON — (no message)"
+}

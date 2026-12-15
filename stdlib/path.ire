@@ -1,0 +1,6 @@
+extern pure fn path.Base(p: string) -> string as pathBase
+extern pure fn path.Clean(p: string) -> string as pathClean
+extern pure fn path.Dir(p: string) -> string as pathDir
+extern pure fn path.Ext(p: string) -> string as pathExt
+extern pure fn path.IsAbs(p: string) -> bool as pathIsAbs
+extern pure fn path.Match(pattern: string, name: string) -> Result<bool, Error> from error as pathMatch

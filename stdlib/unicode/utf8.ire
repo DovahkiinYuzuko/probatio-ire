@@ -1,0 +1,5 @@
+extern pure fn unicode/utf8.RuneCount(p: bytes) -> int as utf8RuneCount
+extern pure fn unicode/utf8.RuneCountInString(s: string) -> int as utf8RuneCountInString
+extern pure fn unicode/utf8.Valid(p: bytes) -> bool as utf8Valid
+extern pure fn unicode/utf8.ValidString(s: string) -> bool as utf8ValidString
+extern pure fn unicode/utf8.ValidRune(r: int as rune) -> bool as utf8ValidRune

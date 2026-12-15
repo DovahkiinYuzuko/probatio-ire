@@ -1,0 +1,40 @@
+// 型・データ構造・JSONスキーマ・処理順タグ・Go標準ライブラリ境界の定義
+
+type Theme = "light" | "dark" | "system"
+  accept("light", "dark", "system")
+  reject("blue", "")
+
+type Port = int where 1..65535
+  accept(80, 443, 8080)
+  reject(0, -1, 70000)
+
+type Username = string where nonempty, len(2..32), pattern("^[a-z0-9_-]+$")
+  accept("alice", "dev_01")
+  reject("", "a", "Bad Name!")
+
+type HexColor = string where pattern("^#[0-9a-fA-F]{6}$")
+  accept("#0066cc", "#FF66A3")
+  reject("red", "#12345")
+
+struct Summary {
+  owner: Username
+  theme: Theme
+  port: Port
+  banner: string
+}
+
+schema Config @ "config.json" {
+  owner: Username
+  ui.theme: Theme
+  ui.banner: string?
+  ui.accent: HexColor?
+  server.port: Port
+}
+
+// 処理順をコンパイル時に保証する軽量タグ
+tag Loaded
+tag Validated
+
+// Go標準ライブラリの単一戻り値関数を明示バインド
+extern pure fn strings.TrimSpace(s: string) -> string as trimSpace
+extern pure fn strings.ToLower(s: string) -> string as toLower

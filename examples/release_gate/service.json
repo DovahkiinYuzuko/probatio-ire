@@ -1,0 +1,29 @@
+{
+  "name": "checkout-api",
+  "env": "prod",
+  "account_id": 9007199254740995,
+  "release": {
+    "version": "1.4.2",
+    "previous": "1.4.1"
+  },
+  "network": {
+    "port": 8443,
+    "tls": true
+  },
+  "limits": {
+    "rate_limit_rps": 1200,
+    "timeout_ms": 3000
+  },
+  "maintenance": {
+    "enabled": false,
+    "message": null
+  },
+  "secrets": {
+    "webhook_key_ref": "kms://prod-keyring/checkout-webhook-v3",
+    "signing_key_version": 7
+  },
+  "upstream_pools": [
+    { "zone": "ap-northeast-1a", "weight": 0.7500 },
+    { "zone": "ap-northeast-1c", "weight": 0.2500 }
+  ]
+}

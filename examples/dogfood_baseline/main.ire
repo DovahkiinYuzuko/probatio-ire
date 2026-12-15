@@ -1,0 +1,117 @@
+// Read-only verification gates and gated commit flow for baseline_policy.json.
+
+flow requireArg(index: int, label: string) -> Result<string, Error> {
+  return match envArg(index) {
+    Some(v) => Ok(v),
+    None => Err(error("missing required argument: <${label}>")),
+  }
+}
+
+flow ensureTestsGreen() -> Result<LogFileName, Error>
+  read TestReport.status, TestReport.false_green, TestReport.log_file
+  produces TestsGreen
+{
+  let status = TestReport.status.get()?
+  if status != "SUCCESS" {
+    return Err(error("test gate failed: status is ${status} (expected SUCCESS)"))
+  }
+  let fg = TestReport.false_green.get()?
+  if fg != 0 {
+    return Err(error("test gate failed: false_green count is ${fg} (expected 0)"))
+  }
+  let logFile = TestReport.log_file.get()?
+  return Ok(logFile)
+}
+
+flow ensureDiffCleared(ticket: ApprovalTicket?) -> Result<Unit, Error>
+  read DiffReport.high_count
+  produces DiffCleared
+{
+  let high = DiffReport.high_count.get()?
+  if high > 0 {
+    if ticket == None {
+      return Err(error("diff gate failed: high_count is ${high} and no approval ticket was provided"))
+    }
+  }
+  return Ok(unit())
+}
+
+flow ensurePolicyHashNew(candidate: Sha256Hex) -> Result<Sha256Hex, Error>
+  read BaselinePolicy.manifest_sha256
+  produces PolicyHashChecked(candidate)
+{
+  let current = BaselinePolicy.manifest_sha256.get()?
+  if current == candidate {
+    return Err(error("baseline already pinned to manifest SHA-256 ${candidate}"))
+  }
+  return Ok(current)
+}
+
+flow commitBaseline(
+  ver: SemVer,
+  candidate: Sha256Hex,
+  operator: OperatorId,
+  ticket: ApprovalTicket?,
+  logFile: LogFileName
+)
+  write BaselinePolicy.version,
+        BaselinePolicy.manifest_sha256,
+        BaselinePolicy.approved_by,
+        BaselinePolicy.approval_ticket,
+        BaselinePolicy.last_log
+  requires TestsGreen, DiffCleared, PolicyHashChecked(candidate)
+{
+  emit BaselinePolicy.version.set(ver)
+  emit BaselinePolicy.manifest_sha256.set(candidate)
+  emit BaselinePolicy.approved_by.set(operator)
+  emit BaselinePolicy.last_log.set(logFile)
+  match ticket {
+    Some(t) => {
+      emit BaselinePolicy.approval_ticket.set(t)
+    },
+    None => {
+      emit BaselinePolicy.deleteDynamic("approval_ticket")
+    },
+  }
+}
+
+entry flow main() -> Result<Unit, Error>
+  read TestReport.status,
+       TestReport.false_green,
+       TestReport.log_file,
+       DiffReport.high_count,
+       BaselinePolicy.manifest_sha256
+  write BaselinePolicy.version,
+        BaselinePolicy.manifest_sha256,
+        BaselinePolicy.approved_by,
+        BaselinePolicy.approval_ticket,
+        BaselinePolicy.last_log
+{
+  let rawVer = requireArg(0, "version")?
+  let rawHash = requireArg(1, "manifest_sha256")?
+  let rawOp = requireArg(2, "operator")?
+
+  let ver = SemVer.parse(trimSpace(rawVer))?
+  let candidate = Sha256Hex.parse(trimSpace(rawHash))?
+  let operator = OperatorId.parse(trimSpace(rawOp))?
+
+  var ticket: ApprovalTicket? = None
+  match envArg(3) {
+    Some(rawTicket) => {
+      let trimmed = trimSpace(rawTicket)
+      if trimmed != "" {
+        let parsed = ApprovalTicket.parse(trimmed)?
+        ticket = Some(parsed)
+      }
+    },
+    None => {},
+  }
+
+  let logFile = ensureTestsGreen()?
+  ensureDiffCleared(ticket)?
+  let previous = ensurePolicyHashNew(candidate)?
+
+  commitBaseline(ver, candidate, operator, ticket, logFile)
+  print("staged baseline update: ${ver} (${previous} -> ${candidate})")
+  return Ok(unit())
+}

@@ -1,0 +1,20 @@
+extern pure fn strings.Contains(s: string, substr: string) -> bool as strContains
+extern pure fn strings.Count(s: string, substr: string) -> int as strCount
+extern pure fn strings.HasPrefix(s: string, prefix: string) -> bool as strHasPrefix
+extern pure fn strings.HasSuffix(s: string, suffix: string) -> bool as strHasSuffix
+extern pure fn strings.Index(s: string, substr: string) -> int as strIndex
+extern pure fn strings.LastIndex(s: string, substr: string) -> int as strLastIndex
+extern pure fn strings.Join(elems: List<string>, sep: string) -> string as strJoin
+extern pure fn strings.Repeat(s: string, count: int) -> string as strRepeat
+extern pure fn strings.Replace(s: string, old: string, newVal: string, n: int) -> string as strReplace
+extern pure fn strings.ReplaceAll(s: string, old: string, newVal: string) -> string as strReplaceAll
+extern pure fn strings.Split(s: string, sep: string) -> List<string> as strSplit
+extern pure fn strings.SplitN(s: string, sep: string, n: int) -> List<string> as strSplitN
+extern pure fn strings.ToLower(s: string) -> string as strToLower
+extern pure fn strings.ToUpper(s: string) -> string as strToUpper
+extern pure fn strings.Trim(s: string, cutset: string) -> string as strTrim
+extern pure fn strings.TrimLeft(s: string, cutset: string) -> string as strTrimLeft
+extern pure fn strings.TrimPrefix(s: string, prefix: string) -> string as strTrimPrefix
+extern pure fn strings.TrimRight(s: string, cutset: string) -> string as strTrimRight
+extern pure fn strings.TrimSpace(s: string) -> string as strTrimSpace
+extern pure fn strings.TrimSuffix(s: string, suffix: string) -> string as strTrimSuffix

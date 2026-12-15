@@ -1,0 +1,38 @@
+import "std/math/big"
+import "std/strconv"
+import "std/strings"
+
+type Percent = int where 0..100
+type Port = int where 1..65535
+
+tag Approval
+
+extern pure fn strconv.Atoi(s: string) -> Result<Port, Error> from error as parsePort
+
+fn safeTotalPercent(a: Percent, b: Percent) -> int {
+	return a + b
+}
+
+flow grantApproval() -> Result<Unit, Error>
+	produces Approval
+{
+	return Ok(unit())
+}
+
+flow deployOnce(port: Port) -> Unit
+	consumes Approval
+{
+	print("deploying on port " + toString(port))
+}
+
+entry flow main() -> Result<Unit, Error> {
+	let raw = strTrimSpace(" 8080 ")
+	let port = parsePort(raw)?
+	let total = safeTotalPercent(40, 60)
+	let bigBase = bigNewInt(9000000000000000000)
+	let bigSq = bigBase.mul(bigBase)
+	grantApproval()?
+	deployOnce(port)
+	print("total=" + toString(total) + " bigSq=" + bigSq.string() + " fmt=" + strconvFormatInt(total, 10))
+	return Ok(unit())
+}

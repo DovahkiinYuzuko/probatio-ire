@@ -1,0 +1,140 @@
+// ============================================================================
+// release_gate — 読み取り専用検査ゲート (gates.ire)
+// ============================================================================
+// すべての flow に `write` 権限がありません。
+// ここで発行されるタグ (GateChecked / ProdHardened / VersionVerified 等) を
+// 取得しない限り、commands.ire 側の書き込み flow を呼ぶこと自体がコンパイルエラーになります。
+
+flow loadStatus() -> Result<ServiceStatus, Error>
+  read Service.name,
+       Service.env,
+       Service.release.version,
+       Service.release.previous,
+       Service.network.port,
+       Service.network.tls,
+       Service.limits.rate_limit_rps,
+       Service.limits.timeout_ms,
+       Service.maintenance.enabled,
+       Service.maintenance.message,
+       Flags.freeze,
+       Flags.killswitch.payments,
+       Flags.rollout.new_checkout,
+       Flags.rollout.ai_search,
+       Flags.rollout.dark_ui,
+       Flags.audit.updated_by,
+       Flags.audit.ticket,
+       Flags.audit.last_action
+{
+  let name = Service.name.get()?
+  let env = Service.env.get()?
+  let version = Service.release.version.get()?
+  let previous = Service.release.previous.get()?
+  let port = Service.network.port.get()?
+  let tls = Service.network.tls.get()?
+  let rateLimit = Service.limits.rate_limit_rps.get()?
+  let timeoutMs = Service.limits.timeout_ms.get()?
+  let maintEnabled = Service.maintenance.enabled.get()?
+  let maintMessage = Service.maintenance.message.get()?
+  let frozen = Flags.freeze.get()?
+  let paymentsKilled = Flags.killswitch.payments.get()?
+  let newCheckout = Flags.rollout.new_checkout.get()?
+  let aiSearch = Flags.rollout.ai_search.get()?
+  let darkUi = Flags.rollout.dark_ui.get()?
+  let updatedBy = Flags.audit.updated_by.get()?
+  let ticket = Flags.audit.ticket.get()?
+  let lastAction = Flags.audit.last_action.get()?
+
+  return Ok(ServiceStatus {
+    name: name,
+    env: env,
+    version: version,
+    previous: previous,
+    port: port,
+    tls: tls,
+    rateLimit: rateLimit,
+    timeoutMs: timeoutMs,
+    maintEnabled: maintEnabled,
+    maintMessage: maintMessage,
+    frozen: frozen,
+    paymentsKilled: paymentsKilled,
+    rollout: RolloutSnapshot {
+      newCheckout: newCheckout,
+      aiSearch: aiSearch,
+      darkUi: darkUi,
+    },
+    updatedBy: updatedBy,
+    ticket: ticket,
+    lastAction: lastAction,
+  })
+}
+
+flow ensureReleaseGateOpen() -> Result<Unit, Error>
+  read Flags.freeze, Flags.killswitch.payments
+  produces GateChecked
+{
+  let frozen = Flags.freeze.get()?
+  if frozen {
+    return Err(error("リリース凍結中 (flags.freeze = true) のため新規リリースできません"))
+  }
+  let paymentsKilled = Flags.killswitch.payments.get()?
+  if paymentsKilled {
+    return Err(error("決済 kill switch 発動中のため新規リリースできません（先に解除または rollback してください）"))
+  }
+  return Ok(unit())
+}
+
+flow ensureProdHardened() -> Result<Unit, Error>
+  read Service.env, Service.network.tls, Service.limits.rate_limit_rps, Service.limits.timeout_ms
+  produces ProdHardened
+{
+  let env = Service.env.get()?
+  let tls = Service.network.tls.get()?
+  let rateLimit = Service.limits.rate_limit_rps.get()?
+  let timeoutMs = Service.limits.timeout_ms.get()?
+  verifyProdLimits(env, tls, rateLimit, timeoutMs)?
+  return Ok(unit())
+}
+
+flow ensureUpgradeVersion(next: SemVer) -> Result<SemVer, Error>
+  read Service.release.version
+  produces VersionVerified(next)
+{
+  let current = Service.release.version.get()?
+  let cmp = compareSemVer(next, current)?
+  if cmp <= 0 {
+    return Err(error("release は現行より新しいバージョンのみ許可されます (${current} -> ${next}。戻す場合は rollback を使用)"))
+  }
+  return Ok(current)
+}
+
+flow ensureRollbackVersion(target: SemVer) -> Result<SemVer, Error>
+  read Service.release.version
+  produces RollbackVerified(target)
+{
+  let current = Service.release.version.get()?
+  let cmp = compareSemVer(target, current)?
+  if cmp >= 0 {
+    return Err(error("rollback は現行より古いバージョンのみ許可されます (${current} -> ${target})"))
+  }
+  return Ok(current)
+}
+
+flow ensureRolloutChange(flag: FlagName, next: Percent) -> Result<string, Error>
+  read Service.env,
+       Flags.freeze,
+       Flags.killswitch.payments,
+       Flags.rollout.new_checkout,
+       Flags.rollout.ai_search,
+       Flags.rollout.dark_ui
+  produces RolloutApproved(flag, next)
+{
+  let env = Service.env.get()?
+  let frozen = Flags.freeze.get()?
+  let paymentsKilled = Flags.killswitch.payments.get()?
+  let current = match flag {
+    "new_checkout" => Flags.rollout.new_checkout.get()?,
+    "ai_search" => Flags.rollout.ai_search.get()?,
+    "dark_ui" => Flags.rollout.dark_ui.get()?,
+  }
+  return verifyRolloutDelta(env, flag, current, next, frozen, paymentsKilled)
+}

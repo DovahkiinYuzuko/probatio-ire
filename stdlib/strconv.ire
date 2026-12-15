@@ -1,0 +1,11 @@
+extern pure fn strconv.Atoi(s: string) -> Result<int, Error> from error as strconvAtoi
+extern pure fn strconv.Itoa(i: int) -> string as strconvItoa
+extern pure fn strconv.ParseInt(s: string, base: int, bitSize: int) -> Result<int64, Error> from error as strconvParseInt
+extern pure fn strconv.FormatInt(i: int64, base: int) -> string as strconvFormatInt
+extern pure fn strconv.ParseUint(s: string, base: int, bitSize: int) -> Result<uint64, Error> from error as strconvParseUint
+extern pure fn strconv.FormatUint(i: uint64, base: int) -> string as strconvFormatUint
+extern pure fn strconv.ParseFloat(s: string, bitSize: int) -> Result<float64, Error> from error as strconvParseFloat
+extern pure fn strconv.ParseBool(s: string) -> Result<bool, Error> from error as strconvParseBool
+extern pure fn strconv.FormatBool(b: bool) -> string as strconvFormatBool
+extern pure fn strconv.Quote(s: string) -> string as strconvQuote
+extern pure fn strconv.Unquote(s: string) -> Result<string, Error> from error as strconvUnquote
