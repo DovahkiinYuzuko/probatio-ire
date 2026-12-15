@@ -1,0 +1,92 @@
+{
+  "dry_run": true,
+  "count": 1,
+  "manifest_sha256": "6cdf940209ed4f5af220b0a94f01ac246ff574fc436159dc789ed73142cf21d2",
+  "args": [
+    "dark"
+  ],
+  "files": [
+    {
+      "schema": "Config",
+      "file": "config.json",
+      "sha256": "f72421f14d7ebe86d90945bf0d809210840b616a575f61bf2a52a53833a59598"
+    }
+  ],
+  "schemas": {
+    "Config": {
+      "file": "config.json",
+      "fields": [
+        {
+          "path": "owner",
+          "base": "string",
+          "constraints": [
+            {
+              "kind": "nonempty"
+            },
+            {
+              "kind": "len",
+              "min_int": 2,
+              "max_int": 32
+            },
+            {
+              "kind": "pattern",
+              "arg": "^[a-z0-9_-]+$"
+            }
+          ]
+        },
+        {
+          "path": "ui.theme",
+          "base": "string",
+          "is_union": true,
+          "string_literals": [
+            "light",
+            "dark",
+            "system"
+          ]
+        },
+        {
+          "path": "ui.banner",
+          "base": "string",
+          "optional": true
+        },
+        {
+          "path": "ui.accent",
+          "base": "string",
+          "optional": true,
+          "constraints": [
+            {
+              "kind": "pattern",
+              "arg": "^#[0-9a-fA-F]{6}$"
+            }
+          ]
+        },
+        {
+          "path": "server.port",
+          "base": "int",
+          "constraints": [
+            {
+              "kind": "range",
+              "min_int": 1,
+              "max_int": 65535
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "plan": [
+    {
+      "flow": "applyTheme",
+      "schema": "Config",
+      "file": "config.json",
+      "op": "set",
+      "key": "ui.theme",
+      "allow": [
+        "ui.theme"
+      ],
+      "old": "\"light\"",
+      "new": "\"dark\"",
+      "origin": "app.ire:57"
+    }
+  ]
+}

@@ -13,7 +13,6 @@ import (
 func makeSimplePlan(t *testing.T, files []map[string]string, schemas map[string]any, ops []map[string]any) string {
 	t.Helper()
 	payload := map[string]any{
-		"version": 2,
 		"dry_run": true,
 		"count":   len(ops),
 		"files":   files,

@@ -1,5 +1,5 @@
-// Command probatio-apply independently validates and applies a version-2
-// Probatio Ire dry-run plan JSON file. It imports zero probatio-ire/internal/*
+// Command probatio-apply independently validates and applies a Probatio Ire
+// dry-run plan JSON file. It imports zero probatio-ire/internal/*
 // packages and relies only on Go's standard library plus the strict raw-JSON
 // representation from probatio-ire/runtime/rt.
 package main
@@ -30,7 +30,6 @@ import (
 )
 
 type planDocument struct {
-	Version        int
 	DryRun         bool
 	Count          int
 	ManifestSHA256 string
@@ -1329,15 +1328,10 @@ func decodePlan(root *rt.JsonNode) (*planDocument, error) {
 		return nil, fmt.Errorf("root must be an object")
 	}
 	doc := &planDocument{Schemas: map[string]schemaRule{}}
-	var hasVer, hasDry, hasCount, hasFiles, hasSchemas, hasPlan bool
+	var hasDry, hasCount, hasFiles, hasSchemas, hasPlan bool
 	for _, f := range root.Fields {
 		var err error
 		switch f.Key {
-		case "version":
-			v, e := expectInt(f.Node, "version")
-			err = e
-			doc.Version = int(v)
-			hasVer = true
 		case "dry_run":
 			doc.DryRun, err = expectBool(f.Node, "dry_run")
 			hasDry = true
@@ -1374,14 +1368,11 @@ func decodePlan(root *rt.JsonNode) (*planDocument, error) {
 			return nil, err
 		}
 	}
-	if !hasVer || doc.Version != 2 {
-		return nil, fmt.Errorf("unsupported plan version %d (expected 2)", doc.Version)
-	}
 	if !hasDry || !doc.DryRun {
 		return nil, fmt.Errorf("plan field \"dry_run\" must be true")
 	}
 	if !hasCount || !hasFiles || !hasSchemas || !hasPlan {
-		return nil, fmt.Errorf("plan missing required field (need version, dry_run, count, files, schemas, plan)")
+		return nil, fmt.Errorf("plan missing required field (need dry_run, count, files, schemas, plan)")
 	}
 	if doc.Count != len(doc.Plan) {
 		return nil, fmt.Errorf("plan count mismatch: count=%d len(plan)=%d", doc.Count, len(doc.Plan))
@@ -2563,7 +2554,6 @@ func encodeRollbackPlan(manifestSHA string, files []rt.PlanFileSpec, schemas map
 		ops = []rt.PlanOp{}
 	}
 	payload := rt.PlanDoc{
-		Version:        2,
 		DryRun:         true,
 		Count:          len(ops),
 		ManifestSHA256: manifestSHA,

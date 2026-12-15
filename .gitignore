@@ -7,6 +7,11 @@
 !cmd/
 !cmd/**/
 !cmd/**/*.go
+# .gitignores/docs.gitignore
+# Public developer documentation (explicit files only)
+!docs/
+!docs/DEVELOPMENT.md
+!docs/DEVELOPMENT.en.md
 # .gitignores/examples.gitignore
 # Example programs and fixtures
 !examples/
@@ -14,6 +19,12 @@
 !examples/**/*.ire
 !examples/**/*.json
 !examples/**/*.md
+# .gitignores/github.gitignore
+# GitHub Actions workflows
+!.github/
+!.github/workflows/
+!.github/workflows/ci.yml
+!.github/workflows/release.yml
 # .gitignores/internal.gitignore
 # Compiler and verifier internal packages
 !internal/
@@ -25,8 +36,10 @@
 !puritycore/*.go
 # .gitignores/root.gitignore
 # Root published files
+!.gitattributes
 !go.mod
 !README.md
+!README.en.md
 !LICENSE.*
 !purity.lock.json
 # .gitignores/runtime.gitignore
@@ -34,6 +47,12 @@
 !runtime/
 !runtime/**/
 !runtime/**/*.go
+# .gitignores/sample.gitignore
+# Sample generated outputs
+!sample/
+!sample/formal_stdlib.go
+!sample/theme_app_plan.json
+!sample/bad_cases_diag.json
 # .gitignores/stdlib.gitignore
 # Standard library
 !stdlib/
@@ -46,6 +65,7 @@
 !tools/oracle/
 !tools/oracle/NOTICE.md
 !tools/oracle/README.md
+!tools/oracle/README.en.md
 !tools/oracle/pyproject.toml
 !tools/oracle/solve_smt.py
 !tools/oracle/uv.lock
@@ -53,5 +73,7 @@
 !tools/oracle/tests/*.py
 !tools/pyz3shim/
 !tools/pyz3shim/NOTICE.md
+!tools/pyz3shim/README.md
+!tools/pyz3shim/README.en.md
 !tools/pyz3shim/main.go
 !tools/pyz3shim/z3_shim.py

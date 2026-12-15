@@ -396,23 +396,14 @@ type traceEvent struct {
 	Result    string
 }
 
-func decodeTraceV2(root *rt.JsonNode) ([]traceEvent, error) {
+func decodeTrace(root *rt.JsonNode) ([]traceEvent, error) {
 	if root.Kind != rt.JSONObject {
 		return nil, fmt.Errorf("root must be an object")
 	}
-	hasVersion := false
-	var version int64
 	hasEvents := false
 	var events []traceEvent
 	for _, f := range root.Fields {
 		switch f.Key {
-		case "version":
-			v, err := expectInt(f.Node, "version")
-			if err != nil {
-				return nil, err
-			}
-			version = v
-			hasVersion = true
 		case "events":
 			ev, err := decodeSlice(f.Node, "events", decodeTraceEvent)
 			if err != nil {
@@ -423,14 +414,9 @@ func decodeTraceV2(root *rt.JsonNode) ([]traceEvent, error) {
 			}
 			events = ev
 			hasEvents = true
-		case "reads", "writes":
-			return nil, fmt.Errorf("legacy v1 trace format (%q) is no longer supported; regenerate with trace version 2", f.Key)
 		default:
 			return nil, fmt.Errorf("unknown top-level trace field %q", f.Key)
 		}
-	}
-	if !hasVersion || version != 2 {
-		return nil, fmt.Errorf("unsupported trace version %d (expected 2)", version)
 	}
 	if !hasEvents {
 		return nil, fmt.Errorf("missing required field \"events\"")

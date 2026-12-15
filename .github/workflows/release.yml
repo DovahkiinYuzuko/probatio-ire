@@ -1,0 +1,114 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify before release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run Go tests
+        run: go test -count=1 ./...
+
+  release:
+    name: Build and publish release archives
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: Build release archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="dev-${GITHUB_SHA::7}"
+          fi
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+
+          mkdir -p dist
+          TARGETS=(
+            "linux/amd64"
+            "linux/arm64"
+            "darwin/amd64"
+            "darwin/arm64"
+            "windows/amd64"
+            "windows/arm64"
+          )
+
+          for target in "${TARGETS[@]}"; do
+            GOOS="${target%/*}"
+            GOARCH="${target#*/}"
+            EXT=""
+            if [ "$GOOS" = "windows" ]; then
+              EXT=".exe"
+            fi
+
+            STAGE_DIR="dist/stage-${GOOS}-${GOARCH}"
+            PKG_NAME="probatio-ire-${TAG}-${GOOS}-${GOARCH}"
+            mkdir -p "$STAGE_DIR"
+
+            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" -o "${STAGE_DIR}/probatio-ire${EXT}" ./cmd/probatio-ire
+            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" -o "${STAGE_DIR}/probatio-apply${EXT}" ./cmd/probatio-apply
+            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" -o "${STAGE_DIR}/probatio-verify${EXT}" ./cmd/probatio-verify
+
+            cp LICENSE.MIT "$STAGE_DIR/"
+            cp README.md "$STAGE_DIR/"
+            if [ -f README.en.md ]; then
+              cp README.en.md "$STAGE_DIR/"
+            fi
+
+            if [ "$GOOS" = "windows" ]; then
+              (cd "$STAGE_DIR" && zip -q "../${PKG_NAME}.zip" ./*)
+            else
+              tar -C "$STAGE_DIR" -czf "dist/${PKG_NAME}.tar.gz" .
+            fi
+            rm -rf "$STAGE_DIR"
+          done
+
+          (cd dist && sha256sum *.tar.gz *.zip > checksums.txt)
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dist
+          path: dist/
+
+      - name: Create GitHub Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${RELEASE_TAG}" dist/* --title "${RELEASE_TAG}" --generate-notes

@@ -1,0 +1,38 @@
+# Normalize line endings to LF by default
+* text=auto eol=lf
+
+# Source, language, configuration, and documentation files
+*.go text eol=lf
+*.ire text eol=lf
+*.py text eol=lf
+*.json text eol=lf
+*.toml text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.md text eol=lf
+go.mod text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
+
+# Windows scripts
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary files
+*.exe binary
+*.dll binary
+*.so binary
+*.dylib binary
+*.zip binary
+*.tar.gz binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.pdf binary
+
+# GitHub Linguist: generated lockfiles
+purity.lock.json linguist-generated=true
+tools/oracle/uv.lock linguist-generated=true

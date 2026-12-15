@@ -1,0 +1,137 @@
+{
+  "ok": false,
+  "count": 12,
+  "diagnostics": [
+    {
+      "file": "examples\\bad_cases\\violations.ire",
+      "line": 4,
+      "col": 10,
+      "code": "E_ACCEPT_FAIL",
+      "rule": "type-example",
+      "category": "code_fix",
+      "symbol": "Mode",
+      "message": "accept(\"invalid_mode\") failed for Mode: \"invalid_mode\" is not in Mode (\"fast\" | \"safe\")",
+      "hint": "Fix the type constraint/union or update the accept(...) example"
+    },
+    {
+      "file": "examples\\bad_cases\\violations.ire",
+      "line": 5,
+      "col": 10,
+      "code": "E_REJECT_FAIL",
+      "rule": "type-example",
+      "category": "code_fix",
+      "symbol": "Mode",
+      "message": "reject(\"fast\") was unexpectedly accepted by Mode (\"fast\" | \"safe\")",
+      "hint": "Tighten the type constraint/union or fix the reject(...) example"
+    },
+    {
+      "file": "examples\\bad_cases\\violations.ire",
+      "line": 17,
+      "col": 42,
+      "code": "E_FFI_REFINED_RET",
+      "rule": "ffi",
+      "category": "contract_change",
+      "symbol": "badEnvMode",
+      "message": "extern \"badEnvMode\" cannot return refined type Mode directly without boundary validation",
+      "hint": "Declare the return type as Result<Mode, Error> so runtime boundary parsing runs automatically"
+    },
+    {
+      "file": "examples\\bad_cases\\violations.ire",
+      "line": 21,
+      "col": 26,
+      "code": "E_REFINEMENT",
+      "rule": "refinement",
+      "category": "code_fix",
+      "symbol": "badPureLogic",
+      "message": "9999 is outside SmallPort (1..1024)",
+      "hint": "Provide a literal matching int where 1..1024 or validate dynamic input with SmallPort.parse(...)"
+    },
+    {
+      "file": "examples\\bad_cases\\violations.ire",
+      "line": 22,
+      "col": 43,
+      "code": "E_OVERFLOW",
+      "rule": "overflow",
+      "category": "code_fix",
+      "symbol": "badPureLogic",
+      "message": "constant expression 9223372036854775807 + 1 overflows int64",
+      "hint": "Result exceeds signed 64-bit integer range"
+    },
+    {
+      "file": "examples\\bad_cases\\violations.ire",
+      "line": 23,
+      "col": 27,
+      "code": "E_DIV_ZERO",
+      "rule": "arithmetic",
+      "category": "code_fix",
+      "symbol": "badPureLogic",
+      "message": "division or modulo by constant zero"
+    },
+    {
+      "file": "examples\\bad_cases\\violations.ire",
+      "line": 24,
+      "col": 28,
+      "code": "E_NULL_SAFETY",
+      "rule": "null-safety",
+      "category": "code_fix",
+      "symbol": "badPureLogic",
+      "message": "cannot use optional string? where non-optional string is required",
+      "hint": "Guard with `if x != None` / `if x == None { return ... }` or unpack with `match`"
+    },
+    {
+      "file": "examples\\bad_cases\\violations.ire",
+      "line": 25,
+      "col": 15,
+      "code": "E_NON_EXHAUSTIVE",
+      "rule": "exhaustiveness",
+      "category": "code_fix",
+      "symbol": "badPureLogic",
+      "message": "non-exhaustive match on Mode: missing \"safe\"",
+      "hint": "Add match arm(s) for \"safe\""
+    },
+    {
+      "file": "examples\\bad_cases\\violations.ire",
+      "line": 33,
+      "col": 27,
+      "code": "E_PURE_IO",
+      "rule": "capability",
+      "category": "contract_change",
+      "symbol": "illegalReadInPure",
+      "message": "pure fn \"illegalReadInPure\" cannot read schema Settings (no I/O handles exist in pure fn scope)",
+      "hint": "Read config keys in a `flow` and pass the typed value into pure `fn`"
+    },
+    {
+      "file": "examples\\bad_cases\\violations.ire",
+      "line": 40,
+      "col": 28,
+      "code": "E_CAP_READ",
+      "rule": "capability",
+      "category": "contract_change",
+      "symbol": "missingCaps",
+      "message": "flow \"missingCaps\" lacks read capability for Settings.port (allowed: Settings.mode)",
+      "hint": "Add `read Settings.port` to flow \"missingCaps\" header or remove this read"
+    },
+    {
+      "file": "examples\\bad_cases\\violations.ire",
+      "line": 41,
+      "col": 3,
+      "code": "E_CAP_WRITE",
+      "rule": "capability",
+      "category": "contract_change",
+      "symbol": "missingCaps",
+      "message": "flow \"missingCaps\" lacks write capability for Settings.mode (allowed: none)",
+      "hint": "Add `write Settings.mode` to flow \"missingCaps\" header or remove this emit"
+    },
+    {
+      "file": "examples\\bad_cases\\violations.ire",
+      "line": 57,
+      "col": 17,
+      "code": "E_FLOW_ORDER",
+      "rule": "flow-order",
+      "category": "code_fix",
+      "symbol": "main",
+      "message": "calling flow \"protectedWrite\" requires proof tag \"AuthChecked\", which has not been established on this path",
+      "hint": "Call a flow producing AuthChecked (or add `requires AuthChecked` to \"main\")"
+    }
+  ]
+}

@@ -224,30 +224,28 @@ flow flowB() read Flags.secret write Flags.secret {
 		return p
 	}
 
-	// Legacy v1 trace MUST be rejected with an error
+	// Unknown top-level fields MUST be rejected with an error
 	legacy := writeFile("legacy.json", `{"reads":{"service.json":["version"]},"writes":{}}`)
 	if _, err := manifest.CheckTrace(cp, legacy); err == nil {
-		t.Fatalf("expected legacy v1 trace to be rejected")
+		t.Fatalf("expected unknown top-level trace fields to be rejected")
 	}
 
 	// Cross-flow privilege violation: flowA reading Flags.secret (even though flowB can read it!)
 	crossFlow := writeFile("cross.json", `{
-  "version": 2,
   "events": [
     {"sequence": 1, "flow": "flowA", "operation": "read", "schema": "Flags", "key": "secret", "origin": "x.ire:1", "result": "success"}
   ]
 }`)
 	rep, err := manifest.CheckTrace(cp, crossFlow)
 	if err != nil {
-		t.Fatalf("unexpected parse error for valid v2 cross-flow trace: %v", err)
+		t.Fatalf("unexpected parse error for valid cross-flow trace: %v", err)
 	}
 	if rep.OK || len(rep.UndeclaredReads) != 1 || !strings.Contains(rep.UndeclaredReads[0], "flowA") {
 		t.Fatalf("expected cross-flow undeclared read for flowA, got %+v", rep)
 	}
 
-	// Valid v2 trace matching per-flow capabilities
+	// Valid trace matching per-flow capabilities
 	valid := writeFile("valid.json", `{
-  "version": 2,
   "events": [
     {"sequence": 1, "flow": "flowA", "operation": "read", "schema": "Service", "key": "version", "origin": "a.ire:1", "result": "success"},
     {"sequence": 2, "flow": "flowB", "operation": "write", "schema": "Flags", "key": "secret", "origin": "b.ire:2", "result": "success"}
@@ -255,12 +253,11 @@ flow flowB() read Flags.secret write Flags.secret {
 }`)
 	rep, err = manifest.CheckTrace(cp, valid)
 	if err != nil || !rep.OK {
-		t.Fatalf("expected clean v2 trace, err=%v rep=%+v", err, rep)
+		t.Fatalf("expected clean trace, err=%v rep=%+v", err, rep)
 	}
 
 	// Event attributed to pure fn or unknown flow must fail rep.OK
 	pureEvt := writeFile("pure.json", `{
-  "version": 2,
   "events": [
     {"sequence": 1, "flow": "pureHelper", "operation": "read", "schema": "Service", "key": "version", "origin": "p.ire:1", "result": "success"}
   ]
@@ -273,14 +270,14 @@ flow flowB() read Flags.secret write Flags.secret {
 		t.Fatalf("expected event from pure fn to fail CheckTrace, got %+v", rep)
 	}
 
-	// Non-monotonic sequence, wrong version, bad operation rejected
+	// Non-monotonic sequence, unexpected version field, bad operation rejected
 	for name, body := range map[string]string{
-		"wrong_version":   `{"version": 1, "events": []}`,
-		"bad_sequence":    `{"version": 2, "events": [{"sequence": 2, "flow": "flowA", "operation": "read", "schema": "Service", "key": "version", "origin": "a:1", "result": "success"}, {"sequence": 1, "flow": "flowA", "operation": "read", "schema": "Service", "key": "version", "origin": "a:2", "result": "success"}]}`,
-		"bad_operation":   `{"version": 2, "events": [{"sequence": 1, "flow": "flowA", "operation": "exec", "schema": "Service", "key": "version", "origin": "a:1", "result": "success"}]}`,
-		"bad_result":      `{"version": 2, "events": [{"sequence": 1, "flow": "flowA", "operation": "read", "schema": "Service", "key": "version", "origin": "a:1", "result": "maybe"}]}`,
-		"missing_events":  `{"version": 2}`,
-		"unknown_field":   `{"version": 2, "events": [], "extra": 1}`,
+		"unexpected_version": `{"version": 1, "events": []}`,
+		"bad_sequence":       `{"events": [{"sequence": 2, "flow": "flowA", "operation": "read", "schema": "Service", "key": "version", "origin": "a:1", "result": "success"}, {"sequence": 1, "flow": "flowA", "operation": "read", "schema": "Service", "key": "version", "origin": "a:2", "result": "success"}]}`,
+		"bad_operation":      `{"events": [{"sequence": 1, "flow": "flowA", "operation": "exec", "schema": "Service", "key": "version", "origin": "a:1", "result": "success"}]}`,
+		"bad_result":         `{"events": [{"sequence": 1, "flow": "flowA", "operation": "read", "schema": "Service", "key": "version", "origin": "a:1", "result": "maybe"}]}`,
+		"missing_events":     `{}`,
+		"unknown_field":      `{"events": [], "extra": 1}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := writeFile(name+".json", body)

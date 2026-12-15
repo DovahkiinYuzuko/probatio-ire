@@ -37,7 +37,6 @@ func makeThemePlan(fileRel string, fileRaw []byte, op map[string]any, witnesses 
 		}
 	}
 	doc := map[string]any{
-		"version": 2,
 		"dry_run": true,
 		"count":   1,
 		"files": []map[string]any{
@@ -195,7 +194,6 @@ func TestWitnessVerificationAndMermaidOutput(t *testing.T) {
 		{
 			name: "consumed_witness_reused", wantErr: "consumed witness",
 			doc: map[string]any{
-				"version": 2,
 				"dry_run": true,
 				"count":   2,
 				"files":   []map[string]any{{"schema": "Config", "file": "config.json", "sha256": cfgSHA}},
@@ -325,7 +323,6 @@ func TestOldJSONPolicyDotPathNormRelPathAndHardLink(t *testing.T) {
 	hardPath := filepath.Join(dir, "alias.json")
 	if err := os.Link(cfgPath, hardPath); err == nil {
 		aliasPlan := writePlanJSON(t, dir, "alias_plan.json", map[string]any{
-			"version": 2,
 			"dry_run": true,
 			"count":   0,
 			"files": []map[string]any{
@@ -360,7 +357,7 @@ func TestReplayBinHardeningIsolationSHAArgsOriginAndLimit(t *testing.T) {
 	}
 
 	// Windows drive-relative replay path rejected.
-	if err := verifyReplayPlanWithOptions("C:app.exe", t.TempDir(), "", &planDocument{Version: 2}, nil); err == nil {
+	if err := verifyReplayPlanWithOptions("C:app.exe", t.TempDir(), "", &planDocument{}, nil); err == nil {
 		t.Fatal("expected drive-relative path C:app.exe to be rejected")
 	}
 
@@ -590,7 +587,6 @@ func TestApplyNonJSONVerbatimFilesAndRollback(t *testing.T) {
 				t.Fatal(err)
 			}
 			planPath := writePlanJSON(t, dir, "plan.json", map[string]any{
-				"version": 2,
 				"dry_run": true,
 				"count":   1,
 				"files":   []map[string]any{{"schema": "Config", "file": tc.file, "sha256": witnessSHAHex([]byte(tc.orig))}},

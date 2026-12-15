@@ -150,7 +150,7 @@ flow flowB() -> Result<Unit, Error> read S.b write S.a {
 	}
 
 	t.Run("TC-01_per_flow_isolation_on_missing_and_error", func(t *testing.T) {
-		tp := writeTrace(`{"version":2,"events":[
+		tp := writeTrace(`{"events":[
 			{"sequence":1,"flow":"flowA","operation":"read","schema":"S","key":"b","origin":"x:1","result":"missing"},
 			{"sequence":2,"flow":"flowA","operation":"delete","schema":"S","key":"a","origin":"x:2","result":"error"}
 		]}`)
@@ -164,7 +164,7 @@ flow flowB() -> Result<Unit, Error> read S.b write S.a {
 	})
 
 	t.Run("TC-02_int64_high_monotonic_sequence", func(t *testing.T) {
-		tpOK := writeTrace(`{"version":2,"events":[
+		tpOK := writeTrace(`{"events":[
 			{"sequence":9223372036854775806,"flow":"flowA","operation":"read","schema":"S","key":"a","origin":"x:1","result":"success"},
 			{"sequence":9223372036854775807,"flow":"flowA","operation":"read","schema":"S","key":"user","origin":"x:2","result":"success"}
 		]}`)
@@ -172,7 +172,7 @@ flow flowB() -> Result<Unit, Error> read S.b write S.a {
 		if err != nil || !rep.OK {
 			t.Fatalf("expected high int64 monotonic sequence to pass, err=%v rep=%+v", err, rep)
 		}
-		tpZero := writeTrace(`{"version":2,"events":[{"sequence":0,"flow":"flowA","operation":"read","schema":"S","key":"a","origin":"x:1","result":"success"}]}`)
+		tpZero := writeTrace(`{"events":[{"sequence":0,"flow":"flowA","operation":"read","schema":"S","key":"a","origin":"x:1","result":"success"}]}`)
 		if _, err := manifest.CheckTrace(cp, tpZero); err == nil {
 			t.Fatalf("expected sequence 0 to fail")
 		}
@@ -180,9 +180,9 @@ flow flowB() -> Result<Unit, Error> read S.b write S.a {
 
 	t.Run("TC-03_hybrid_legacy_and_null_events", func(t *testing.T) {
 		for _, body := range []string{
-			`{"version":2,"events":[],"reads":{},"writes":{}}`,
-			`{"version":2}`,
-			`{"version":2,"events":null}`,
+			`{"events":[],"reads":{},"writes":{}}`,
+			`{}`,
+			`{"events":null}`,
 		} {
 			if _, err := manifest.CheckTrace(cp, writeTrace(body)); err == nil {
 				t.Fatalf("expected rejection for %s", body)
@@ -191,7 +191,7 @@ flow flowB() -> Result<Unit, Error> read S.b write S.a {
 	})
 
 	t.Run("TC-04_pure_fn_and_sibling_prefix", func(t *testing.T) {
-		tp := writeTrace(`{"version":2,"events":[
+		tp := writeTrace(`{"events":[
 			{"sequence":1,"flow":"compute","operation":"read","schema":"S","key":"a","origin":"x:1","result":"success"},
 			{"sequence":2,"flow":"flowA","operation":"read","schema":"S","key":"username","origin":"x:2","result":"success"}
 		]}`)
@@ -205,7 +205,7 @@ flow flowB() -> Result<Unit, Error> read S.b write S.a {
 	})
 
 	t.Run("TC-05_explicit_empty_file_rejected", func(t *testing.T) {
-		tp := writeTrace(`{"version":2,"events":[
+		tp := writeTrace(`{"events":[
 			{"sequence":1,"flow":"flowA","operation":"read","schema":"S","file":"","key":"a","origin":"x:1","result":"success"}
 		]}`)
 		rep, err := manifest.CheckTrace(cp, tp)

@@ -132,7 +132,6 @@ entry flow main() -> Result<Unit, Error>
 			// 3. Standalone probatio-apply --check-only (re-setting flag to its existing boolean/same key)
 			sum := sha256.Sum256([]byte(tc.payload))
 			casePlan := map[string]any{
-				"version": 2,
 				"dry_run": true,
 				"count":   1,
 				"files": []map[string]string{{

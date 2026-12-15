@@ -61,7 +61,6 @@ func TestPolicyPinsSchemasAndFlowWrites(t *testing.T) {
 
 	basePlan := func() map[string]any {
 		return map[string]any{
-			"version":         2,
 			"dry_run":         true,
 			"count":           1,
 			"manifest_sha256": manifestSHA,
@@ -299,7 +298,6 @@ func TestApplyRejectsNonCanonicalPathsAndUndeclaredKeys(t *testing.T) {
 
 	for _, badPath := range []string{"./config.json", "sub/../config.json", ".//config.json", "sub\\config.json"} {
 		planObj := map[string]any{
-			"version": 2,
 			"dry_run": true,
 			"count":   1,
 			"files":   []map[string]string{{"schema": "Config", "file": badPath, "sha256": sha}},
@@ -321,7 +319,6 @@ func TestApplyRejectsNonCanonicalPathsAndUndeclaredKeys(t *testing.T) {
 	}
 
 	undeclPlan := map[string]any{
-		"version": 2,
 		"dry_run": true,
 		"count":   1,
 		"files":   []map[string]string{{"schema": "Config", "file": "config.json", "sha256": sha}},

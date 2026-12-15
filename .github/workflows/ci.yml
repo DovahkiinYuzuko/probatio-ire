@@ -1,0 +1,185 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go-test:
+    name: Go test & smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: Show Go version
+        run: go version
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run Go tests
+        run: go test -count=1 ./...
+
+      - name: Build CLI binaries (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN_DIR="${RUNNER_TEMP}/probatio-bin"
+          mkdir -p "$BIN_DIR"
+          go build -o "${BIN_DIR}/probatio-ire" ./cmd/probatio-ire
+          go build -o "${BIN_DIR}/probatio-apply" ./cmd/probatio-apply
+          go build -o "${BIN_DIR}/probatio-verify" ./cmd/probatio-verify
+
+      - name: Build CLI binaries (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $binDir = Join-Path $env:RUNNER_TEMP 'probatio-bin'
+          New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+          go build -o (Join-Path $binDir 'probatio-ire.exe') ./cmd/probatio-ire
+          go build -o (Join-Path $binDir 'probatio-apply.exe') ./cmd/probatio-apply
+          go build -o (Join-Path $binDir 'probatio-verify.exe') ./cmd/probatio-verify
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run example smoke checks (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN_DIR="${RUNNER_TEMP}/probatio-bin"
+          SMOKE_DIR="${RUNNER_TEMP}/probatio-smoke"
+          mkdir -p "$SMOKE_DIR"
+
+          for ex in examples/theme_app examples/release_gate examples/dogfood_baseline examples/formal_stdlib; do
+            "${BIN_DIR}/probatio-ire" check "$ex"
+            "${BIN_DIR}/probatio-ire" prove "$ex"
+          done
+
+          (cd examples/release_gate && "${BIN_DIR}/probatio-ire" validate .)
+          "${BIN_DIR}/probatio-ire" emit-go examples/release_gate --out-dir "${SMOKE_DIR}/rg_mod"
+          "${BIN_DIR}/probatio-ire" manifest --format json examples/release_gate > "${SMOKE_DIR}/rg_manifest.json"
+          "${BIN_DIR}/probatio-ire" manifest --format policy examples/release_gate > "${SMOKE_DIR}/rg_policy.json"
+          "${BIN_DIR}/probatio-ire" scan-purity --out "${SMOKE_DIR}/purity.lock.json"
+          "${BIN_DIR}/probatio-verify" --json --purity-lock "${SMOKE_DIR}/purity.lock.json" "${SMOKE_DIR}/rg_mod" "${SMOKE_DIR}/rg_manifest.json"
+
+          (cd examples/release_gate && "${BIN_DIR}/probatio-ire" plan --plan-out "${SMOKE_DIR}/plan.json" --trace-lock "${SMOKE_DIR}/trace.json" . -- release 1.5.0 ci REL-1)
+          "${BIN_DIR}/probatio-ire" trace-check "${SMOKE_DIR}/trace.json" examples/release_gate
+          "${BIN_DIR}/probatio-apply" --dir examples/release_gate --policy "${SMOKE_DIR}/rg_policy.json" --check-only --json "${SMOKE_DIR}/plan.json"
+
+      - name: Run example smoke checks (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $binDir = Join-Path $env:RUNNER_TEMP 'probatio-bin'
+          $smokeDir = Join-Path $env:RUNNER_TEMP 'probatio-smoke'
+          New-Item -ItemType Directory -Force -Path $smokeDir | Out-Null
+
+          $ire = Join-Path $binDir 'probatio-ire.exe'
+          $apply = Join-Path $binDir 'probatio-apply.exe'
+          $verify = Join-Path $binDir 'probatio-verify.exe'
+
+          foreach ($ex in @('examples/theme_app', 'examples/release_gate', 'examples/dogfood_baseline', 'examples/formal_stdlib')) {
+            & $ire check $ex
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $ire prove $ex
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+          Push-Location examples/release_gate
+          try {
+            & $ire validate .
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+
+          $rgMod = Join-Path $smokeDir 'rg_mod'
+          $rgManifest = Join-Path $smokeDir 'rg_manifest.json'
+          $rgPolicy = Join-Path $smokeDir 'rg_policy.json'
+          $purityLock = Join-Path $smokeDir 'purity.lock.json'
+          $planJson = Join-Path $smokeDir 'plan.json'
+          $traceJson = Join-Path $smokeDir 'trace.json'
+
+          & $ire emit-go examples/release_gate --out-dir $rgMod
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $ire manifest --format json examples/release_gate | Out-File -FilePath $rgManifest -Encoding utf8
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $ire manifest --format policy examples/release_gate | Out-File -FilePath $rgPolicy -Encoding utf8
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $ire scan-purity --out $purityLock
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $verify --json --purity-lock $purityLock $rgMod $rgManifest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Push-Location examples/release_gate
+          try {
+            & $ire plan --plan-out $planJson --trace-lock $traceJson . -- release 1.5.0 ci REL-1
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+
+          & $ire trace-check $traceJson examples/release_gate
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $apply --dir examples/release_gate --policy $rgPolicy --check-only --json $planJson
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run strict JSON fuzz smoke
+        if: runner.os != 'Windows'
+        run: go test -fuzz=FuzzParseStrictJSON -fuzztime=10s ./runtime/rt
+
+  oracle-verify:
+    name: Python Z3 & Hypothesis oracle
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: Build probatio-ire binary
+        run: go build -o "${{ runner.temp }}/probatio-ire" ./cmd/probatio-ire
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Sync oracle dependencies
+        working-directory: tools/oracle
+        run: uv sync --frozen --extra verify
+
+      - name: Run oracle pytest suite
+        working-directory: tools/oracle
+        env:
+          PROBATIO_IRE_BIN: ${{ runner.temp }}/probatio-ire
+        run: uv run pytest -v

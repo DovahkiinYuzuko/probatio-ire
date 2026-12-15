@@ -179,7 +179,7 @@ func TestWriteAtomicSyncUpdatesPreservesModeAndLeavesNoTempFiles(t *testing.T) {
 
 	created := filepath.Join(dir, "rollback.json")
 	createdMode := os.FileMode(0640)
-	createdData := []byte("{\"version\":2}\n")
+	createdData := []byte("{\"ok\":true}\n")
 	if err := writeAtomicSync(created, createdData, createdMode); err != nil {
 		t.Fatalf("writeAtomicSync create failed: %v", err)
 	}
@@ -255,7 +255,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	plan := "{\"version\":2,\"dry_run\":true,\"count\":0,\"files\":[],\"schemas\":{},\"plan\":[]}\n"
+	plan := "{\"dry_run\":true,\"count\":0,\"files\":[],\"schemas\":{},\"plan\":[]}\n"
 	if err := os.WriteFile(planOut, []byte(plan), 0600); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -288,7 +288,6 @@ func main() {
 	}
 
 	expected := &planDocument{
-		Version: 2,
 		DryRun:  true,
 		Count:   0,
 		Args:    []string{envDump},

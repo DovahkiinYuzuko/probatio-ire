@@ -976,9 +976,8 @@ func stringSliceEqual(a, b []string) bool {
 	return true
 }
 
-// CheckTrace compares a version-2 flow-scoped runtime trace event log against
-// each flow's individually declared read/write capabilities. Legacy v1 traces
-// are rejected strictly.
+// CheckTrace compares a flow-scoped runtime trace event log against
+// each flow's individually declared read/write capabilities.
 func CheckTrace(cp *checker.CheckedProgram, lockPath string) (*TraceReport, error) {
 	data, err := os.ReadFile(lockPath)
 	if err != nil {
@@ -988,7 +987,7 @@ func CheckTrace(cp *checker.CheckedProgram, lockPath string) (*TraceReport, erro
 	if err != nil {
 		return nil, fmt.Errorf("invalid strict trace lock JSON %s: %w", lockPath, err)
 	}
-	events, err := decodeTraceV2(root)
+	events, err := decodeTrace(root)
 	if err != nil {
 		return nil, fmt.Errorf("invalid trace lock JSON %s: %w", lockPath, err)
 	}

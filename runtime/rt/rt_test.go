@@ -367,7 +367,7 @@ func TestWritePlanDoesNotEscapeHTML(t *testing.T) {
 	}
 }
 
-func TestWriteTraceV2OrderedEvents(t *testing.T) {
+func TestWriteTraceOrderedEvents(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "cfg.json")
 	if err := os.WriteFile(cfgPath, []byte(`{"a": 1, "b": "x"}`+"\n"), 0644); err != nil {
@@ -393,9 +393,9 @@ func TestWriteTraceV2OrderedEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := string(raw)
-	for _, want := range []string{`"version": 2`, `"sequence": 1`, `"flow": "reader"`, `"operation": "read"`, `"sequence": 2`, `"flow": "writer"`, `"operation": "write"`, `"result": "success"`} {
+	for _, want := range []string{`"sequence": 1`, `"flow": "reader"`, `"operation": "read"`, `"sequence": 2`, `"flow": "writer"`, `"operation": "write"`, `"result": "success"`} {
 		if !strings.Contains(s, want) {
-			t.Fatalf("missing %s in trace v2 JSON:\n%s", want, s)
+			t.Fatalf("missing %s in trace JSON:\n%s", want, s)
 		}
 	}
 }

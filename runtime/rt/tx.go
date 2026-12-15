@@ -60,7 +60,7 @@ type PlanFileSpec struct {
 	SHA256 string `json:"sha256"`
 }
 
-// PlanWitness carries verifiable proof-tag preconditions attached to a v2 dry-run plan.
+// PlanWitness carries verifiable proof-tag preconditions attached to a dry-run plan.
 type PlanWitness struct {
 	ID         string            `json:"id"`
 	Tag        string            `json:"tag"`
@@ -73,9 +73,8 @@ type PlanWitness struct {
 	Scope      string            `json:"scope,omitempty"`
 }
 
-// PlanDoc is the serialized root schema of a version-2 Probatio Ire dry-run plan.
+// PlanDoc is the serialized root schema of a Probatio Ire dry-run plan.
 type PlanDoc struct {
-	Version        int                   `json:"version"`
 	DryRun         bool                  `json:"dry_run"`
 	Count          int                   `json:"count"`
 	ManifestSHA256 string                `json:"manifest_sha256,omitempty"`
@@ -429,7 +428,7 @@ func (tx *Tx) SetPlanMetadata(manifestSHA string, args []string) {
 	}
 }
 
-// RecordWitness appends a defensive copy of w to be serialized inside a version-2 dry-run plan.
+// RecordWitness appends a defensive copy of w to be serialized inside a dry-run plan.
 func (tx *Tx) RecordWitness(w PlanWitness) {
 	cp := w
 	if len(w.FileSHA256) > 0 {
@@ -1290,18 +1289,16 @@ func (tx *Tx) Commit() error {
 	return nil
 }
 
-// WriteTrace writes observed flow-scoped access events using trace schema v2.
+// WriteTrace writes observed flow-scoped access events.
 func (tx *Tx) WriteTrace(path string) error {
 	events := tx.traceEvents
 	if events == nil {
 		events = []TraceEvent{}
 	}
 	payload := struct {
-		Version int          `json:"version"`
-		Events  []TraceEvent `json:"events"`
+		Events []TraceEvent `json:"events"`
 	}{
-		Version: 2,
-		Events:  events,
+		Events: events,
 	}
 	var buf strings.Builder
 	enc := json.NewEncoder(&buf)
@@ -1407,7 +1404,6 @@ func writeDryRunPlan(w io.Writer, manifestSHA string, args []string, files []Pla
 		ops = []PlanOp{}
 	}
 	payload := PlanDoc{
-		Version:        2,
 		DryRun:         true,
 		Count:          len(ops),
 		ManifestSHA256: manifestSHA,

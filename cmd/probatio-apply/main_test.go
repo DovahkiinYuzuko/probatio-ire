@@ -44,7 +44,6 @@ func TestApplyPlanValidationAndAtomicity(t *testing.T) {
 			newPart = fmt.Sprintf(`, "new": %q`, newField)
 		}
 		return fmt.Sprintf(`{
-  "version": 2,
   "dry_run": true,
   "count": 1,
   "files": [
@@ -119,7 +118,7 @@ func TestApplyPlanValidationAndAtomicity(t *testing.T) {
 			{"empty_allowlist", makePlan(sha, `[]`, "set", "theme", `"dark"`), "", "non-empty allowlist"},
 			{"schema_union_violation", makePlan(sha, `["theme"]`, "set", "theme", `"neon"`), "", "schema validation failed"},
 			{"delete_required_field", makePlan(sha, `["theme"]`, "delete", "theme", ""), "", "missing required field"},
-			{"duplicate_key_in_plan", `{"version":2,"version":2,"dry_run":true,"count":0,"files":[],"schemas":{},"plan":[]}`, "", "duplicate"},
+			{"duplicate_key_in_plan", `{"dry_run":true,"dry_run":true,"count":0,"files":[],"schemas":{},"plan":[]}`, "", "duplicate"},
 			{"policy_denied_file", makePlan(sha, `["theme"]`, "set", "theme", `"dark"`), polPath, "policy denied file"},
 		}
 		for _, tc := range cases {

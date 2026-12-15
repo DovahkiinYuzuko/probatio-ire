@@ -240,12 +240,12 @@ entry flow main() read C.a {
 			t.Fatal(ds)
 		}
 		dupTrace := filepath.Join(work, "dup_trace.json")
-		_ = os.WriteFile(dupTrace, []byte(`{"version":2,"events":[],"events":[]}`), 0644)
+		_ = os.WriteFile(dupTrace, []byte(`{"events":[],"events":[]}`), 0644)
 		if _, err := manifest.CheckTrace(cp, dupTrace); err == nil {
 			t.Fatalf("expected CheckTrace to reject duplicate JSON keys")
 		}
 		badKeyTrace := filepath.Join(work, "bad_key_trace.json")
-		_ = os.WriteFile(badKeyTrace, []byte(`{"version":2,"events":[{"sequence":1,"flow":"main","operation":"read","schema":"S","key":"a..b","origin":"x:1","result":"success"}]}`), 0644)
+		_ = os.WriteFile(badKeyTrace, []byte(`{"events":[{"sequence":1,"flow":"main","operation":"read","schema":"S","key":"a..b","origin":"x:1","result":"success"}]}`), 0644)
 		if _, err := manifest.CheckTrace(cp, badKeyTrace); err == nil {
 			t.Fatalf("expected CheckTrace to reject invalid dotted key path")
 		}
