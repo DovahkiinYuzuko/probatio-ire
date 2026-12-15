@@ -24,10 +24,17 @@ type Manifest struct {
 	OpaqueTypes []OpaqueTypeEntry `json:"opaque_types,omitempty"`
 	Structs     []StructEntry     `json:"structs"`
 	Schemas   []SchemaEntry     `json:"schemas"`
-	Tags      []string          `json:"tags"`
-	TagProves map[string]string `json:"tag_proves,omitempty"`
-	Externs []ExternEntry `json:"externs"`
-	Funcs   []FuncEntry   `json:"funcs"`
+	Tags       []string          `json:"tags"`
+	TagProves  map[string]string `json:"tag_proves,omitempty"`
+	Invariants []InvariantEntry  `json:"invariants,omitempty"`
+	Externs    []ExternEntry     `json:"externs"`
+	Funcs      []FuncEntry       `json:"funcs"`
+}
+
+type InvariantEntry struct {
+	Name    string   `json:"name"`
+	Expr    string   `json:"expr"`
+	Schemas []string `json:"schemas,omitempty"`
 }
 
 type ConstraintEntry struct {
@@ -201,6 +208,17 @@ func Build(cp *checker.CheckedProgram) *Manifest {
 			m.TagProves[k] = v
 		}
 	}
+	for _, name := range sortedCopy(cp.InvariantOrder) {
+		inv := cp.Invariants[name]
+		if inv == nil {
+			continue
+		}
+		m.Invariants = append(m.Invariants, InvariantEntry{
+			Name:    name,
+			Expr:    inv.ExprText,
+			Schemas: sortedCopy(inv.Schemas),
+		})
+	}
 
 	for _, name := range cp.ActiveOpaqueNames() {
 		ot := cp.Opaques[name]
@@ -367,6 +385,12 @@ func FormatText(m *Manifest) string {
 	}
 	if len(m.Tags) > 0 {
 		fmt.Fprintf(&b, "Tags: %s\n", strings.Join(m.Tags, ", "))
+	}
+	if len(m.Invariants) > 0 {
+		b.WriteString("Invariants:\n")
+		for _, inv := range m.Invariants {
+			fmt.Fprintf(&b, "  invariant %s (%s)\n", inv.Name, inv.Expr)
+		}
 	}
 	if len(m.Externs) > 0 {
 		b.WriteString("Externs:\n")
@@ -657,6 +681,28 @@ func Diff(old, cur *Manifest) []DiffEntry {
 			out = append(out, DiffEntry{Risk: "LOW", Kind: "tag_proves_added", Symbol: base, Detail: fmt.Sprintf("added proves predicate (%s) to tag %s", np, base)})
 		case op != np:
 			out = append(out, DiffEntry{Risk: "HIGH", Kind: "tag_proves_changed", Symbol: base, Detail: fmt.Sprintf("tag %s proves predicate changed from (%s) to (%s)", base, op, np)})
+		}
+	}
+
+	oldInvs := map[string]InvariantEntry{}
+	for _, inv := range old.Invariants {
+		oldInvs[inv.Name] = inv
+	}
+	curInvs := map[string]InvariantEntry{}
+	for _, inv := range cur.Invariants {
+		curInvs[inv.Name] = inv
+	}
+	for name, ci := range curInvs {
+		oi, exists := oldInvs[name]
+		if !exists {
+			out = append(out, DiffEntry{Risk: "LOW", Kind: "invariant_added", Symbol: name, Detail: "added invariant (" + ci.Expr + ")"})
+		} else if oi.Expr != ci.Expr {
+			out = append(out, DiffEntry{Risk: "HIGH", Kind: "invariant_changed", Symbol: name, Detail: fmt.Sprintf("invariant changed from (%s) to (%s)", oi.Expr, ci.Expr)})
+		}
+	}
+	for name, oi := range oldInvs {
+		if _, exists := curInvs[name]; !exists {
+			out = append(out, DiffEntry{Risk: "HIGH", Kind: "invariant_removed", Symbol: name, Detail: "removed invariant (" + oi.Expr + ")"})
 		}
 	}
 

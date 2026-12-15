@@ -79,8 +79,16 @@ func TestDogfoodBaselineEndToEnd(t *testing.T) {
 		if err != nil || !tRep.OK {
 			t.Fatalf("CheckTrace failed: err=%v report=%+v", err, tRep)
 		}
-		// Apply plan with standalone probatio-apply.
-		acmd := exec.Command(applyBin, "--dir", wd, "--json", planPath)
+		// Apply plan with standalone probatio-apply under strict generated Policy v2.
+		polBytes, err := manifest.FormatPolicyJSON(manifest.BuildPolicyWithProgram(manifest.Build(cp), cp))
+		if err != nil {
+			t.Fatalf("build policy: %v", err)
+		}
+		polPath := filepath.Join(wd, "policy.json")
+		if err := os.WriteFile(polPath, polBytes, 0644); err != nil {
+			t.Fatalf("write policy: %v", err)
+		}
+		acmd := exec.Command(applyBin, "--dir", wd, "--policy", polPath, "--json", planPath)
 		if out, err := acmd.CombinedOutput(); err != nil {
 			t.Fatalf("probatio-apply failed: %v\n%s", err, out)
 		}

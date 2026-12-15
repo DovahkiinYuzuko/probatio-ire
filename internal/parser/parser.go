@@ -18,10 +18,11 @@ import (
 const maxParseDepth = 256
 
 type parser struct {
-	depth int
-	toks  []lexer.Token
-	pos   int
-	diags []diag.Diagnostic
+	depth          int
+	toks           []lexer.Token
+	pos            int
+	diags          []diag.Diagnostic
+	inContractExpr bool
 }
 
 // ParseTarget loads and parses a single .ire file or all .ire files in a directory.
@@ -280,7 +281,7 @@ func (p *parser) syncTop() {
 	for p.peek().Kind != lexer.EOF {
 		if p.peek().Kind == lexer.IDENT {
 			switch p.peek().Val {
-			case "type", "tag", "terminal", "struct", "schema", "const", "extern", "fn", "flow", "entry":
+			case "type", "tag", "terminal", "invariant", "struct", "schema", "const", "extern", "fn", "flow", "entry":
 				return
 			}
 		}
@@ -322,6 +323,8 @@ func (p *parser) parseDecl() ast.Decl {
 		return p.parseTagDecl()
 	case "terminal":
 		return p.parseTerminalDecl()
+	case "invariant":
+		return p.parseInvariantDecl()
 	case "struct":
 		return p.parseStructDecl()
 	case "schema":
@@ -422,7 +425,7 @@ func (p *parser) parseTagDecl() *ast.TagDecl {
 		if _, ok := p.expect(lexer.LPAREN); !ok {
 			return nil
 		}
-		proves = p.parseExpr(true)
+		proves = p.parseContractExpr()
 		if proves == nil {
 			return nil
 		}
@@ -477,6 +480,54 @@ func (p *parser) parseTerminalDecl() *ast.TerminalDecl {
 	}
 	p.match(lexer.SEMI)
 	return d
+}
+
+func (p *parser) parseInvariantDecl() *ast.InvariantDecl {
+	kw := p.next()
+	name, ok := p.expectIdent()
+	if !ok {
+		return nil
+	}
+	if _, ok := p.expect(lexer.LPAREN); !ok {
+		return nil
+	}
+	expr := p.parseContractExpr()
+	if expr == nil {
+		return nil
+	}
+	if _, ok := p.expect(lexer.RPAREN); !ok {
+		return nil
+	}
+	p.match(lexer.SEMI)
+	return &ast.InvariantDecl{Pos: kw.Pos, Name: name.Val, Expr: expr}
+}
+
+func (p *parser) parseContractExpr() ast.Expr {
+	prev := p.inContractExpr
+	p.inContractExpr = true
+	defer func() { p.inContractExpr = prev }()
+	return p.parseImpliesExpr()
+}
+
+func (p *parser) parseImpliesExpr() ast.Expr {
+	if !p.enterDepth(p.peek().Pos) {
+		p.depth--
+		return nil
+	}
+	defer func() { p.depth-- }()
+	left := p.parseExpr(true)
+	if left == nil {
+		return nil
+	}
+	if p.peek().Kind == lexer.FATARROW {
+		op := p.next()
+		right := p.parseImpliesExpr()
+		if right == nil {
+			return nil
+		}
+		return &ast.BinaryExpr{Pos: op.Pos, Op: "=>", X: left, Y: right}
+	}
+	return left
 }
 
 func (p *parser) parseStructDecl() *ast.StructDecl {
@@ -1646,7 +1697,12 @@ func (p *parser) parsePrimary(allowStruct bool) ast.Expr {
 		return &ast.IdentExpr{Pos: t.Pos, Name: t.Val}
 	case lexer.LPAREN:
 		p.next()
-		inner := p.parseExpr(true)
+		var inner ast.Expr
+		if p.inContractExpr {
+			inner = p.parseImpliesExpr()
+		} else {
+			inner = p.parseExpr(true)
+		}
 		if inner == nil {
 			return nil
 		}

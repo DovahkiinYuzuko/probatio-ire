@@ -64,7 +64,7 @@ func TestOracleVerifierHardening(t *testing.T) {
 		modDir, manifestPath := emitExample(t, compiler, "examples/release_gate")
 		capsPath := filepath.Join(modDir, "internal", "sealed", "caps", "caps.go")
 		raw, _ := os.ReadFile(capsPath)
-		patched := strings.Replace(string(raw), `c.tx.StageSet("writeAudit",`, `c.tx.StageSet("cmdRelease",`, 1)
+		patched := strings.Replace(string(raw), `c.tx.StageSetWithWitnesses("writeAudit",`, `c.tx.StageSetWithWitnesses("cmdRelease",`, 1)
 		if patched == string(raw) {
 			t.Fatal("failed to locate writeAudit StageSet call")
 		}

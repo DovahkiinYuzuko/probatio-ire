@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -84,7 +87,7 @@ Usage:
   probatio-ire run [--dry-run] [--plan-out <file>] [--trace-lock <file>] [--json] <path> [-- args...]
   probatio-ire plan [--plan-out <file>] [--trace-lock <file>] [--json] <path> [-- args...]
   probatio-ire validate [--data <file>] [--json] <path>
-  probatio-ire manifest [--format json|text|mermaid|policy|dag|dag-json|tools-schema] [--json] <path>
+  probatio-ire manifest [--format json|text|mermaid|policy|dag|dag-json|tools-schema] [--binary <bin>] [--binary-sha256 <hex>] [--require-tag <TagA,TagB>]... [--json] <path>
   probatio-ire diff [--fail-on-expand] [--json] <old-manifest.json> <path>
   probatio-ire trace-check [--quiet-unused] [--json] <trace-lock.json> <path>
   probatio-ire prove [--json] [--solver <bin>] [--proof-lock-out <file>] [--goal <flow|tag>] [--forbid <TagA,TagB>]... [--max-steps <N>] [--max-states <N>] <path>
@@ -456,6 +459,9 @@ func cmdValidate(args []string) int {
 
 func cmdManifest(args []string) int {
 	format := "text"
+	binaryPath := ""
+	binarySHA := ""
+	var requiredTags []string
 	asJSON := false
 	var pos []string
 	for i := 0; i < len(args); i++ {
@@ -470,6 +476,41 @@ func cmdManifest(args []string) int {
 			format = args[i]
 		case strings.HasPrefix(a, "--format="):
 			format = a[len("--format="):]
+		case a == "--binary":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire manifest: missing argument for --binary")
+				return 2
+			}
+			i++
+			binaryPath = args[i]
+		case strings.HasPrefix(a, "--binary="):
+			binaryPath = a[len("--binary="):]
+		case a == "--binary-sha256":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire manifest: missing argument for --binary-sha256")
+				return 2
+			}
+			i++
+			binarySHA = strings.TrimSpace(args[i])
+		case strings.HasPrefix(a, "--binary-sha256="):
+			binarySHA = strings.TrimSpace(a[len("--binary-sha256="):])
+		case a == "--require-tag":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire manifest: missing argument for --require-tag")
+				return 2
+			}
+			i++
+			for _, part := range strings.Split(args[i], ",") {
+				if t := strings.TrimSpace(part); t != "" {
+					requiredTags = append(requiredTags, t)
+				}
+			}
+		case strings.HasPrefix(a, "--require-tag="):
+			for _, part := range strings.Split(a[len("--require-tag="):], ",") {
+				if t := strings.TrimSpace(part); t != "" {
+					requiredTags = append(requiredTags, t)
+				}
+			}
 		case a == "--json":
 			asJSON = true
 			format = "json"
@@ -481,8 +522,28 @@ func cmdManifest(args []string) int {
 		}
 	}
 	if len(pos) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: probatio-ire manifest [--format json|text|mermaid|policy|dag|dag-json|tools-schema] [--json] <path>")
+		fmt.Fprintln(os.Stderr, "usage: probatio-ire manifest [--format json|text|mermaid|policy|dag|dag-json|tools-schema] [--binary <bin>] [--binary-sha256 <hex>] [--require-tag <TagA,TagB>]... [--json] <path>")
 		return 2
+	}
+	if (binaryPath != "" || binarySHA != "" || len(requiredTags) > 0) && format != "policy" {
+		fmt.Fprintln(os.Stderr, "probatio-ire manifest: --binary, --binary-sha256, and --require-tag require --format policy")
+		return 2
+	}
+	if binarySHA != "" && !isLowerHexSHA256(binarySHA) {
+		fmt.Fprintln(os.Stderr, "probatio-ire manifest: --binary-sha256 must be 64 lowercase hex chars")
+		return 2
+	}
+	if binaryPath != "" {
+		computed, err := computeRegularFileSHA256(binaryPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "probatio-ire manifest: --binary %s: %v\n", binaryPath, err)
+			return 1
+		}
+		if binarySHA != "" && binarySHA != computed {
+			fmt.Fprintf(os.Stderr, "probatio-ire manifest: --binary-sha256 (%s) does not match --binary (%s)\n", binarySHA, computed)
+			return 1
+		}
+		binarySHA = computed
 	}
 	cp, ds := driver.Check(pos[0])
 	if len(ds) > 0 {
@@ -503,7 +564,27 @@ func cmdManifest(args []string) int {
 	case "mermaid":
 		fmt.Print(manifest.FormatMermaid(m))
 	case "policy":
-		b, err := manifest.FormatPolicyJSON(manifest.BuildPolicyWithProgram(m, cp))
+		pol := manifest.BuildPolicyWithProgram(m, cp)
+		if binarySHA != "" {
+			pol.BinarySHA256 = binarySHA
+		}
+		if len(requiredTags) > 0 {
+			seen := make(map[string]bool, len(requiredTags))
+			var dedup []string
+			for _, rtName := range requiredTags {
+				if !cp.Tags[rtName] {
+					fmt.Fprintf(os.Stderr, "probatio-ire manifest: --require-tag references undeclared tag %q\n", rtName)
+					return 1
+				}
+				if !seen[rtName] {
+					seen[rtName] = true
+					dedup = append(dedup, rtName)
+				}
+			}
+			sort.Strings(dedup)
+			pol.RequiredTags = dedup
+		}
+		b, err := manifest.FormatPolicyJSON(pol)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "probatio-ire manifest: %v\n", err)
 			return 1
@@ -530,6 +611,39 @@ func cmdManifest(args []string) int {
 		return 2
 	}
 	return 0
+}
+
+func isLowerHexSHA256(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func computeRegularFileSHA256(p string) (string, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("not a regular file")
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func cmdDiff(args []string) int {

@@ -156,6 +156,7 @@ var capsAllowedRTSymbols = map[string]bool{
 	"SchemaRule":       true,
 	"SchemaFieldRule":  true,
 	"ConstraintRule":   true,
+	"InvariantRule":    true,
 }
 
 var capsRunMainExtraRTFuncs = map[string]bool{
@@ -394,6 +395,7 @@ func (v *verifier) checkNoDisallowedMintOrTx(cp *checkedPkg, body *ast.BlockStmt
 	allowedRunMainTx := map[string]bool{
 		"SetDryRunWriter": true,
 		"SetPlanMetadata": true,
+		"SetInvariants":   true,
 		"Discard":         true,
 		"Commit":          true,
 		"WriteTrace":      true,
@@ -484,6 +486,13 @@ func (v *verifier) verifyCapMethod(cp *checkedPkg, d *ast.FuncDecl, flowName str
 		kind = "for"
 	case strings.HasPrefix(mname, "Mint_"):
 		kind = "mint"
+	case mname == "ConsumeWitness":
+		if len(fspec.Consumes) == 0 {
+			v.addFail("UNEXPECTED_CAP_METHOD", loc, "unexpected method Cap_%s.%s (flow does not declare consumes)", flowName, mname)
+			v.checkNoDisallowedMintOrTx(cp, d.Body, "Cap_"+flowName+"."+mname, false)
+			return
+		}
+		kind = "consume"
 	case mname == "CheckFresh":
 		v.verifyCapCheckFresh(cp, d, flowName, rtImport)
 		return
@@ -707,7 +716,7 @@ func (v *verifier) verifyTxCall(info *types.Info, call *ast.CallExpr, txMethod, 
 				v.addFail("CAP_VIOLATION", loc, "Cap_%s.%s allow-lists undeclared read key %s.%s", flowName, mname, schema, k)
 			}
 		}
-	case capKind == "set" && (txMethod == "StageSet" || txMethod == "StageDelete") && len(call.Args) >= 3:
+	case capKind == "set" && (txMethod == "StageSet" || txMethod == "StageDelete" || txMethod == "StageSetWithWitnesses" || txMethod == "StageDeleteWithWitnesses") && len(call.Args) >= 3:
 		checkFlowArg(call.Args[0])
 		schema, ok1 := stringLit(call.Args[1])
 		key, ok2 := stringLit(call.Args[2])
@@ -720,7 +729,17 @@ func (v *verifier) verifyTxCall(info *types.Info, call *ast.CallExpr, txMethod, 
 		}
 	case capKind == "mint" && txMethod == "TagScope":
 		return
-	case (capKind == "setdyn" && txMethod == "StageSetDynamic" || capKind == "deldyn" && txMethod == "StageDeleteDynamic") && len(call.Args) >= 3:
+	case capKind == "mint" && txMethod == "RecordMintWitness" && len(call.Args) >= 2:
+		checkFlowArg(call.Args[0])
+		wantTag := strings.TrimPrefix(mname, "Mint_")
+		gotTag, ok := stringLit(call.Args[1])
+		if !ok || gotTag != wantTag {
+			v.addFail("CAP_FORGED_TAG_MINT", loc, "Cap_%s.%s records witness for mismatched tag %q (want %q)", flowName, mname, gotTag, wantTag)
+		}
+		return
+	case capKind == "consume" && txMethod == "MarkWitnessConsumed":
+		return
+	case (capKind == "setdyn" && (txMethod == "StageSetDynamic" || txMethod == "StageSetDynamicWithWitnesses") || capKind == "deldyn" && (txMethod == "StageDeleteDynamic" || txMethod == "StageDeleteDynamicWithWitnesses")) && len(call.Args) >= 3:
 		checkFlowArg(call.Args[0])
 		schema, ok1 := stringLit(call.Args[1])
 		allow, ok2 := stringSliceLit(call.Args[2])

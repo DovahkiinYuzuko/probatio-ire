@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -19,6 +20,7 @@ const (
 	ptEOF pTokKind = iota
 	ptLParen
 	ptRParen
+	ptImplies
 	ptOr
 	ptAnd
 	ptNot
@@ -32,6 +34,7 @@ const (
 	ptMinus
 	ptStar
 	ptSlash
+	ptPercent
 	ptBool
 	ptNull
 	ptNumber
@@ -82,7 +85,11 @@ func lexProves(src string) ([]pTok, error) {
 				toks = append(toks, pTok{kind: ptGE, text: two})
 				i += 2
 				continue
-			case "=>", "->":
+			case "=>":
+				toks = append(toks, pTok{kind: ptImplies, text: two})
+				i += 2
+				continue
+			case "->":
 				return nil, errProvesUnsupported
 			}
 		}
@@ -113,6 +120,9 @@ func lexProves(src string) ([]pTok, error) {
 			i++
 		case '/':
 			toks = append(toks, pTok{kind: ptSlash, text: "/"})
+			i++
+		case '%':
+			toks = append(toks, pTok{kind: ptPercent, text: "%"})
 			i++
 		case '"':
 			s, consumed, err := parseDoubleQuotedEscaped(src[i:], false, false, false, true, false)
@@ -222,10 +232,15 @@ type evVal struct {
 }
 
 type provesParser struct {
-	toks  []pTok
-	pos   int
-	depth int
-	env   map[string][]byte
+	toks     []pTok
+	pos      int
+	depth    int
+	env      map[string][]byte
+	twoState bool
+	oldEnv   map[string][]byte
+	newEnv   map[string][]byte
+	oldRefs  map[string]bool
+	newRefs  map[string]bool
 }
 
 func (p *provesParser) peek() pTok { return p.toks[p.pos] }
@@ -257,7 +272,7 @@ func EvalSimpleProves(expr string, env map[string][]byte) (bool, bool, error) {
 		return false, true, err
 	}
 	p := &provesParser{toks: toks, env: env}
-	val, err := p.parseOr(true)
+	val, err := p.parseImplies(true)
 	if err != nil {
 		if errors.Is(err, errProvesUnsupported) {
 			return false, false, nil
@@ -271,6 +286,110 @@ func EvalSimpleProves(expr string, env map[string][]byte) (bool, bool, error) {
 		return false, true, fmt.Errorf("proves expression must evaluate to bool")
 	}
 	return val.b, true, nil
+}
+
+// ExtractTwoStateRefs parses a 2-state invariant expression and returns the
+// sorted unique Schema.key references inside old(...) and new(...).
+// Bare unadorned identifiers and malformed old/new calls are rejected.
+func ExtractTwoStateRefs(expr string) (oldKeys []string, newKeys []string, err error) {
+	if strings.TrimSpace(expr) == "" {
+		return nil, nil, fmt.Errorf("empty invariant expression")
+	}
+	toks, err := lexProves(expr)
+	if err != nil {
+		return nil, nil, err
+	}
+	p := &provesParser{
+		toks:     toks,
+		twoState: true,
+		oldRefs:  make(map[string]bool),
+		newRefs:  make(map[string]bool),
+	}
+	if _, err := p.parseImplies(false); err != nil {
+		return nil, nil, err
+	}
+	if p.peek().kind != ptEOF {
+		return nil, nil, fmt.Errorf("unexpected token %q", p.peek().text)
+	}
+	for k := range p.oldRefs {
+		oldKeys = append(oldKeys, k)
+	}
+	for k := range p.newRefs {
+		newKeys = append(newKeys, k)
+	}
+	sort.Strings(oldKeys)
+	sort.Strings(newKeys)
+	return oldKeys, newKeys, nil
+}
+
+// EvalTwoStateInvariant evaluates a 2-state invariant expression using old(...)
+// lookups from oldEnv and new(...) lookups from newEnv.
+// Returns (result, supported, err).
+func EvalTwoStateInvariant(expr string, oldEnv, newEnv map[string][]byte) (bool, bool, error) {
+	if strings.TrimSpace(expr) == "" {
+		return false, false, fmt.Errorf("empty invariant expression")
+	}
+	toks, err := lexProves(expr)
+	if err != nil {
+		if errors.Is(err, errProvesUnsupported) {
+			return false, false, nil
+		}
+		return false, true, err
+	}
+	p := &provesParser{
+		toks:     toks,
+		twoState: true,
+		oldEnv:   oldEnv,
+		newEnv:   newEnv,
+		oldRefs:  make(map[string]bool),
+		newRefs:  make(map[string]bool),
+	}
+	val, err := p.parseImplies(true)
+	if err != nil {
+		if errors.Is(err, errProvesUnsupported) {
+			return false, false, nil
+		}
+		return false, true, err
+	}
+	if p.peek().kind != ptEOF {
+		return false, true, fmt.Errorf("unexpected token %q", p.peek().text)
+	}
+	if val.kind != evBool {
+		return false, true, fmt.Errorf("invariant expression must evaluate to bool")
+	}
+	return val.b, true, nil
+}
+
+func (p *provesParser) parseImplies(eval bool) (evVal, error) {
+	if err := p.enter(); err != nil {
+		return evVal{}, err
+	}
+	defer p.leave()
+	left, err := p.parseOr(eval)
+	if err != nil {
+		return evVal{}, err
+	}
+	if p.peek().kind == ptImplies {
+		p.next()
+		if eval && left.kind != evBool {
+			return evVal{}, fmt.Errorf("operator '=>' requires bool operand")
+		}
+		rhsEval := eval && left.b
+		right, err := p.parseImplies(rhsEval)
+		if err != nil {
+			return evVal{}, err
+		}
+		if eval {
+			if !left.b {
+				return evVal{kind: evBool, b: true}, nil
+			}
+			if right.kind != evBool {
+				return evVal{}, fmt.Errorf("operator '=>' requires bool operand")
+			}
+			return evVal{kind: evBool, b: right.b}, nil
+		}
+	}
+	return left, nil
 }
 
 func (p *provesParser) parseOr(eval bool) (evVal, error) {
@@ -444,7 +563,7 @@ func (p *provesParser) parseMul(eval bool) (evVal, error) {
 	if err != nil {
 		return evVal{}, err
 	}
-	for p.peek().kind == ptStar || p.peek().kind == ptSlash {
+	for p.peek().kind == ptStar || p.peek().kind == ptSlash || p.peek().kind == ptPercent {
 		op := p.next().kind
 		right, err := p.parseUnary(eval)
 		if err != nil {
@@ -516,7 +635,7 @@ func (p *provesParser) parsePrimary(eval bool) (evVal, error) {
 	switch t.kind {
 	case ptLParen:
 		p.next()
-		v, err := p.parseOr(eval)
+		v, err := p.parseImplies(eval)
 		if err != nil {
 			return evVal{}, err
 		}
@@ -539,6 +658,45 @@ func (p *provesParser) parsePrimary(eval bool) (evVal, error) {
 		return parseEvalNumber(t.text)
 	case ptIdent:
 		p.next()
+		if p.twoState {
+			if (t.text == "old" || t.text == "new") && p.peek().kind == ptLParen {
+				p.next()
+				arg := p.peek()
+				if arg.kind != ptIdent || !strings.Contains(arg.text, ".") {
+					return evVal{}, fmt.Errorf("%s(...) requires a Schema.key field reference", t.text)
+				}
+				p.next()
+				if p.peek().kind != ptRParen {
+					return evVal{}, fmt.Errorf("%s(%s) expects closing ')'", t.text, arg.text)
+				}
+				p.next()
+				if t.text == "old" {
+					if p.oldRefs != nil {
+						p.oldRefs[arg.text] = true
+					}
+					if !eval {
+						return evVal{}, nil
+					}
+					raw, ok := p.oldEnv[arg.text]
+					if !ok {
+						return evVal{}, fmt.Errorf("unknown old field reference %q", arg.text)
+					}
+					return jsonBytesToEvalVal("old("+arg.text+")", raw)
+				}
+				if p.newRefs != nil {
+					p.newRefs[arg.text] = true
+				}
+				if !eval {
+					return evVal{}, nil
+				}
+				raw, ok := p.newEnv[arg.text]
+				if !ok {
+					return evVal{}, fmt.Errorf("unknown new field reference %q", arg.text)
+				}
+				return jsonBytesToEvalVal("new("+arg.text+")", raw)
+			}
+			return evVal{}, fmt.Errorf("two-state invariant requires old(Schema.key) or new(Schema.key), got %q", t.text)
+		}
 		if p.peek().kind == ptLParen {
 			return evVal{}, errProvesUnsupported
 		}
@@ -695,12 +853,17 @@ func evalArith(op pTokKind, a, b evVal) (evVal, error) {
 			fn = SafeMul
 		case ptSlash:
 			fn = SafeDiv
+		case ptPercent:
+			fn = SafeMod
 		}
 		res, err := checkedIntBinary(fn, a.i, b.i)
 		if err != nil {
 			return evVal{}, err
 		}
 		return evVal{kind: evInt, i: res}, nil
+	}
+	if op == ptPercent {
+		return evVal{}, fmt.Errorf("modulo operator requires integer operands")
 	}
 	fa, fb := a.f, b.f
 	if a.kind == evInt {

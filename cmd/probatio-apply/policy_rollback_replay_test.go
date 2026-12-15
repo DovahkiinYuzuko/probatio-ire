@@ -26,7 +26,7 @@ func TestPolicyPinsSchemasAndFlowWrites(t *testing.T) {
 	manifestSHA := strings.Repeat("a", 64)
 
 	pinnedPolicy := map[string]any{
-		"version":                 1,
+		"policy_version":          2,
 		"manifest_sha256":         manifestSHA,
 		"deterministic":           true,
 		"allowed_files":           []string{"config.json"},
@@ -85,8 +85,8 @@ func TestPolicyPinsSchemasAndFlowWrites(t *testing.T) {
 
 	t.Run("rejects_policy_without_pinned_schemas", func(t *testing.T) {
 		noSchemaPol := writeJSONFile("noschema_pol.json", map[string]any{
-			"version":       1,
-			"allowed_files": []string{"config.json"},
+			"policy_version": 2,
+			"allowed_files":  []string{"config.json"},
 		})
 		pp := writeJSONFile("valid_for_noschema.json", basePlan())
 		_, err := applyPlanWithOptions(pp, applyOptions{BaseDir: dir, PolicyPath: noSchemaPol})
@@ -125,7 +125,7 @@ func TestPolicyPinsSchemasAndFlowWrites(t *testing.T) {
 		p := basePlan()
 		// Also test creating an optional field in a second flow-less? No, allow Config.note on setTheme via a dedicated policy.
 		p2Pol := map[string]any{
-			"version":                 1,
+			"policy_version":          2,
 			"manifest_sha256":         manifestSHA,
 			"deterministic":           true,
 			"allowed_files":           []string{"config.json"},
@@ -313,7 +313,7 @@ func TestApplyRejectsNonCanonicalPathsAndUndeclaredKeys(t *testing.T) {
 		raw, _ := json.Marshal(planObj)
 		pp := filepath.Join(t.TempDir(), "plan.json")
 		_ = os.WriteFile(pp, raw, 0644)
-		if _, err := applyPlanWithOptions(pp, applyOptions{BaseDir: work, CheckOnly: true}); err == nil || (!strings.Contains(err.Error(), "canonical") && !strings.Contains(err.Error(), "escapes")) {
+		if _, err := applyPlanWithOptions(pp, applyOptions{BaseDir: work, AllowNoPolicy: true, CheckOnly: true}); err == nil || (!strings.Contains(err.Error(), "canonical") && !strings.Contains(err.Error(), "escapes")) {
 			t.Fatalf("expected non-canonical plan path %q rejection, got: %v", badPath, err)
 		}
 	}
@@ -334,7 +334,7 @@ func TestApplyRejectsNonCanonicalPathsAndUndeclaredKeys(t *testing.T) {
 	raw, _ := json.Marshal(undeclPlan)
 	pp := filepath.Join(t.TempDir(), "undecl.json")
 	_ = os.WriteFile(pp, raw, 0644)
-	if _, err := applyPlanWithOptions(pp, applyOptions{BaseDir: work, CheckOnly: true}); err == nil || !strings.Contains(err.Error(), "not declared") {
+	if _, err := applyPlanWithOptions(pp, applyOptions{BaseDir: work, AllowNoPolicy: true, CheckOnly: true}); err == nil || !strings.Contains(err.Error(), "not declared") {
 		t.Fatalf("expected undeclared schema key rejection, got: %v", err)
 	}
 }

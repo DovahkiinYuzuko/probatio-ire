@@ -98,6 +98,7 @@ func TestWitnessVerificationAndMermaidOutput(t *testing.T) {
 
 	res, err := applyPlanWithOptions(passPlan, applyOptions{
 		BaseDir:           dir,
+		AllowNoPolicy:     true,
 		CheckOnly:         true,
 		WitnessMermaidOut: mermaidOut,
 	})
@@ -148,7 +149,7 @@ func TestWitnessVerificationAndMermaidOutput(t *testing.T) {
 			},
 		},
 	))
-	unsupRes, err := applyPlanWithOptions(unsupPlan, applyOptions{BaseDir: dir, CheckOnly: true})
+	unsupRes, err := applyPlanWithOptions(unsupPlan, applyOptions{BaseDir: dir, AllowNoPolicy: true, CheckOnly: true})
 	if err == nil || !strings.Contains(err.Error(), "unsupported syntax") {
 		t.Fatalf("expected unsupported syntax error, got res=%+v err=%v", unsupRes, err)
 	}
@@ -217,7 +218,7 @@ func TestWitnessVerificationAndMermaidOutput(t *testing.T) {
 	for _, tc := range failCases {
 		t.Run(tc.name, func(t *testing.T) {
 			p := writePlanJSON(t, dir, tc.name+".json", tc.doc)
-			if _, err := applyPlanWithOptions(p, applyOptions{BaseDir: dir, CheckOnly: true}); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+			if _, err := applyPlanWithOptions(p, applyOptions{BaseDir: dir, AllowNoPolicy: true, CheckOnly: true}); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("case %s: got err=%v, want substring %q", tc.name, err, tc.wantErr)
 			}
 		})
@@ -230,7 +231,7 @@ func TestWitnessVerificationAndMermaidOutput(t *testing.T) {
 	}
 	symRollback := filepath.Join(dir, "rollback-link.json")
 	if err := os.Symlink(victim, symRollback); err == nil {
-		if _, err := applyPlanWithOptions(passPlan, applyOptions{BaseDir: dir, RollbackOut: symRollback}); err == nil {
+		if _, err := applyPlanWithOptions(passPlan, applyOptions{BaseDir: dir, AllowNoPolicy: true, RollbackOut: symRollback}); err == nil {
 			t.Fatal("expected symlink --rollback-out to fail")
 		}
 		gotCfg, _ := os.ReadFile(filepath.Join(dir, "config.json"))
@@ -240,7 +241,7 @@ func TestWitnessVerificationAndMermaidOutput(t *testing.T) {
 	}
 
 	// Valid live apply writes rollback file with mode 0600.
-	if _, err := applyPlanWithOptions(passPlan, applyOptions{BaseDir: dir, RollbackOut: rollbackOut}); err != nil {
+	if _, err := applyPlanWithOptions(passPlan, applyOptions{BaseDir: dir, AllowNoPolicy: true, RollbackOut: rollbackOut}); err != nil {
 		t.Fatalf("apply with rollbackOut: %v", err)
 	}
 	if runtime.GOOS != "windows" {
@@ -273,7 +274,7 @@ func TestOldJSONPolicyDotPathNormRelPathAndHardLink(t *testing.T) {
 		map[string]any{"flow": "f", "schema": "Config", "file": "config.json", "op": "set", "key": "theme", "old": `"wrong"`, "new": `"dark"`},
 		nil,
 	))
-	if _, err := applyPlanWithOptions(mismatchPlan, applyOptions{BaseDir: dir, CheckOnly: true}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "old") {
+	if _, err := applyPlanWithOptions(mismatchPlan, applyOptions{BaseDir: dir, AllowNoPolicy: true, CheckOnly: true}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "old") {
 		t.Fatalf("expected mismatching op.old error, got %v", err)
 	}
 
@@ -295,14 +296,15 @@ func TestOldJSONPolicyDotPathNormRelPathAndHardLink(t *testing.T) {
 		},
 	}
 	missingOldPlan := writePlanJSON(t, dir, "old_missing.json", missingOldDoc)
-	if _, err := applyPlanWithOptions(missingOldPlan, applyOptions{BaseDir: dir, CheckOnly: true}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "old") {
+	if _, err := applyPlanWithOptions(missingOldPlan, applyOptions{BaseDir: dir, AllowNoPolicy: true, CheckOnly: true}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "old") {
 		t.Fatalf("expected op.old missing-key error, got %v", err)
 	}
 
 	// Invalid dot paths in policy.flow_writes rejected.
 	for i, badEntry := range []string{"Config.", ".theme", "Config..theme"} {
 		polPath := writePlanJSON(t, dir, "pol_"+string(rune('a'+i))+".json", map[string]any{
-			"allowed_files": []string{"config.json"},
+			"policy_version": 2,
+			"allowed_files":  []string{"config.json"},
 		"schemas": map[string]any{
 			"Config": map[string]any{
 				"file": "config.json",
@@ -335,7 +337,7 @@ func TestOldJSONPolicyDotPathNormRelPathAndHardLink(t *testing.T) {
 			},
 			"plan": []map[string]any{},
 		})
-		if _, err := applyPlanWithOptions(aliasPlan, applyOptions{BaseDir: dir, CheckOnly: true}); err == nil {
+		if _, err := applyPlanWithOptions(aliasPlan, applyOptions{BaseDir: dir, AllowNoPolicy: true, CheckOnly: true}); err == nil {
 			t.Fatal("expected hard-link alias in plan files to be rejected")
 		}
 	}
@@ -438,17 +440,19 @@ func main() {
 
 	// Mismatched --replay-sha256 rejected.
 	if _, err := applyPlanWithOptions(planPath, applyOptions{
-		BaseDir:      dir,
-		CheckOnly:    true,
-		ReplayBin:    binPath,
-		ReplaySHA256: strings.Repeat("a", 64),
+		BaseDir:       dir,
+		AllowNoPolicy: true,
+		CheckOnly:     true,
+		ReplayBin:     binPath,
+		ReplaySHA256:  strings.Repeat("a", 64),
 	}); err == nil {
 		t.Fatal("expected --replay-sha256 mismatch to fail")
 	}
 
 	// Matching --replay-sha256 passes, AND side effect stays inside isolated work dir.
 	polPath := writePlanJSON(t, dir, "policy.json", map[string]any{
-		"allowed_files": []string{"config.json"},
+		"policy_version": 2,
+		"allowed_files":  []string{"config.json"},
 		"schemas": map[string]any{
 			"Config": map[string]any{
 				"file": "config.json",
@@ -492,10 +496,11 @@ func main() {
 	badArgsObj["args"] = []string{"--mode=dev"}
 	badArgsPlan := writePlanJSON(t, dir, "bad_args.json", badArgsObj)
 	if _, err := applyPlanWithOptions(badArgsPlan, applyOptions{
-		BaseDir:      dir,
-		CheckOnly:    true,
-		ReplayBin:    binPath,
-		ReplaySHA256: binSHA,
+		BaseDir:       dir,
+		AllowNoPolicy: true,
+		CheckOnly:     true,
+		ReplayBin:     binPath,
+		ReplaySHA256:  binSHA,
 	}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "args") {
 		t.Fatalf("expected replay args divergence error, got %v", err)
 	}
@@ -518,10 +523,11 @@ func main() {
 	badOriginObj["args"] = []string{"--mode=prod"}
 	badOriginPlan := writePlanJSON(t, dir, "bad_origin.json", badOriginObj)
 	if _, err := applyPlanWithOptions(badOriginPlan, applyOptions{
-		BaseDir:      dir,
-		CheckOnly:    true,
-		ReplayBin:    binPath,
-		ReplaySHA256: binSHA,
+		BaseDir:       dir,
+		AllowNoPolicy: true,
+		CheckOnly:     true,
+		ReplayBin:     binPath,
+		ReplaySHA256:  binSHA,
 	}); err == nil || !strings.Contains(err.Error(), "plan[0] diverged from deterministic replay") {
 		t.Fatalf("expected replay origin divergence error, got %v", err)
 	}
@@ -596,7 +602,7 @@ func TestApplyNonJSONVerbatimFilesAndRollback(t *testing.T) {
 				},
 			})
 			rbPath := filepath.Join(dir, "rollback.json")
-			if _, err := applyPlanWithOptions(planPath, applyOptions{BaseDir: dir, RollbackOut: rbPath}); err != nil {
+			if _, err := applyPlanWithOptions(planPath, applyOptions{BaseDir: dir, AllowNoPolicy: true, RollbackOut: rbPath}); err != nil {
 				t.Fatalf("apply %s: %v", tc.name, err)
 			}
 			after, err := os.ReadFile(target)
@@ -606,7 +612,7 @@ func TestApplyNonJSONVerbatimFilesAndRollback(t *testing.T) {
 			if string(after) != tc.wantPart {
 				t.Fatalf("after apply = %q, want %q", string(after), tc.wantPart)
 			}
-			if _, err := applyPlanWithOptions(rbPath, applyOptions{BaseDir: dir}); err != nil {
+			if _, err := applyPlanWithOptions(rbPath, applyOptions{BaseDir: dir, AllowNoPolicy: true}); err != nil {
 				t.Fatalf("rollback %s: %v", tc.name, err)
 			}
 			restored, err := os.ReadFile(target)

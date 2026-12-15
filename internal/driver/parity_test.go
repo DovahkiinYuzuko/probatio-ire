@@ -165,7 +165,7 @@ entry flow main() -> Result<Unit, Error>
 			pb, _ := json.Marshal(casePlan)
 			pp := filepath.Join(caseDir, "plan.json")
 			_ = os.WriteFile(pp, pb, 0644)
-			cmdApply := exec.Command(applyBin, "--dir", caseDir, "--check-only", pp)
+			cmdApply := exec.Command(applyBin, "--dir", caseDir, "--allow-no-policy", "--check-only", pp)
 			applyOut, applyErr := cmdApply.CombinedOutput()
 			applyOK := applyErr == nil
 

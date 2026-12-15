@@ -401,6 +401,16 @@ func (v *verifier) verifyAffineConsumeCalls(cp *checkedPkg, body *ast.BlockStmt,
 				if as, ok := st.(*ast.AssignStmt); ok && len(as.Lhs) == 1 && len(as.Rhs) == 1 {
 					if as.Tok == token.DEFINE {
 						if lid, ok := as.Lhs[0].(*ast.Ident); ok {
+							if strings.HasPrefix(lid.Name, "_wid_") {
+								if call, ok := unwrapParens(as.Rhs[0]).(*ast.CallExpr); ok && len(call.Args) == 0 {
+									if sel, ok := unwrapParens(call.Fun).(*ast.SelectorExpr); ok && sel.Sel.Name == "ID" {
+										if wid, ok := sel.X.(*ast.Ident); ok && strings.HasPrefix(wid.Name, "wreq_") {
+											approvedIdents[wid] = true
+											continue
+										}
+									}
+								}
+							}
 							if rid, ok := as.Rhs[0].(*ast.Ident); ok && strings.HasPrefix(lid.Name, "_wtag_") {
 								base := strings.TrimPrefix(lid.Name, "_wtag_")
 								if rid.Name == "wreq_"+base && !seenBareInit[base] {

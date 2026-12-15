@@ -118,6 +118,14 @@ type TerminalDecl struct {
 	Tags []string
 }
 
+// InvariantDecl declares a 2-state business invariant over pre-apply old(Schema.key)
+// and post-apply new(Schema.key) snapshots.
+type InvariantDecl struct {
+	Pos  Pos
+	Name string
+	Expr Expr
+}
+
 type FieldDecl struct {
 	Pos  Pos
 	Name string // field identifier in struct, dot-path in schema
@@ -199,8 +207,9 @@ type FuncDecl struct {
 func (d *ImportDecl) declNode()     {}
 func (d *OpaqueTypeDecl) declNode() {}
 func (d *TypeDecl) declNode()   {}
-func (d *TagDecl) declNode()      {}
-func (d *TerminalDecl) declNode() {}
+func (d *TagDecl) declNode()       {}
+func (d *TerminalDecl) declNode()  {}
+func (d *InvariantDecl) declNode() {}
 func (d *StructDecl) declNode() {}
 func (d *SchemaDecl) declNode() {}
 func (d *ConstDecl) declNode()  {}
@@ -210,8 +219,9 @@ func (d *FuncDecl) declNode()   {}
 func (d *ImportDecl) GetPos() Pos     { return d.Pos }
 func (d *OpaqueTypeDecl) GetPos() Pos { return d.Pos }
 func (d *TypeDecl) GetPos() Pos   { return d.Pos }
-func (d *TagDecl) GetPos() Pos      { return d.Pos }
-func (d *TerminalDecl) GetPos() Pos { return d.Pos }
+func (d *TagDecl) GetPos() Pos       { return d.Pos }
+func (d *TerminalDecl) GetPos() Pos  { return d.Pos }
+func (d *InvariantDecl) GetPos() Pos { return d.Pos }
 func (d *StructDecl) GetPos() Pos { return d.Pos }
 func (d *SchemaDecl) GetPos() Pos { return d.Pos }
 func (d *ConstDecl) GetPos() Pos  { return d.Pos }

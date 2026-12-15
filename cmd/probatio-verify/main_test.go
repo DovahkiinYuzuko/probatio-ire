@@ -182,7 +182,7 @@ func TestVerifyExamplesPassAndPolicyFormat(t *testing.T) {
 		t.Fatalf("manifest --format policy: %v\n%s", err, pout)
 	}
 	var pol struct {
-		Version               int                 `json:"version"`
+		PolicyVersion         int                 `json:"policy_version"`
 		AllowedFiles          []string            `json:"allowed_files"`
 		AllowedExternPackages []string            `json:"allowed_extern_packages"`
 		AllowedWrites         map[string][]string `json:"allowed_writes"`
@@ -190,7 +190,7 @@ func TestVerifyExamplesPassAndPolicyFormat(t *testing.T) {
 	if err := json.Unmarshal(pout, &pol); err != nil {
 		t.Fatalf("decode policy: %v\n%s", err, pout)
 	}
-	if pol.Version != 1 || len(pol.AllowedFiles) != 2 || len(pol.AllowedWrites["Service"]) == 0 {
+	if pol.PolicyVersion != 2 || len(pol.AllowedFiles) != 2 || len(pol.AllowedWrites["Service"]) == 0 {
 		t.Fatalf("unexpected policy payload: %+v", pol)
 	}
 }

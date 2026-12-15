@@ -33,7 +33,8 @@ func TestAuditR1PathCollisionsRejected(t *testing.T) {
 	planPath := writePlanJSON(t, dir, "plan.json", planDoc)
 	planOrig, _ := os.ReadFile(planPath)
 	polPath := writePlanJSON(t, dir, "policy.json", map[string]any{
-		"allowed_files": []string{"config.json"},
+		"policy_version": 2,
+		"allowed_files":  []string{"config.json"},
 		"schemas": map[string]any{
 			"Config": map[string]any{
 				"file": "config.json",
@@ -51,12 +52,12 @@ func TestAuditR1PathCollisionsRejected(t *testing.T) {
 		name string
 		opts applyOptions
 	}{
-		{"rollback_vs_schema", applyOptions{BaseDir: dir, RollbackOut: cfgPath}},
-		{"rollback_vs_plan", applyOptions{BaseDir: dir, RollbackOut: planPath}},
+		{"rollback_vs_schema", applyOptions{BaseDir: dir, AllowNoPolicy: true, RollbackOut: cfgPath}},
+		{"rollback_vs_plan", applyOptions{BaseDir: dir, AllowNoPolicy: true, RollbackOut: planPath}},
 		{"rollback_vs_policy", applyOptions{BaseDir: dir, PolicyPath: polPath, RollbackOut: polPath}},
-		{"rollback_vs_mermaid_new", applyOptions{BaseDir: dir, RollbackOut: sharedOut, WitnessMermaidOut: sharedOut}},
-		{"mermaid_vs_schema_checkonly", applyOptions{BaseDir: dir, CheckOnly: true, WitnessMermaidOut: cfgPath}},
-		{"mermaid_vs_plan_checkonly", applyOptions{BaseDir: dir, CheckOnly: true, WitnessMermaidOut: planPath}},
+		{"rollback_vs_mermaid_new", applyOptions{BaseDir: dir, AllowNoPolicy: true, RollbackOut: sharedOut, WitnessMermaidOut: sharedOut}},
+		{"mermaid_vs_schema_checkonly", applyOptions{BaseDir: dir, AllowNoPolicy: true, CheckOnly: true, WitnessMermaidOut: cfgPath}},
+		{"mermaid_vs_plan_checkonly", applyOptions{BaseDir: dir, AllowNoPolicy: true, CheckOnly: true, WitnessMermaidOut: planPath}},
 		{"mermaid_vs_policy_checkonly", applyOptions{BaseDir: dir, PolicyPath: polPath, CheckOnly: true, WitnessMermaidOut: polPath}},
 	}
 	for _, tc := range cases {
@@ -82,7 +83,7 @@ func TestAuditR1PathCollisionsRejected(t *testing.T) {
 	// Hard-link collision caught via os.SameFile.
 	hardOut := filepath.Join(dir, "hard_mermaid.mmd")
 	if err := os.Link(cfgPath, hardOut); err == nil {
-		if _, err := applyPlanWithOptions(planPath, applyOptions{BaseDir: dir, CheckOnly: true, WitnessMermaidOut: hardOut}); err == nil {
+		if _, err := applyPlanWithOptions(planPath, applyOptions{BaseDir: dir, AllowNoPolicy: true, CheckOnly: true, WitnessMermaidOut: hardOut}); err == nil {
 			t.Fatal("expected hard-link collision between --witness-mermaid-out and schema target to fail")
 		}
 		gotCfg, _ := os.ReadFile(cfgPath)
@@ -121,7 +122,7 @@ func TestAuditP4PerUserFallbackLockDirSymlinkRejected(t *testing.T) {
 		map[string]any{"flow": "f", "schema": "Config", "file": "config.json", "op": "set", "key": "theme", "new": `"dark"`},
 		nil,
 	))
-	if _, err := applyPlanWithOptions(planPath, applyOptions{BaseDir: dir}); err == nil {
+	if _, err := applyPlanWithOptions(planPath, applyOptions{BaseDir: dir, AllowNoPolicy: true}); err == nil {
 		t.Fatal("expected symlink per-user fallback lock dir to be rejected")
 	}
 }
@@ -226,10 +227,11 @@ func main() {
 
 	planPath := writePlanJSON(t, dir, "plan.json", planObj)
 	if _, err := applyPlanWithOptions(planPath, applyOptions{
-		BaseDir:      dir,
-		CheckOnly:    true,
-		ReplayBin:    binPath,
-		ReplaySHA256: binSHA,
+		BaseDir:       dir,
+		AllowNoPolicy: true,
+		CheckOnly:     true,
+		ReplayBin:     binPath,
+		ReplaySHA256:  binSHA,
 	}); err != nil {
 		t.Fatalf("expected matching replay to pass: %v", err)
 	}
@@ -247,10 +249,11 @@ func main() {
 
 	// Non-regular replay binary path (directory) rejected.
 	if _, err := applyPlanWithOptions(planPath, applyOptions{
-		BaseDir:      dir,
-		CheckOnly:    true,
-		ReplayBin:    srcDir,
-		ReplaySHA256: binSHA,
+		BaseDir:       dir,
+		AllowNoPolicy: true,
+		CheckOnly:     true,
+		ReplayBin:     srcDir,
+		ReplaySHA256:  binSHA,
 	}); err == nil {
 		t.Fatal("expected directory replay binary to be rejected")
 	}
@@ -280,10 +283,11 @@ func main() {
 	)
 	diffRefsPlan := writePlanJSON(t, dir, "diff_refs.json", diffRefsObj)
 	if _, err := applyPlanWithOptions(diffRefsPlan, applyOptions{
-		BaseDir:      dir,
-		CheckOnly:    true,
-		ReplayBin:    binPath,
-		ReplaySHA256: binSHA,
+		BaseDir:       dir,
+		AllowNoPolicy: true,
+		CheckOnly:     true,
+		ReplayBin:     binPath,
+		ReplaySHA256:  binSHA,
 	}); err == nil {
 		t.Fatal("expected diverged op witness_refs to fail replay verification")
 	}
@@ -314,10 +318,11 @@ func main() {
 	)
 	diffWitnessPlan := writePlanJSON(t, dir, "diff_witness.json", diffWitnessObj)
 	if _, err := applyPlanWithOptions(diffWitnessPlan, applyOptions{
-		BaseDir:      dir,
-		CheckOnly:    true,
-		ReplayBin:    binPath,
-		ReplaySHA256: binSHA,
+		BaseDir:       dir,
+		AllowNoPolicy: true,
+		CheckOnly:     true,
+		ReplayBin:     binPath,
+		ReplaySHA256:  binSHA,
 	}); err == nil {
 		t.Fatal("expected diverged top-level witnesses to fail replay verification")
 	}

@@ -5,11 +5,13 @@ import (
 	"math"
 	"math/big"
 	"sort"
+	"strconv"
 	"strings"
 
 	"probatio-ire/internal/ast"
 	"probatio-ire/internal/diag"
 	"probatio-ire/internal/types"
+	"probatio-ire/runtime/rt"
 )
 
 // TagBaseName strips any optional "(arg)" binding suffix from a tag reference.
@@ -385,7 +387,7 @@ func (ec *envChecker) checkTagProvesExpr(td *ast.TagDecl, e ast.Expr, paramTypes
 		}
 		lpk, rpk := lt.PrimitiveKind(), rt.PrimitiveKind()
 		switch x.Op {
-		case "&&", "||":
+		case "&&", "||", "=>":
 			if lpk != types.KBool || rpk != types.KBool {
 				ec.err(x.Pos, "E_TAG_PROOF_TYPE", "tag", diag.CatCodeFix, td.Name, "", "operator %q requires bool operands in tag %q `proves` clause", x.Op, td.Name)
 				return types.TInvalid
@@ -419,6 +421,275 @@ func (ec *envChecker) checkTagProvesExpr(td *ast.TagDecl, e ast.Expr, paramTypes
 	default:
 		ec.err(e.GetPos(), "E_TAG_PROOF_EXPR", "tag", diag.CatCodeFix, td.Name, "", "unsupported expression in tag %q `proves` clause", td.Name)
 		return types.TInvalid
+	}
+}
+
+func (ec *envChecker) checkInvariantDecls() {
+	for _, name := range ec.cp.InvariantOrder {
+		info := ec.cp.Invariants[name]
+		if info == nil || info.Decl == nil || info.Decl.Expr == nil {
+			continue
+		}
+		d := info.Decl
+		oldSet := make(map[string]bool)
+		newSet := make(map[string]bool)
+		schemaSet := make(map[string]bool)
+		t := ec.checkInvariantExpr(d, d.Expr, oldSet, newSet, schemaSet)
+		if t != nil && t.Kind != types.KInvalid && t.PrimitiveKind() != types.KBool {
+			ec.err(d.Expr.GetPos(), "E_INVARIANT_TYPE", "invariant", diag.CatCodeFix, d.Name,
+				"Ensure the `invariant` expression evaluates to bool",
+				"invariant %q expression has type %s, expected bool", d.Name, t.String())
+		}
+		exprText := ec.formatContractExpr(d.Expr)
+		if t != nil && t.Kind != types.KInvalid {
+			if _, _, err := rt.ExtractTwoStateRefs(exprText); err != nil {
+				ec.err(d.Expr.GetPos(), "E_INVARIANT_EXPR", "invariant", diag.CatCodeFix, d.Name,
+					"Use only old(Schema.key), new(Schema.key), literals, top-level constants, comparisons, arithmetic, &&, ||, !, and =>",
+					"invariant %q cannot be evaluated at runtime: %v", d.Name, err)
+			}
+		}
+		info.ExprText = exprText
+		for s := range schemaSet {
+			info.Schemas = append(info.Schemas, s)
+		}
+		for k := range oldSet {
+			info.OldReads = append(info.OldReads, k)
+		}
+		for k := range newSet {
+			info.NewReads = append(info.NewReads, k)
+		}
+		sort.Strings(info.Schemas)
+		sort.Strings(info.OldReads)
+		sort.Strings(info.NewReads)
+	}
+}
+
+func (ec *envChecker) checkInvariantExpr(d *ast.InvariantDecl, e ast.Expr, oldSet, newSet, schemaSet map[string]bool) *types.Type {
+	if e == nil {
+		return types.TInvalid
+	}
+	switch x := e.(type) {
+	case *ast.LitExpr:
+		switch x.Lit.Kind {
+		case ast.LitBool:
+			return types.TBool
+		case ast.LitInt:
+			if x.Lit.Raw != "" {
+				bi, ok := new(big.Int).SetString(x.Lit.Raw, 10)
+				if !ok || !bi.IsInt64() {
+					ec.err(x.Lit.Pos, "E_OVERFLOW", "overflow", diag.CatCodeFix, d.Name,
+						fmt.Sprintf("Keep integer constants within %d..%d", math.MinInt64, math.MaxInt64),
+						"integer literal %s overflows int64 in invariant %q", x.Lit.Raw, d.Name)
+					return types.TInvalid
+				}
+			}
+			return types.TInt
+		case ast.LitFloat:
+			return types.TFloat
+		case ast.LitString:
+			return types.TString
+		default:
+			ec.err(x.GetPos(), "E_INVARIANT_EXPR", "invariant", diag.CatCodeFix, d.Name, "", "unsupported literal in invariant %q", d.Name)
+			return types.TInvalid
+		}
+	case *ast.IdentExpr:
+		if x.Name == "null" || x.Name == "None" {
+			return &types.Type{Kind: types.KOption}
+		}
+		if ci, isConst := ec.cp.Consts[x.Name]; isConst {
+			if ci.Type == nil {
+				return types.TInvalid
+			}
+			ec.cp.ExprTypes[x] = ci.Type
+			return ci.Type
+		}
+		ec.err(x.Pos, "E_INVARIANT_EXPR", "invariant", diag.CatCodeFix, d.Name,
+			"Use old(Schema.key), new(Schema.key), null/None, or top-level constants inside `invariant`",
+			"bare identifier %q is not permitted inside invariant %q", x.Name, d.Name)
+		return types.TInvalid
+	case *ast.FieldExpr:
+		ec.err(x.Pos, "E_INVARIANT_EXPR", "invariant", diag.CatCodeFix, d.Name,
+			"Wrap schema field references in old(Schema.key) or new(Schema.key)",
+			"unqualified field reference %q in invariant %q must use old(...) or new(...)", ast.FormatExpr(x), d.Name)
+		return types.TInvalid
+	case *ast.CallExpr:
+		fid, ok := x.Fun.(*ast.IdentExpr)
+		if !ok || (fid.Name != "old" && fid.Name != "new") {
+			ec.err(x.Pos, "E_INVARIANT_EXPR", "invariant", diag.CatCodeFix, d.Name,
+				"Only old(Schema.key) and new(Schema.key) calls are allowed inside `invariant`",
+				"unsupported call %q in invariant %q", ast.FormatExpr(x.Fun), d.Name)
+			return types.TInvalid
+		}
+		if len(x.Args) != 1 {
+			ec.err(x.Pos, "E_INVARIANT_EXPR", "invariant", diag.CatCodeFix, d.Name,
+				fmt.Sprintf("Pass exactly one Schema.key argument to %s(...)", fid.Name),
+				"%s(...) expects 1 argument in invariant %q, got %d", fid.Name, d.Name, len(x.Args))
+			return types.TInvalid
+		}
+		parts, ok := ast.FlattenFieldChain(x.Args[0])
+		if !ok || len(parts) < 2 {
+			ec.err(x.Args[0].GetPos(), "E_INVARIANT_EXPR", "invariant", diag.CatCodeFix, d.Name,
+				fmt.Sprintf("Pass a declared Schema.key field path to %s(...)", fid.Name),
+				"argument to %s(...) in invariant %q must be Schema.key", fid.Name, d.Name)
+			return types.TInvalid
+		}
+		sc, isSchema := ec.cp.Schemas[parts[0]]
+		if !isSchema {
+			ec.err(x.Args[0].GetPos(), "E_UNKNOWN_SCHEMA", "invariant", diag.CatCodeFix, d.Name, "",
+				"unknown schema %q in invariant %q", parts[0], d.Name)
+			return types.TInvalid
+		}
+		keyPath := strings.Join(parts[1:], ".")
+		fld, exists := sc.FieldMap[keyPath]
+		if !exists {
+			ec.err(x.Args[0].GetPos(), "E_UNKNOWN_FIELD", "invariant", diag.CatCodeFix, d.Name, "",
+				"unknown schema field %s.%s in invariant %q", sc.Name, keyPath, d.Name)
+			return types.TInvalid
+		}
+		ref := sc.Name + "." + keyPath
+		schemaSet[sc.Name] = true
+		if fid.Name == "old" {
+			oldSet[ref] = true
+		} else {
+			newSet[ref] = true
+		}
+		ec.cp.ExprTypes[x] = fld.Type
+		return fld.Type
+	case *ast.UnaryExpr:
+		it := ec.checkInvariantExpr(d, x.X, oldSet, newSet, schemaSet)
+		if it.Kind == types.KInvalid {
+			return types.TInvalid
+		}
+		if x.Op == "!" && it.PrimitiveKind() == types.KBool {
+			ec.cp.ExprTypes[x] = types.TBool
+			return types.TBool
+		}
+		if x.Op == "-" && (it.PrimitiveKind() == types.KInt || it.PrimitiveKind() == types.KFloat) {
+			if it.PrimitiveKind() == types.KInt {
+				if lit, ok := x.X.(*ast.LitExpr); ok && lit.Lit.Kind == ast.LitInt && lit.Lit.Int == math.MinInt64 {
+					ec.err(x.Pos, "E_OVERFLOW", "overflow", diag.CatCodeFix, d.Name, "",
+						"negation of %d overflows int64 in invariant %q", lit.Lit.Int, d.Name)
+					return types.TInvalid
+				}
+				ec.cp.ExprTypes[x] = types.TInt
+				return types.TInt
+			}
+			ec.cp.ExprTypes[x] = types.TFloat
+			return types.TFloat
+		}
+		ec.err(x.Pos, "E_INVARIANT_TYPE", "invariant", diag.CatCodeFix, d.Name, "",
+			"invalid unary operator %q on %s in invariant %q", x.Op, it.String(), d.Name)
+		return types.TInvalid
+	case *ast.BinaryExpr:
+		lt := ec.checkInvariantExpr(d, x.X, oldSet, newSet, schemaSet)
+		rtT := ec.checkInvariantExpr(d, x.Y, oldSet, newSet, schemaSet)
+		if lt.Kind == types.KInvalid || rtT.Kind == types.KInvalid {
+			return types.TInvalid
+		}
+		lpk, rpk := lt.PrimitiveKind(), rtT.PrimitiveKind()
+		switch x.Op {
+		case "&&", "||", "=>":
+			if lpk != types.KBool || rpk != types.KBool {
+				ec.err(x.Pos, "E_INVARIANT_TYPE", "invariant", diag.CatCodeFix, d.Name, "",
+					"operator %q requires bool operands in invariant %q", x.Op, d.Name)
+				return types.TInvalid
+			}
+			ec.cp.ExprTypes[x] = types.TBool
+			return types.TBool
+		case "==", "!=":
+			if (lt.Kind == types.KOption && rtT.Kind == types.KOption && (lt.Elem == nil || rtT.Elem == nil)) ||
+				(lt.Kind == types.KOption && lt.Elem != nil && (types.Equal(lt.Elem, rtT) || isNamedBaseScalarCompat(lt.Elem, rtT))) ||
+				(rtT.Kind == types.KOption && rtT.Elem != nil && (types.Equal(rtT.Elem, lt) || isNamedBaseScalarCompat(rtT.Elem, lt))) {
+				ec.cp.ExprTypes[x] = types.TBool
+				return types.TBool
+			}
+			if !isComparableType(lt) || !isComparableType(rtT) || (!types.Equal(lt, rtT) && !isNamedBaseScalarCompat(lt, rtT)) {
+				ec.err(x.Pos, "E_INVARIANT_TYPE", "invariant", diag.CatCodeFix, d.Name, "",
+					"cannot compare %s and %s in invariant %q", lt.String(), rtT.String(), d.Name)
+				return types.TInvalid
+			}
+			ec.cp.ExprTypes[x] = types.TBool
+			return types.TBool
+		case "<", "<=", ">", ">=":
+			if (lpk != types.KInt && lpk != types.KFloat) || (rpk != types.KInt && rpk != types.KFloat) {
+				ec.err(x.Pos, "E_INVARIANT_TYPE", "invariant", diag.CatCodeFix, d.Name, "",
+					"ordering operator %q requires numeric operands in invariant %q", x.Op, d.Name)
+				return types.TInvalid
+			}
+			ec.cp.ExprTypes[x] = types.TBool
+			return types.TBool
+		case "+", "-", "*", "/":
+			if (lpk != types.KInt && lpk != types.KFloat) || (rpk != types.KInt && rpk != types.KFloat) {
+				ec.err(x.Pos, "E_INVARIANT_TYPE", "invariant", diag.CatCodeFix, d.Name, "",
+					"arithmetic operator %q requires numeric operands in invariant %q", x.Op, d.Name)
+				return types.TInvalid
+			}
+			if lpk == types.KFloat || rpk == types.KFloat {
+				ec.cp.ExprTypes[x] = types.TFloat
+				return types.TFloat
+			}
+			ec.cp.ExprTypes[x] = types.TInt
+			return types.TInt
+		case "%":
+			if lpk != types.KInt || rpk != types.KInt {
+				ec.err(x.Pos, "E_INVARIANT_TYPE", "invariant", diag.CatCodeFix, d.Name, "",
+					"modulo operator requires int operands in invariant %q", d.Name)
+				return types.TInvalid
+			}
+			ec.cp.ExprTypes[x] = types.TInt
+			return types.TInt
+		}
+		ec.err(x.Pos, "E_INVARIANT_EXPR", "invariant", diag.CatCodeFix, d.Name, "",
+			"unsupported operator %q in invariant %q", x.Op, d.Name)
+		return types.TInvalid
+	default:
+		ec.err(e.GetPos(), "E_INVARIANT_EXPR", "invariant", diag.CatCodeFix, d.Name, "",
+			"unsupported expression in invariant %q", d.Name)
+		return types.TInvalid
+	}
+}
+
+func (ec *envChecker) formatContractExpr(e ast.Expr) string {
+	return ast.FormatExpr(ec.inlineContractConsts(e))
+}
+
+func (ec *envChecker) inlineContractConsts(e ast.Expr) ast.Expr {
+	if e == nil {
+		return nil
+	}
+	switch x := e.(type) {
+	case *ast.IdentExpr:
+		if x.Name == "None" {
+			return &ast.IdentExpr{Pos: x.Pos, Name: "null"}
+		}
+		if ci, ok := ec.cp.Consts[x.Name]; ok && ci.Value != nil {
+			cv := ci.Value
+			lit := ast.Literal{Pos: x.Pos, Kind: cv.Kind, Str: cv.Str, Int: cv.Int, Float: cv.Float, Bool: cv.Bool}
+			switch cv.Kind {
+			case ast.LitInt:
+				lit.Raw = strconv.FormatInt(cv.Int, 10)
+			case ast.LitFloat:
+				lit.Raw = strconv.FormatFloat(cv.Float, 'g', -1, 64)
+			case ast.LitString:
+				lit.Raw = strconv.Quote(cv.Str)
+			case ast.LitBool:
+				lit.Raw = strconv.FormatBool(cv.Bool)
+			}
+			return &ast.LitExpr{Lit: lit}
+		}
+		return x
+	case *ast.UnaryExpr:
+		return &ast.UnaryExpr{Pos: x.Pos, Op: x.Op, X: ec.inlineContractConsts(x.X)}
+	case *ast.BinaryExpr:
+		return &ast.BinaryExpr{Pos: x.Pos, Op: x.Op, X: ec.inlineContractConsts(x.X), Y: ec.inlineContractConsts(x.Y)}
+	case *ast.CallExpr:
+		args := make([]ast.Expr, len(x.Args))
+		for i, a := range x.Args {
+			args[i] = ec.inlineContractConsts(a)
+		}
+		return &ast.CallExpr{Pos: x.Pos, Fun: x.Fun, Args: args}
+	default:
+		return e
 	}
 }
 

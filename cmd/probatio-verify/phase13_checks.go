@@ -308,11 +308,13 @@ func isValidMintScopePropagation(d *ast.FuncDecl, info *types.Info, isBound bool
 		return false
 	}
 
-	// Match the single top-level `if len(scope) > 0 { sc = scope[0] }`.
+	// Match the single top-level `if len(scope) > 0 { sc = scope[0] }` and optional `if len(scope) > 1 { wid = scope[1] }`.
 	ifIdx := -1
 	var approvedAssign *ast.AssignStmt
+	var approvedWidAssign *ast.AssignStmt
 	var scopeLenArg, scopeIdxBase *ast.Ident
-	var scObj types.Object
+	var widLenArg, widIdxBase *ast.Ident
+	var scObj, widObj types.Object
 	for i, st := range d.Body.List[:retIdx] {
 		ifSt, ok := st.(*ast.IfStmt)
 		if !ok || ifSt.Init != nil || ifSt.Else != nil || ifSt.Body == nil || len(ifSt.Body.List) != 1 {
@@ -338,7 +340,7 @@ func isValidMintScopePropagation(d *ast.FuncDecl, info *types.Info, isBound bool
 			continue
 		}
 		zlit, ok := unwrapParens(be.Y).(*ast.BasicLit)
-		if !ok || zlit.Kind != token.INT || zlit.Value != "0" {
+		if !ok || zlit.Kind != token.INT || (zlit.Value != "0" && zlit.Value != "1") {
 			continue
 		}
 		as, ok := ifSt.Body.List[0].(*ast.AssignStmt)
@@ -352,17 +354,27 @@ func isValidMintScopePropagation(d *ast.FuncDecl, info *types.Info, isBound bool
 		}
 		baseID, ok := unwrapParens(ix.X).(*ast.Ident)
 		idxLit, ok2 := unwrapParens(ix.Index).(*ast.BasicLit)
-		if !ok || !ok2 || info.Uses[baseID] != scopeObj || idxLit.Kind != token.INT || idxLit.Value != "0" {
+		if !ok || !ok2 || info.Uses[baseID] != scopeObj || idxLit.Kind != token.INT || idxLit.Value != zlit.Value {
 			continue
 		}
-		if ifIdx != -1 {
-			return false
+		if zlit.Value == "0" {
+			if ifIdx != -1 {
+				return false
+			}
+			ifIdx = i
+			approvedAssign = as
+			scopeLenArg = argID
+			scopeIdxBase = baseID
+			scObj = info.Uses[lhsID]
+		} else {
+			if widObj != nil {
+				return false
+			}
+			approvedWidAssign = as
+			widLenArg = argID
+			widIdxBase = baseID
+			widObj = info.Uses[lhsID]
 		}
-		ifIdx = i
-		approvedAssign = as
-		scopeLenArg = argID
-		scopeIdxBase = baseID
-		scObj = info.Uses[lhsID]
 	}
 	if ifIdx < 0 || scObj == nil {
 		return false
@@ -413,7 +425,7 @@ func isValidMintScopePropagation(d *ast.FuncDecl, info *types.Info, isBound bool
 				return false
 			}
 		case *ast.AssignStmt:
-			if x == approvedAssign {
+			if x == approvedAssign || x == approvedWidAssign {
 				return false
 			}
 			for _, lhs := range x.Lhs {
@@ -447,7 +459,7 @@ func isValidMintScopePropagation(d *ast.FuncDecl, info *types.Info, isBound bool
 				return false
 			}
 			// Ensure scope is never aliased, sliced, or passed to copy/clear/helpers.
-			if info.Uses[x] == scopeObj && x != scopeLenArg && x != scopeIdxBase {
+			if info.Uses[x] == scopeObj && x != scopeLenArg && x != scopeIdxBase && x != widLenArg && x != widIdxBase {
 				valid = false
 				return false
 			}
@@ -482,6 +494,14 @@ func isValidMintScopePropagation(d *ast.FuncDecl, info *types.Info, isBound bool
 		case "scope":
 			vid, ok := unwrapParens(kv.Value).(*ast.Ident)
 			if !ok || info.Uses[vid] != scObj {
+				return false
+			}
+		case "id":
+			if widObj == nil {
+				return false
+			}
+			vid, ok := unwrapParens(kv.Value).(*ast.Ident)
+			if !ok || info.Uses[vid] != widObj {
 				return false
 			}
 		case "hasBound":
@@ -603,7 +623,7 @@ func (v *verifier) verifyCapMintScopeArg(call *ast.CallExpr, recvObj types.Objec
 		scopeIdx = 2
 	}
 	loc := v.locOf(call.Pos())
-	if call.Ellipsis.IsValid() || len(call.Args) != scopeIdx+1 {
+	if call.Ellipsis.IsValid() || (len(call.Args) != scopeIdx+1 && len(call.Args) != scopeIdx+2) {
 		v.addFail("CAP_UNSCOPED_TAG_MINT", loc, "Cap_%s.%s must stamp c.tx.TagScope(...) covering flow read capabilities %v", flowName, mname, wantCaps)
 		return
 	}

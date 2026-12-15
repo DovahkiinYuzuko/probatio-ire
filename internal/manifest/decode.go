@@ -43,6 +43,8 @@ func decodeManifestNode(root *rt.JsonNode) (*Manifest, error) {
 			m.Tags, err = decodeStringSlice(f.Node, "tags")
 		case "tag_proves":
 			m.TagProves, err = decodeStringMap(f.Node, "tag_proves")
+		case "invariants":
+			m.Invariants, err = decodeSlice(f.Node, "invariants", decodeInvariantEntry)
 		case "externs":
 			m.Externs, err = decodeSlice(f.Node, "externs", decodeExternEntry)
 		case "funcs":
@@ -248,6 +250,31 @@ func decodeOpaqueTypeEntry(n *rt.JsonNode, ctx string) (OpaqueTypeEntry, error) 
 		}
 	}
 	return oe, nil
+}
+
+func decodeInvariantEntry(n *rt.JsonNode, ctx string) (InvariantEntry, error) {
+	var ie InvariantEntry
+	if n.Kind != rt.JSONObject {
+		return ie, fmt.Errorf("%s must be an object", ctx)
+	}
+	for _, f := range n.Fields {
+		var err error
+		fc := ctx + "." + f.Key
+		switch f.Key {
+		case "name":
+			ie.Name, err = expectString(f.Node, fc)
+		case "expr":
+			ie.Expr, err = expectString(f.Node, fc)
+		case "schemas":
+			ie.Schemas, err = decodeStringSlice(f.Node, fc)
+		default:
+			return ie, fmt.Errorf("unknown field %q", fc)
+		}
+		if err != nil {
+			return ie, err
+		}
+	}
+	return ie, nil
 }
 
 func decodeExternEntry(n *rt.JsonNode, ctx string) (ExternEntry, error) {

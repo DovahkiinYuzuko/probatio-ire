@@ -328,13 +328,13 @@ flow run(id: string) -> Result<Unit, Error> read Cfg.a write Cfg.a {
 		t.Fatalf("did not expect _wdeps_ map for single-producer parameterized tag:\n%s", string(single["main.go"]))
 	}
 
-	// Cross-agent contract: sealed.Tag_* has only AssertValid, AssertBound, AssertFresh.
+	// Cross-agent contract: sealed.Tag_* has only ID, AssertValid, AssertBound, AssertFresh.
 	fset := token.NewFileSet()
 	sf, err := goparser.ParseFile(fset, "sealed.go", files["internal/sealed/sealed.go"], 0)
 	if err != nil {
 		t.Fatalf("parse sealed.go: %v", err)
 	}
-	allowedMethods := map[string]bool{"AssertValid": true, "AssertBound": true, "AssertFresh": true}
+	allowedMethods := map[string]bool{"ID": true, "AssertValid": true, "AssertBound": true, "AssertFresh": true}
 	for _, decl := range sf.Decls {
 		fd, ok := decl.(*ast.FuncDecl)
 		if !ok || fd.Recv == nil || len(fd.Recv.List) == 0 {
@@ -457,11 +457,11 @@ flow main() -> Result<Unit, Error>
 }
 `)
 	capsGo := string(files["internal/sealed/caps/caps.go"])
-	if !strings.Contains(capsGo, `c.tx.StageDelete("main", "EnvCfg", "PORT", origin)`) {
-		t.Fatalf("expected StageDelete for optional .env field:\n%s", capsGo)
+	if !strings.Contains(capsGo, `c.tx.StageDeleteWithWitnesses("main", "EnvCfg", "PORT", origin, wrefs)`) {
+		t.Fatalf("expected StageDeleteWithWitnesses for optional .env field:\n%s", capsGo)
 	}
-	if !strings.Contains(capsGo, `c.tx.StageDelete("main", "TomlCfg", "note", origin)`) {
-		t.Fatalf("expected StageDelete for optional .toml field:\n%s", capsGo)
+	if !strings.Contains(capsGo, `c.tx.StageDeleteWithWitnesses("main", "TomlCfg", "note", origin, wrefs)`) {
+		t.Fatalf("expected StageDeleteWithWitnesses for optional .toml field:\n%s", capsGo)
 	}
 	if !strings.Contains(capsGo, `"cfg/.env.local"`) || !strings.Contains(capsGo, `"cfg/settings.toml"`) {
 		t.Fatalf("expected ToSlash normalized paths in caps.go:\n%s", capsGo)

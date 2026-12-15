@@ -205,6 +205,7 @@ func (v *verifier) verifySealed(cp *checkedPkg) {
 		allowedFuncs["MintTag_"+base] = true
 		allowedFuncs["MintBoundTag_"+base] = true
 		allowedFuncs["ZeroTag_"+base] = true
+		addMethod(tn, "ID")
 		addMethod(tn, "AssertValid")
 		addMethod(tn, "AssertBound")
 		addMethod(tn, "AssertFresh")

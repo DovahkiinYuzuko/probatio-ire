@@ -122,6 +122,13 @@ func (ec *envChecker) collectNames(prog *ast.Program) {
 					}
 					ec.cp.TagOrder = append(ec.cp.TagOrder, label)
 				}
+			case *ast.InvariantDecl:
+				if _, dup := ec.cp.Invariants[x.Name]; dup {
+					ec.err(x.Pos, "E_REDECL", "invariant", diag.CatCodeFix, x.Name, "", "duplicate invariant %q", x.Name)
+				} else {
+					ec.cp.Invariants[x.Name] = &InvariantInfo{Decl: x}
+					ec.cp.InvariantOrder = append(ec.cp.InvariantOrder, x.Name)
+				}
 			case *ast.ConstDecl:
 				if regVal(x.Name, x.Pos) {
 					ec.cp.Consts[x.Name] = &ConstInfo{Name: x.Name, Decl: x}

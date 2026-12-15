@@ -16,17 +16,27 @@ import (
 	"probatio-ire/runtime/rt"
 )
 
+// PolicyVersionCurrent is the mandatory policy schema version emitted by BuildPolicy
+// and required by probatio-apply.
+const PolicyVersionCurrent = 2
+
 // Policy is a strict JSON allowlist summarizing the external files, pinned
-// schema field rules, per-flow and schema-wide write key prefixes, manifest
+// schema field rules, per-flow and schema-wide write key prefixes, required
+// proof tags, 2-state business invariants, optional binary digest, manifest
 // digest, determinism flag, and Go extern import paths authorized by a program.
 type Policy struct {
-	Version               int                      `json:"version"`
+	PolicyVersion         int                      `json:"policy_version"`
 	ManifestSHA256        string                   `json:"manifest_sha256,omitempty"`
+	BinarySHA256          string                   `json:"binary_sha256,omitempty"`
 	Deterministic         bool                     `json:"deterministic"`
 	AllowedFiles          []string                 `json:"allowed_files"`
 	AllowedExternPackages []string                 `json:"allowed_extern_packages"`
 	AllowedWrites         map[string][]string      `json:"allowed_writes"`
 	FlowWrites            map[string][]string      `json:"flow_writes"`
+	RequiredTags          []string                 `json:"required_tags,omitempty"`
+	FlowRequiredTags      map[string][]string      `json:"flow_required_tags,omitempty"`
+	FlowConsumedTags      map[string][]string      `json:"flow_consumed_tags,omitempty"`
+	Invariants            []rt.InvariantRule       `json:"invariants,omitempty"`
 	Schemas               map[string]rt.SchemaRule `json:"schemas"`
 }
 
@@ -122,6 +132,8 @@ func BuildPolicy(m *Manifest) *Policy {
 	}
 	writeSets := map[string]map[string]bool{}
 	flowWrites := map[string][]string{}
+	flowReqTags := map[string][]string{}
+	flowConsTags := map[string][]string{}
 	for _, f := range m.Funcs {
 		if f.Kind != "flow" {
 			continue
@@ -130,6 +142,28 @@ func BuildPolicy(m *Manifest) *Policy {
 		fw = append(fw, f.Writes...)
 		sort.Strings(fw)
 		flowWrites[f.Name] = fw
+		if len(f.Requires) > 0 {
+			reqBases := map[string]bool{}
+			for _, r := range f.Requires {
+				if b := tagBaseName(r); b != "" {
+					reqBases[b] = true
+				}
+			}
+			if len(reqBases) > 0 {
+				flowReqTags[f.Name] = mapKeysSorted(reqBases)
+			}
+		}
+		if len(f.Consumes) > 0 {
+			consBases := map[string]bool{}
+			for _, c := range f.Consumes {
+				if b := tagBaseName(c); b != "" {
+					consBases[b] = true
+				}
+			}
+			if len(consBases) > 0 {
+				flowConsTags[f.Name] = mapKeysSorted(consBases)
+			}
+		}
 		for _, w := range f.Writes {
 			sc := w
 			key := ""
@@ -211,17 +245,33 @@ func BuildPolicy(m *Manifest) *Policy {
 			Fields: fields,
 		}
 	}
+	var invariants []rt.InvariantRule
+	for _, inv := range m.Invariants {
+		invariants = append(invariants, rt.InvariantRule{
+			Name:    inv.Name,
+			Expr:    inv.Expr,
+			Schemas: sortedCopy(inv.Schemas),
+		})
+	}
 	digest, _ := DigestJSON(m)
-	return &Policy{
-		Version:               1,
+	p := &Policy{
+		PolicyVersion:         PolicyVersionCurrent,
 		ManifestSHA256:        digest,
 		Deterministic:         deterministic,
 		AllowedFiles:          mapKeysSorted(fileSet),
 		AllowedExternPackages: mapKeysSorted(pkgSet),
 		AllowedWrites:         allowedWrites,
 		FlowWrites:            flowWrites,
+		Invariants:            invariants,
 		Schemas:               schemas,
 	}
+	if len(flowReqTags) > 0 {
+		p.FlowRequiredTags = flowReqTags
+	}
+	if len(flowConsTags) > 0 {
+		p.FlowConsumedTags = flowConsTags
+	}
+	return p
 }
 
 // BuildPolicyWithProgram extracts a deterministic Policy allowlist whose pinned

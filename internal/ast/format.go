@@ -57,6 +57,8 @@ func FormatExpr(e Expr) string {
 
 func binPrec(op string) int {
 	switch op {
+	case "=>":
+		return 0
 	case "||":
 		return 1
 	case "&&":
@@ -70,7 +72,7 @@ func binPrec(op string) int {
 	case "*", "/", "%":
 		return 6
 	default:
-		return 0
+		return -1
 	}
 }
 
@@ -78,7 +80,7 @@ func formatSubExpr(e Expr, parentOp string, parentPrec int, isRight bool) string
 	s := FormatExpr(e)
 	if b, ok := e.(*BinaryExpr); ok {
 		p := binPrec(b.Op)
-		if p < parentPrec || (isRight && p == parentPrec && parentOp != "&&" && parentOp != "||") {
+		if p < parentPrec || (parentOp == "=>" && !isRight && p == parentPrec) || (isRight && p == parentPrec && parentOp != "&&" && parentOp != "||" && parentOp != "=>") {
 			return "(" + s + ")"
 		}
 	}

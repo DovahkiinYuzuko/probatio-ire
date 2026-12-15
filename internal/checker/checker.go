@@ -101,6 +101,14 @@ type EmitInfo struct {
 	Origin    string
 }
 
+type InvariantInfo struct {
+	Decl     *ast.InvariantDecl
+	ExprText string
+	Schemas  []string
+	OldReads []string
+	NewReads []string
+}
+
 type CheckedProgram struct {
 	Program          *ast.Program
 	Types            map[string]*types.Type
@@ -124,6 +132,8 @@ type CheckedProgram struct {
 	TagProvesReads   map[string][]string
 	TagOrder         []string
 	Terminals        [][]string
+	Invariants       map[string]*InvariantInfo
+	InvariantOrder   []string
 	Consts           map[string]*ConstInfo
 	ConstOrder       []string
 	Externs          map[string]*ExternInfo
@@ -508,6 +518,7 @@ func Check(prog *ast.Program) (*CheckedProgram, []diag.Diagnostic) {
 		OpaqueFromStdlib:       make(map[string]bool),
 		Schemas:                make(map[string]*SchemaInfo),
 		Tags:                   make(map[string]bool),
+		Invariants:             make(map[string]*InvariantInfo),
 		Consts:                 make(map[string]*ConstInfo),
 		Externs:                make(map[string]*ExternInfo),
 		Funcs:                  make(map[string]*FuncInfo),
@@ -553,6 +564,7 @@ func Check(prog *ast.Program) (*CheckedProgram, []diag.Diagnostic) {
 	ec.runAcceptRejectTests(prog)
 	ec.checkConsts(prog)
 	ec.checkTagProvesContracts()
+	ec.checkInvariantDecls()
 	ec.checkFuncBodies(prog)
 	cp.Core = BuildCoreProgram(cp)
 	runIntervalAnalysis(cp, &ec.diags)

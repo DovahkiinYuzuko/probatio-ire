@@ -454,13 +454,15 @@ func emitStructType(w *bufWriter, st *types.Type) {
 func emitTagType(w *bufWriter, name string) {
 	base := tagBaseName(name)
 	tn := "Tag_" + base
-	w.linef("type %s struct { ok bool; bound string; hasBound bool; scope string }", tn)
+	w.linef("type %s struct { ok bool; bound string; hasBound bool; scope string; id string }", tn)
 	w.linef("func MintTag_%s(tok mint.Token, scope ...string) %s {", base, tn)
 	w.indent++
 	w.linef("if !tok.Valid() { panic(\"Probatio Ire security error: invalid mint token for %s\") }", base)
 	w.line("var sc string")
 	w.line("if len(scope) > 0 { sc = scope[0] }")
-	w.linef("return %s{ok: true, scope: sc}", tn)
+	w.line("var wid string")
+	w.line("if len(scope) > 1 { wid = scope[1] }")
+	w.linef("return %s{ok: true, scope: sc, id: wid}", tn)
 	w.indent--
 	w.line("}")
 	w.linef("func MintBoundTag_%s(tok mint.Token, bound string, scope ...string) %s {", base, tn)
@@ -468,10 +470,13 @@ func emitTagType(w *bufWriter, name string) {
 	w.linef("if !tok.Valid() { panic(\"Probatio Ire security error: invalid mint token for %s\") }", base)
 	w.line("var sc string")
 	w.line("if len(scope) > 0 { sc = scope[0] }")
-	w.linef("return %s{ok: true, bound: bound, hasBound: true, scope: sc}", tn)
+	w.line("var wid string")
+	w.line("if len(scope) > 1 { wid = scope[1] }")
+	w.linef("return %s{ok: true, bound: bound, hasBound: true, scope: sc, id: wid}", tn)
 	w.indent--
 	w.line("}")
 	w.linef("func ZeroTag_%s() %s { return %s{} }", base, tn, tn)
+	w.linef("func (t %s) ID() string { return t.id }", tn)
 	w.linef("func (t %s) AssertValid() {", tn)
 	w.indent++
 	w.linef("if !t.ok { panic(\"Probatio Ire security error: unverified proof witness for %s\") }", base)
@@ -638,6 +643,24 @@ func (em *emitter) emitCapsPkg() ([]byte, error) {
 	w.indent--
 	w.line("}")
 	w.line("")
+	if len(em.cp.InvariantOrder) > 0 {
+		w.line("func invariants() []rt.InvariantRule {")
+		w.indent++
+		w.line("return []rt.InvariantRule{")
+		w.indent++
+		for _, name := range sortedCopy(em.cp.InvariantOrder) {
+			inv := em.cp.Invariants[name]
+			if inv == nil {
+				continue
+			}
+			w.linef("{Name: %q, Expr: %q, Schemas: %s},", name, inv.ExprText, goStringSlice(inv.Schemas))
+		}
+		w.indent--
+		w.line("}")
+		w.indent--
+		w.line("}")
+		w.line("")
+	}
 
 	// Emit one narrow capability handle struct per flow.
 	for _, name := range em.cp.FuncOrder {
@@ -681,19 +704,19 @@ func (em *emitter) emitCapsPkg() ([]byte, error) {
 				}
 				if capCovers(fi.Writes, sc.Name, f.Path) {
 					gt := goTypeInPkg(f.Type, "sealed")
-					w.linef("func (c %s) Set_%s_f%d(val %s, origin string) {", cn, sc.Name, idx, gt)
+					w.linef("func (c %s) Set_%s_f%d(val %s, origin string, wrefs ...string) {", cn, sc.Name, idx, gt)
 					w.indent++
 					fmtKind := rt.DetectFormat(sc.File)
 					if f.Optional && (fmtKind == "env" || fmtKind == "toml") {
 						w.line("if !val.Some {")
 						w.indent++
-						w.linef("c.tx.StageDelete(%q, %q, %q, origin)", fi.Decl.Name, sc.Name, f.Path)
+						w.linef("c.tx.StageDeleteWithWitnesses(%q, %q, %q, origin, wrefs)", fi.Decl.Name, sc.Name, f.Path)
 						w.line("return")
 						w.indent--
 						w.line("}")
-						w.linef("c.tx.StageSet(%q, %q, %q, %s, origin)", fi.Decl.Name, sc.Name, f.Path, encodeValueExpr("val.Val", f.Type.Elem, "sealed"))
+						w.linef("c.tx.StageSetWithWitnesses(%q, %q, %q, %s, origin, wrefs)", fi.Decl.Name, sc.Name, f.Path, encodeValueExpr("val.Val", f.Type.Elem, "sealed"))
 					} else {
-						w.linef("c.tx.StageSet(%q, %q, %q, %s, origin)", fi.Decl.Name, sc.Name, f.Path, encodeValueExpr("val", f.Type, "sealed"))
+						w.linef("c.tx.StageSetWithWitnesses(%q, %q, %q, %s, origin, wrefs)", fi.Decl.Name, sc.Name, f.Path, encodeValueExpr("val", f.Type, "sealed"))
 					}
 					w.indent--
 					w.line("}")
@@ -713,14 +736,14 @@ func (em *emitter) emitCapsPkg() ([]byte, error) {
 				w.line("}")
 			}
 			if len(writeAllow) > 0 {
-				w.linef("func (c %s) SetDynamic_%s(key string, val rt.JsonVal, origin string) {", cn, sc.Name)
+				w.linef("func (c %s) SetDynamic_%s(key string, val rt.JsonVal, origin string, wrefs ...string) {", cn, sc.Name)
 				w.indent++
-				w.linef("c.tx.StageSetDynamic(%q, %q, %s, key, val, origin)", fi.Decl.Name, sc.Name, goStringSlice(writeAllow))
+				w.linef("c.tx.StageSetDynamicWithWitnesses(%q, %q, %s, key, val, origin, wrefs)", fi.Decl.Name, sc.Name, goStringSlice(writeAllow))
 				w.indent--
 				w.line("}")
-				w.linef("func (c %s) DeleteDynamic_%s(key string, origin string) {", cn, sc.Name)
+				w.linef("func (c %s) DeleteDynamic_%s(key string, origin string, wrefs ...string) {", cn, sc.Name)
 				w.indent++
-				w.linef("c.tx.StageDeleteDynamic(%q, %q, %s, key, origin)", fi.Decl.Name, sc.Name, goStringSlice(writeAllow))
+				w.linef("c.tx.StageDeleteDynamicWithWitnesses(%q, %q, %s, key, origin, wrefs)", fi.Decl.Name, sc.Name, goStringSlice(writeAllow))
 				w.indent--
 				w.line("}")
 			}
@@ -743,23 +766,39 @@ func (em *emitter) emitCapsPkg() ([]byte, error) {
 		}
 
 		w.linef("func (c %s) CheckFresh(scope string) bool { return c.tx.CheckTagScope(scope) }", cn)
+		if len(fi.Consumes) > 0 {
+			w.linef("func (c %s) ConsumeWitness(id string) { c.tx.MarkWitnessConsumed(id) }", cn)
+		}
 
 		// Witness minting methods solely for tags listed in this flow's `produces`.
 		readCaps := em.transitiveReadCaps(fi.Decl.Name)
-		scopeArg := ""
+		scopeExpr := `""`
+		readCapsLit := "nil"
 		if len(readCaps) > 0 {
 			quoted := make([]string, len(readCaps))
 			for i, rc := range readCaps {
 				quoted[i] = strconv.Quote(rc)
 			}
-			scopeArg = ", c.tx.TagScope(" + strings.Join(quoted, ", ") + ")"
+			scopeExpr = "c.tx.TagScope(" + strings.Join(quoted, ", ") + ")"
+			readCapsLit = goStringSlice(readCaps)
 		}
 		for _, prod := range sortedCopy(fi.Produces) {
 			base := tagBaseName(prod)
+			provesLit := em.witnessProvesText(base)
 			if checker.TagHasParam(prod) {
-				w.linef("func (c %s) Mint_%s(bound string) sealed.Tag_%s { return sealed.MintBoundTag_%s(mint.New(), bound%s) }", cn, base, base, base, scopeArg)
+				w.linef("func (c %s) Mint_%s(bound string) sealed.Tag_%s {", cn, base, base)
+				w.indent++
+				w.linef("_wid := c.tx.RecordMintWitness(%q, %q, bound, %q, %s, %s)", fi.Decl.Name, base, provesLit, scopeExpr, readCapsLit)
+				w.linef("return sealed.MintBoundTag_%s(mint.New(), bound, %s, _wid)", base, scopeExpr)
+				w.indent--
+				w.line("}")
 			} else {
-				w.linef("func (c %s) Mint_%s() sealed.Tag_%s { return sealed.MintTag_%s(mint.New()%s) }", cn, base, base, base, scopeArg)
+				w.linef("func (c %s) Mint_%s() sealed.Tag_%s {", cn, base, base)
+				w.indent++
+				w.linef("_wid := c.tx.RecordMintWitness(%q, %q, \"\", %q, %s, %s)", fi.Decl.Name, base, provesLit, scopeExpr, readCapsLit)
+				w.linef("return sealed.MintTag_%s(mint.New(), %s, _wid)", base, scopeExpr)
+				w.indent--
+				w.line("}")
 			}
 		}
 		w.line("")
@@ -777,6 +816,9 @@ func (em *emitter) emitCapsPkg() ([]byte, error) {
 		w.line("if txErr != nil { rt.ExitWithError(txErr.Error()) }")
 		if msha, derr := manifest.DigestJSON(manifest.Build(em.cp)); derr == nil && msha != "" {
 			w.linef("wtx.SetPlanMetadata(%q, flags.UserArgs)", msha)
+		}
+		if len(em.cp.InvariantOrder) > 0 {
+			w.line("wtx.SetInvariants(invariants())")
 		}
 		w.line("var planBuf bytes.Buffer")
 		w.line(`if flags.PlanOut != "" { wtx.SetDryRunWriter(&planBuf) }`)
@@ -946,6 +988,7 @@ func (em *emitter) emitFunc(fi *checker.FuncInfo) {
 	em.indent++
 	if fi.Decl.IsFlow {
 		em.line("_ = wcap")
+		_, consSet := flowInputTags(fi)
 		reqRef := map[string]string{}
 		for _, r := range reqs {
 			base := tagBaseName(r)
@@ -956,6 +999,14 @@ func (em *emitter) emitFunc(fi *checker.FuncInfo) {
 				em.linef("wreq_%s.AssertValid()", base)
 			}
 			em.linef("wreq_%s.AssertFresh(wcap.CheckFresh)", base)
+		}
+		for _, r := range reqs {
+			base := tagBaseName(r)
+			em.linef("_wid_%s := wreq_%s.ID()", base, base)
+			em.linef("_ = _wid_%s", base)
+			if consSet[base] {
+				em.linef("wcap.ConsumeWitness(_wid_%s)", base)
+			}
 		}
 		for _, base := range mapKeysSorted(em.curFnTags) {
 			r, isReq := reqRef[base]
@@ -1324,18 +1375,26 @@ func (em *emitter) emitCoreStmt(st *checker.CoreStmt, prev *checker.CoreStmt) {
 		em.emitReturnValue(em.emitCoreAtom(st.Args[0]))
 
 	case checker.CoreOpEmit:
+		wrefExprs, consumedToClear := em.emitWitnessRefArgs()
+		wrefSuffix := ""
+		if len(wrefExprs) > 0 {
+			wrefSuffix = ", " + strings.Join(wrefExprs, ", ")
+		}
 		switch st.EmitKind {
 		case ast.EmitSet:
 			val := em.emitCoreAtom(st.Args[0])
 			idx := em.schemaFieldIdx[st.Schema+"."+st.Key]
-			em.linef("wcap.Set_%s_f%d(%s, %q)", st.Schema, idx, val, st.Origin)
+			em.linef("wcap.Set_%s_f%d(%s, %q%s)", st.Schema, idx, val, st.Origin, wrefSuffix)
 		case ast.EmitSetDynamic:
 			key := em.emitCoreAtom(st.Args[0])
 			val := em.emitCoreAtom(st.Args[1])
-			em.linef("wcap.SetDynamic_%s(%s, %s, %q)", st.Schema, key, val, st.Origin)
+			em.linef("wcap.SetDynamic_%s(%s, %s, %q%s)", st.Schema, key, val, st.Origin, wrefSuffix)
 		case ast.EmitDeleteDynamic:
 			key := em.emitCoreAtom(st.Args[0])
-			em.linef("wcap.DeleteDynamic_%s(%s, %q)", st.Schema, key, st.Origin)
+			em.linef("wcap.DeleteDynamic_%s(%s, %q%s)", st.Schema, key, st.Origin, wrefSuffix)
+		}
+		for _, base := range consumedToClear {
+			em.linef("_wid_%s = \"\"", base)
 		}
 		if st.WriteInvalidation != nil {
 			em.emitWriteInvalidation(st.WriteInvalidation)
@@ -2340,6 +2399,81 @@ func (em *emitter) mintCallExpr(fi *checker.FuncInfo, prod string) string {
 		return fmt.Sprintf("wcap.Mint_%s(%s)", base, em.paramTagKeyExpr(fi, argNames))
 	}
 	return fmt.Sprintf("wcap.Mint_%s()", base)
+}
+
+func (em *emitter) witnessProvesText(base string) string {
+	expr := em.cp.TagProves[base]
+	if expr == nil {
+		return ""
+	}
+	paramSet := make(map[string]bool)
+	for _, p := range em.cp.TagParamNames[base] {
+		paramSet[p] = true
+	}
+	hasParam := false
+	var walk func(ast.Expr) ast.Expr
+	walk = func(e ast.Expr) ast.Expr {
+		if e == nil {
+			return nil
+		}
+		switch x := e.(type) {
+		case *ast.IdentExpr:
+			if paramSet[x.Name] {
+				hasParam = true
+				return x
+			}
+			if ci, ok := em.cp.Consts[x.Name]; ok && ci.Value != nil {
+				cv := ci.Value
+				lit := ast.Literal{Pos: x.Pos, Kind: cv.Kind, Str: cv.Str, Int: cv.Int, Float: cv.Float, Bool: cv.Bool}
+				return &ast.LitExpr{Lit: lit}
+			}
+			return x
+		case *ast.UnaryExpr:
+			return &ast.UnaryExpr{Pos: x.Pos, Op: x.Op, X: walk(x.X)}
+		case *ast.BinaryExpr:
+			return &ast.BinaryExpr{Pos: x.Pos, Op: x.Op, X: walk(x.X), Y: walk(x.Y)}
+		default:
+			return e
+		}
+	}
+	inlined := walk(expr)
+	if hasParam {
+		return ""
+	}
+	return ast.FormatExpr(inlined)
+}
+
+func (em *emitter) emitWitnessRefArgs() ([]string, []string) {
+	if em.curFn == nil || !em.curFn.Decl.IsFlow {
+		return nil, nil
+	}
+	reqs, consSet := flowInputTags(em.curFn)
+	var exprs []string
+	var consumedToClear []string
+	inReqs := make(map[string]bool, len(reqs))
+	for _, r := range reqs {
+		base := tagBaseName(r)
+		inReqs[base] = true
+		exprs = append(exprs, "_wid_"+base)
+		if consSet[base] {
+			consumedToClear = append(consumedToClear, base)
+		}
+	}
+	calleeConsumed := make(map[string]bool)
+	for _, cname := range em.cp.CallGraph[em.curFn.Decl.Name] {
+		if callee, ok := em.cp.Funcs[cname]; ok && callee.Decl.IsFlow {
+			for _, c := range callee.Consumes {
+				calleeConsumed[tagBaseName(c)] = true
+			}
+		}
+	}
+	for _, base := range mapKeysSorted(em.curFnTags) {
+		if inReqs[base] || em.cp.TagParams[base] != "" || calleeConsumed[base] {
+			continue
+		}
+		exprs = append(exprs, "_wtag_"+base+".ID()")
+	}
+	return exprs, consumedToClear
 }
 
 func (em *emitter) collectFnDepBases(fi *checker.FuncInfo) map[string]bool {

@@ -60,6 +60,28 @@ type PlanFileSpec struct {
 	SHA256 string `json:"sha256"`
 }
 
+// InvariantRule serializes a 2-state business invariant declared in .ire
+// referencing pre-apply old(Schema.key) and post-apply new(Schema.key) values.
+type InvariantRule struct {
+	Name    string   `json:"name"`
+	Expr    string   `json:"expr"`
+	Schemas []string `json:"schemas,omitempty"`
+}
+
+// InvariantError reports that a staged transaction violated a declared 2-state invariant.
+type InvariantError struct {
+	Name   string
+	Expr   string
+	Reason string
+}
+
+func (e *InvariantError) Error() string {
+	if e.Reason != "" {
+		return fmt.Sprintf("rollback: invariant %s (%s) violated: %s", e.Name, e.Expr, e.Reason)
+	}
+	return fmt.Sprintf("rollback: invariant %s (%s) violated", e.Name, e.Expr)
+}
+
 // PlanWitness carries verifiable proof-tag preconditions attached to a dry-run plan.
 type PlanWitness struct {
 	ID         string            `json:"id"`
@@ -371,6 +393,8 @@ type Tx struct {
 	snaps        map[string]*fileSnap // canonPath -> snapshot
 	ops          []PlanOp
 	witnesses    []PlanWitness
+	witnessSeq   uint64
+	invariants   []InvariantRule
 	dryRun       bool
 	dryRunOut    io.Writer
 	traceEnabled bool
@@ -428,6 +452,23 @@ func (tx *Tx) SetPlanMetadata(manifestSHA string, args []string) {
 	}
 }
 
+// SetInvariants registers program-level 2-state invariants enforced before Commit writes to disk.
+func (tx *Tx) SetInvariants(invs []InvariantRule) {
+	if len(invs) == 0 {
+		tx.invariants = nil
+		return
+	}
+	cp := make([]InvariantRule, len(invs))
+	for i, inv := range invs {
+		cp[i] = InvariantRule{
+			Name:    inv.Name,
+			Expr:    inv.Expr,
+			Schemas: append([]string(nil), inv.Schemas...),
+		}
+	}
+	tx.invariants = cp
+}
+
 // RecordWitness appends a defensive copy of w to be serialized inside a dry-run plan.
 func (tx *Tx) RecordWitness(w PlanWitness) {
 	cp := w
@@ -442,6 +483,100 @@ func (tx *Tx) RecordWitness(w PlanWitness) {
 		cp.Reads = nil
 	}
 	tx.witnesses = append(tx.witnesses, cp)
+}
+
+// RecordMintWitness records a deterministic witness entry when a flow mints a proof tag,
+// capturing current file SHA-256 digests and effective read values for readCaps, and returns its witness ID.
+func (tx *Tx) RecordMintWitness(flowName, tagName, boundKey, proves, scope string, readCaps []string) string {
+	if tx == nil {
+		return ""
+	}
+	tx.witnessSeq++
+	id := "w" + strconv.FormatUint(tx.witnessSeq, 10)
+
+	var fileSHAs map[string]string
+	var reads map[string]string
+	sortedCaps := dedupSortedStrings(readCaps)
+	for _, rc := range sortedCaps {
+		schemaName, keyPath, hasDot := strings.Cut(rc, ".")
+		sc, ok := tx.schemas[schemaName]
+		if !ok {
+			continue
+		}
+		snap, err := tx.snapshot(sc)
+		if err != nil {
+			continue
+		}
+		if fileSHAs == nil {
+			fileSHAs = make(map[string]string)
+		}
+		fileSHAs[snap.displayPath] = snap.sha
+		doc, err := tx.effectiveDoc(sc, snap)
+		if err != nil {
+			continue
+		}
+		if hasDot && keyPath != "" && keyPath != "*" {
+			if node, exists := doc.GetPath(keyPath); exists {
+				if reads == nil {
+					reads = make(map[string]string)
+				}
+				reads[schemaName+"."+keyPath] = string(node.Bytes())
+			}
+		} else if sc.Rule != nil {
+			for _, f := range sc.Rule.Fields {
+				if node, exists := doc.GetPath(f.Path); exists {
+					if reads == nil {
+						reads = make(map[string]string)
+					}
+					reads[schemaName+"."+f.Path] = string(node.Bytes())
+				}
+			}
+		}
+	}
+	tx.RecordWitness(PlanWitness{
+		ID:         id,
+		Tag:        tagName,
+		BoundKey:   boundKey,
+		Flow:       flowName,
+		FileSHA256: fileSHAs,
+		Reads:      reads,
+		Proves:     strings.TrimSpace(proves),
+		Scope:      scope,
+	})
+	return id
+}
+
+// MarkWitnessConsumed marks an already-recorded witness ID as consumed by a single-use flow.
+func (tx *Tx) MarkWitnessConsumed(id string) {
+	if tx == nil || id == "" {
+		return
+	}
+	for i := range tx.witnesses {
+		if tx.witnesses[i].ID == id {
+			tx.witnesses[i].Consumed = true
+			return
+		}
+	}
+}
+
+func dedupSortedStrings(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sort.Strings(out)
+	return out
 }
 
 func (tx *Tx) findSnapByCanon(canon string) (*fileSnap, bool) {
@@ -756,75 +891,95 @@ func (tx *Tx) ViewKeys(flowName, schemaName, origin string, allow ...string) Res
 }
 
 func (tx *Tx) StageSet(flowName, schemaName, key string, raw []byte, origin string) {
+	tx.StageSetWithWitnesses(flowName, schemaName, key, raw, origin, nil)
+}
+
+func (tx *Tx) StageSetWithWitnesses(flowName, schemaName, key string, raw []byte, origin string, witnessRefs []string) {
 	sc := tx.schemas[schemaName]
 	file := schemaName
 	if sc != nil {
 		file = sc.File
 	}
 	tx.ops = append(tx.ops, PlanOp{
-		Flow:   flowName,
-		Schema: schemaName,
-		File:   filepath.ToSlash(filepath.Clean(file)),
-		Op:     "set",
-		Key:    key,
-		NewRaw: sliceCopy(raw),
-		Origin: origin,
+		Flow:        flowName,
+		Schema:      schemaName,
+		File:        filepath.ToSlash(filepath.Clean(file)),
+		Op:          "set",
+		Key:         key,
+		NewRaw:      sliceCopy(raw),
+		Origin:      origin,
+		WitnessRefs: dedupSortedStrings(witnessRefs),
 	})
 	tx.recordMutation(schemaName, key)
 }
 
 func (tx *Tx) StageDelete(flowName, schemaName, key, origin string) {
+	tx.StageDeleteWithWitnesses(flowName, schemaName, key, origin, nil)
+}
+
+func (tx *Tx) StageDeleteWithWitnesses(flowName, schemaName, key, origin string, witnessRefs []string) {
 	sc := tx.schemas[schemaName]
 	file := schemaName
 	if sc != nil {
 		file = sc.File
 	}
 	tx.ops = append(tx.ops, PlanOp{
-		Flow:   flowName,
-		Schema: schemaName,
-		File:   filepath.ToSlash(filepath.Clean(file)),
-		Op:     "delete",
-		Key:    key,
-		Origin: origin,
+		Flow:        flowName,
+		Schema:      schemaName,
+		File:        filepath.ToSlash(filepath.Clean(file)),
+		Op:          "delete",
+		Key:         key,
+		Origin:      origin,
+		WitnessRefs: dedupSortedStrings(witnessRefs),
 	})
 	tx.recordMutation(schemaName, key)
 }
 
 func (tx *Tx) StageSetDynamic(flowName, schemaName string, allow []string, key string, val JsonVal, origin string) {
+	tx.StageSetDynamicWithWitnesses(flowName, schemaName, allow, key, val, origin, nil)
+}
+
+func (tx *Tx) StageSetDynamicWithWitnesses(flowName, schemaName string, allow []string, key string, val JsonVal, origin string, witnessRefs []string) {
 	sc := tx.schemas[schemaName]
 	file := schemaName
 	if sc != nil {
 		file = sc.File
 	}
 	tx.ops = append(tx.ops, PlanOp{
-		Flow:    flowName,
-		Schema:  schemaName,
-		File:    filepath.ToSlash(filepath.Clean(file)),
-		Op:      "set",
-		Key:     key,
-		Dynamic: true,
-		Allow:   append([]string(nil), allow...),
-		NewRaw:  sliceCopy(val.Raw),
-		Origin:  origin,
+		Flow:        flowName,
+		Schema:      schemaName,
+		File:        filepath.ToSlash(filepath.Clean(file)),
+		Op:          "set",
+		Key:         key,
+		Dynamic:     true,
+		Allow:       append([]string(nil), allow...),
+		NewRaw:      sliceCopy(val.Raw),
+		Origin:      origin,
+		WitnessRefs: dedupSortedStrings(witnessRefs),
 	})
 	tx.recordMutation(schemaName, key)
 }
 
 func (tx *Tx) StageDeleteDynamic(flowName, schemaName string, allow []string, key string, origin string) {
+	tx.StageDeleteDynamicWithWitnesses(flowName, schemaName, allow, key, origin, nil)
+}
+
+func (tx *Tx) StageDeleteDynamicWithWitnesses(flowName, schemaName string, allow []string, key string, origin string, witnessRefs []string) {
 	sc := tx.schemas[schemaName]
 	file := schemaName
 	if sc != nil {
 		file = sc.File
 	}
 	tx.ops = append(tx.ops, PlanOp{
-		Flow:    flowName,
-		Schema:  schemaName,
-		File:    filepath.ToSlash(filepath.Clean(file)),
-		Op:      "delete",
-		Key:     key,
-		Dynamic: true,
-		Allow:   append([]string(nil), allow...),
-		Origin:  origin,
+		Flow:        flowName,
+		Schema:      schemaName,
+		File:        filepath.ToSlash(filepath.Clean(file)),
+		Op:          "delete",
+		Key:         key,
+		Dynamic:     true,
+		Allow:       append([]string(nil), allow...),
+		Origin:      origin,
+		WitnessRefs: dedupSortedStrings(witnessRefs),
 	})
 	tx.recordMutation(schemaName, key)
 }
@@ -837,7 +992,8 @@ func (tx *Tx) recordMutation(schemaName, key string) {
 	tx.mutSeqs[schemaName+"\x00"+key] = tx.writeSeq
 }
 
-func keyPatternsOverlap(pattern, key string) bool {
+// KeyPatternsOverlap reports whether two dot-path patterns overlap (exact match, prefix, or wildcard).
+func KeyPatternsOverlap(pattern, key string) bool {
 	if pattern == "" || pattern == "*" || key == "" || key == "*" {
 		return true
 	}
@@ -853,11 +1009,62 @@ func (tx *Tx) maxSeqForCap(capSpec string) uint64 {
 			continue
 		}
 		writtenKey := mk[len(prefix):]
-		if keyPatternsOverlap(pattern, writtenKey) && seq > maxSeq {
+		if KeyPatternsOverlap(pattern, writtenKey) && seq > maxSeq {
 			maxSeq = seq
 		}
 	}
 	return maxSeq
+}
+
+// ParseTagScope strictly parses a TagScope string ("d=<gen>|<len>:<cap>=<seq>;...")
+// and returns (discardGen, map[capSpec]seq, err). Empty or malformed scopes fail closed.
+func ParseTagScope(scope string) (uint64, map[string]uint64, error) {
+	if !strings.HasPrefix(scope, "d=") {
+		return 0, nil, fmt.Errorf("scope %q missing d= prefix", scope)
+	}
+	rest := scope[2:]
+	bar := strings.IndexByte(rest, '|')
+	if bar <= 0 {
+		return 0, nil, fmt.Errorf("scope %q missing '|' delimiter", scope)
+	}
+	dgen, err := strconv.ParseUint(rest[:bar], 10, 64)
+	if err != nil {
+		return 0, nil, fmt.Errorf("scope %q has invalid discard generation: %w", scope, err)
+	}
+	rest = rest[bar+1:]
+	if len(rest) == 0 {
+		return 0, nil, fmt.Errorf("scope %q has empty capability list", scope)
+	}
+	caps := make(map[string]uint64)
+	for len(rest) > 0 {
+		colon := strings.IndexByte(rest, ':')
+		if colon <= 0 {
+			return 0, nil, fmt.Errorf("scope %q malformed capability length prefix", scope)
+		}
+		clen, err := strconv.Atoi(rest[:colon])
+		if err != nil || clen <= 0 || clen >= len(rest)-colon-1 {
+			return 0, nil, fmt.Errorf("scope %q invalid capability length %q", scope, rest[:colon])
+		}
+		capSpec := rest[colon+1 : colon+1+clen]
+		rest = rest[colon+1+clen:]
+		if !strings.HasPrefix(rest, "=") {
+			return 0, nil, fmt.Errorf("scope %q missing '=' after %q", scope, capSpec)
+		}
+		semi := strings.IndexByte(rest, ';')
+		if semi <= 1 {
+			return 0, nil, fmt.Errorf("scope %q missing ';' after %q", scope, capSpec)
+		}
+		wantSeq, err := strconv.ParseUint(rest[1:semi], 10, 64)
+		if err != nil {
+			return 0, nil, fmt.Errorf("scope %q invalid sequence for %q: %w", scope, capSpec, err)
+		}
+		if _, dup := caps[capSpec]; dup {
+			return 0, nil, fmt.Errorf("scope %q contains duplicate capability %q", scope, capSpec)
+		}
+		caps[capSpec] = wantSeq
+		rest = rest[semi+1:]
+	}
+	return dgen, caps, nil
 }
 
 // TagScope snapshots the transaction's mutation generation for the provided
@@ -897,48 +1104,17 @@ func (tx *Tx) CheckTagScope(scope string) bool {
 	if scope == "" {
 		return true
 	}
-	if tx == nil || !strings.HasPrefix(scope, "d=") {
+	if tx == nil {
 		return false
 	}
-	rest := scope[2:]
-	bar := strings.IndexByte(rest, '|')
-	if bar <= 0 {
-		return false
-	}
-	dgen, err := strconv.ParseUint(rest[:bar], 10, 64)
+	dgen, caps, err := ParseTagScope(scope)
 	if err != nil || dgen != tx.discardGen {
 		return false
 	}
-	rest = rest[bar+1:]
-	if len(rest) == 0 {
-		return false
-	}
-	for len(rest) > 0 {
-		colon := strings.IndexByte(rest, ':')
-		if colon <= 0 {
-			return false
-		}
-		clen, err := strconv.Atoi(rest[:colon])
-		if err != nil || clen < 0 || clen >= len(rest)-colon-1 {
-			return false
-		}
-		capSpec := rest[colon+1 : colon+1+clen]
-		rest = rest[colon+1+clen:]
-		if !strings.HasPrefix(rest, "=") {
-			return false
-		}
-		semi := strings.IndexByte(rest, ';')
-		if semi <= 1 {
-			return false
-		}
-		wantSeq, err := strconv.ParseUint(rest[1:semi], 10, 64)
-		if err != nil {
-			return false
-		}
+	for capSpec, wantSeq := range caps {
 		if tx.maxSeqForCap(capSpec) != wantSeq {
 			return false
 		}
-		rest = rest[semi+1:]
 	}
 	return true
 }
@@ -949,6 +1125,7 @@ func (tx *Tx) Discard() {
 	tx.ops = nil
 	tx.mutSeqs = nil
 	tx.witnesses = nil
+	tx.witnessSeq = 0
 	tx.discardGen++
 	tx.writeSeq++
 	for _, s := range tx.snaps {
@@ -991,9 +1168,11 @@ func (tx *Tx) Commit() error {
 		sha         string
 		perm        os.FileMode
 		info        os.FileInfo
+		preDoc      VerbatimDoc
 		doc         VerbatimDoc
 		tree        *JsonNode
 		hasWrites   bool
+		needPre     bool
 		touched     []string
 	}
 
@@ -1081,6 +1260,60 @@ func (tx *Tx) Commit() error {
 		}
 		keys = append(keys, ckey)
 	}
+	invSchemas := make(map[string]bool)
+	if len(tx.ops) > 0 && len(tx.invariants) > 0 {
+		for _, inv := range tx.invariants {
+			for _, sname := range inv.Schemas {
+				invSchemas[sname] = true
+			}
+			oldKeys, newKeys, err := ExtractTwoStateRefs(inv.Expr)
+			if err != nil {
+				return &InvariantError{Name: inv.Name, Expr: inv.Expr, Reason: err.Error()}
+			}
+			for _, rk := range append(oldKeys, newKeys...) {
+				if sname, _, ok := strings.Cut(rk, "."); ok && sname != "" {
+					invSchemas[sname] = true
+				}
+			}
+		}
+		invNames := make([]string, 0, len(invSchemas))
+		for sname := range invSchemas {
+			invNames = append(invNames, sname)
+		}
+		sort.Strings(invNames)
+		for _, sname := range invNames {
+			sc, ok := tx.schemas[sname]
+			if !ok {
+				return fmt.Errorf("invariant references unknown schema %q", sname)
+			}
+			parentRoot, baseName, canon, err := openSchemaFileRoot(sc.File)
+			if err != nil {
+				return fmt.Errorf("invariant schema %s: %w", sname, err)
+			}
+			ckey := canonMapKey(canon)
+			if pf, exists := byKey[ckey]; exists {
+				_ = parentRoot.Close()
+				if pf.schemaName != sc.Name {
+					return fmt.Errorf("schemas %s and %s alias the same physical file %s", pf.schemaName, sc.Name, canon)
+				}
+				pf.needPre = true
+				continue
+			}
+			openRoots = append(openRoots, parentRoot)
+			byKey[ckey] = &pendingFile{
+				schemaName:  sc.Name,
+				sc:          sc,
+				displayPath: sc.File,
+				canonPath:   canon,
+				format:      DetectFormat(sc.File),
+				parentRoot:  parentRoot,
+				baseName:    baseName,
+				hasWrites:   false,
+				needPre:     true,
+			}
+			keys = append(keys, ckey)
+		}
+	}
 	sort.Strings(keys)
 
 	reqs := make([]lockRequest, 0, len(keys))
@@ -1129,7 +1362,28 @@ func (tx *Tx) Commit() error {
 		}
 		pf.sha = actualSHA
 		pf.perm = info.Mode().Perm()
+		if pf.needPre {
+			if pf.format == "json" {
+				preTree, err := ParseStrictJSON(diskRaw)
+				if err != nil {
+					return fmt.Errorf("parse %s: %w", pf.displayPath, err)
+				}
+				if preTree.Kind != JSONObject {
+					return fmt.Errorf("parse %s: root JSON value must be an object", pf.displayPath)
+				}
+				pf.preDoc = &jsonDocAdapter{root: preTree}
+			} else {
+				preDoc, err := ParseDocumentWithFormat(pf.format, diskRaw)
+				if err != nil {
+					return fmt.Errorf("parse %s: %w", pf.displayPath, err)
+				}
+				pf.preDoc = preDoc
+			}
+		}
 		if !pf.hasWrites {
+			if pf.needPre {
+				pf.doc = pf.preDoc
+			}
 			continue
 		}
 		if pf.format == "json" {
@@ -1236,6 +1490,72 @@ func (tx *Tx) Commit() error {
 		}
 	}
 
+	if len(tx.invariants) > 0 {
+		bySchemaPF := make(map[string]*pendingFile, len(byKey))
+		for _, pf := range byKey {
+			bySchemaPF[pf.schemaName] = pf
+		}
+		readField := func(doc VerbatimDoc, schemaName, keyPath string) ([]byte, error) {
+			if doc == nil {
+				return nil, fmt.Errorf("schema %q snapshot unavailable", schemaName)
+			}
+			node, exists := doc.GetPath(keyPath)
+			if !exists {
+				if sc := tx.schemas[schemaName]; sc != nil && sc.Rule != nil {
+					for _, f := range sc.Rule.Fields {
+						if f.Path == keyPath && f.Optional {
+							return []byte("null"), nil
+						}
+					}
+				}
+				return nil, fmt.Errorf("field %s.%s missing", schemaName, keyPath)
+			}
+			return node.Bytes(), nil
+		}
+		for _, inv := range tx.invariants {
+			oldKeys, newKeys, err := ExtractTwoStateRefs(inv.Expr)
+			if err != nil {
+				return &InvariantError{Name: inv.Name, Expr: inv.Expr, Reason: err.Error()}
+			}
+			oldEnv := make(map[string][]byte, len(oldKeys))
+			for _, rk := range oldKeys {
+				sname, kpath, _ := strings.Cut(rk, ".")
+				pf := bySchemaPF[sname]
+				if pf == nil {
+					return &InvariantError{Name: inv.Name, Expr: inv.Expr, Reason: fmt.Sprintf("missing schema %q", sname)}
+				}
+				rawVal, rerr := readField(pf.preDoc, sname, kpath)
+				if rerr != nil {
+					return &InvariantError{Name: inv.Name, Expr: inv.Expr, Reason: rerr.Error()}
+				}
+				oldEnv[rk] = rawVal
+			}
+			newEnv := make(map[string][]byte, len(newKeys))
+			for _, rk := range newKeys {
+				sname, kpath, _ := strings.Cut(rk, ".")
+				pf := bySchemaPF[sname]
+				if pf == nil {
+					return &InvariantError{Name: inv.Name, Expr: inv.Expr, Reason: fmt.Sprintf("missing schema %q", sname)}
+				}
+				rawVal, rerr := readField(pf.doc, sname, kpath)
+				if rerr != nil {
+					return &InvariantError{Name: inv.Name, Expr: inv.Expr, Reason: rerr.Error()}
+				}
+				newEnv[rk] = rawVal
+			}
+			pass, sup, eerr := EvalTwoStateInvariant(inv.Expr, oldEnv, newEnv)
+			if eerr != nil {
+				return &InvariantError{Name: inv.Name, Expr: inv.Expr, Reason: eerr.Error()}
+			}
+			if !sup {
+				return &InvariantError{Name: inv.Name, Expr: inv.Expr, Reason: "unsupported invariant syntax"}
+			}
+			if !pass {
+				return &InvariantError{Name: inv.Name, Expr: inv.Expr, Reason: "predicate evaluated to false"}
+			}
+		}
+	}
+
 	if tx.dryRun {
 		shas := make(map[string]string, len(byKey))
 		for _, pf := range byKey {
@@ -1283,6 +1603,7 @@ func (tx *Tx) Commit() error {
 	tx.ops = nil
 	tx.mutSeqs = nil
 	tx.witnesses = nil
+	tx.witnessSeq = 0
 	tx.discardGen++
 	tx.writeSeq++
 	tx.snaps = make(map[string]*fileSnap)

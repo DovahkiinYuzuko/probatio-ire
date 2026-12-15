@@ -225,7 +225,7 @@ entry flow main() -> Result<Unit, Error>
 
 		modDir2, manifestPath2 := emitInlineSource(t, compilerBin, sampleIRE)
 		capsGo := filepath.Join(modDir2, "internal", "sealed", "caps", "caps.go")
-		replaceInFile(t, capsGo, `sealed.MintTag_Checked(mint.New(), c.tx.TagScope("Cfg.a"))`, `sealed.MintTag_Checked(mint.New())`)
+		replaceInFile(t, capsGo, `return sealed.MintTag_Checked(mint.New(), c.tx.TagScope("Cfg.a"), _wid)`, "_ = _wid\n\treturn sealed.MintTag_Checked(mint.New())")
 		code2, rep2 := runVerifyJSON(t, modDir2, manifestPath2)
 		if code2 != exitFail || !hasFinding(rep2, "FAIL", "CAP_UNSCOPED_TAG_MINT") {
 			t.Fatalf("expected CAP_UNSCOPED_TAG_MINT, got exit=%d findings=%+v", code2, rep2.Findings)

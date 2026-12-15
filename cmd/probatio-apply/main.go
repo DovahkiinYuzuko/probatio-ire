@@ -91,6 +91,7 @@ type planOp struct {
 }
 
 type policyDoc struct {
+	PolicyVersion    int
 	ManifestSHA256   string
 	BinarySHA256     string
 	HasDeterministic bool
@@ -100,6 +101,10 @@ type policyDoc struct {
 	AllowedWrites    map[string][]string
 	HasFlowWrites    bool
 	FlowWrites       map[string][]string
+	RequiredTags     []string
+	FlowRequiredTags map[string][]string
+	FlowConsumedTags map[string][]string
+	Invariants       []rt.InvariantRule
 	HasSchemas       bool
 	Schemas          map[string]schemaRule
 }
@@ -107,6 +112,8 @@ type policyDoc struct {
 type applyOptions struct {
 	BaseDir           string
 	PolicyPath        string
+	AllowNoPolicy     bool
+	Rollback          bool
 	CheckOnly         bool
 	RollbackOut       string
 	ReplayBin         string
@@ -123,6 +130,7 @@ type applyResult struct {
 	Replayed             bool     `json:"replayed,omitempty"`
 	WitnessesChecked     int      `json:"witnesses_checked,omitempty"`
 	WitnessesUnsupported int      `json:"witnesses_unsupported,omitempty"`
+	InvariantsChecked    int      `json:"invariants_checked,omitempty"`
 	WitnessMermaidFile   string   `json:"witness_mermaid_file,omitempty"`
 	Error                string   `json:"error,omitempty"`
 }
@@ -138,6 +146,8 @@ func runCLI(args []string) int {
 	replayBin := ""
 	replaySHA256 := ""
 	witnessMermaidOut := ""
+	allowNoPolicy := false
+	rollbackMode := false
 	checkOnly := false
 	asJSON := false
 	var pos []string
@@ -202,6 +212,10 @@ func runCLI(args []string) int {
 			witnessMermaidOut = args[i]
 		case strings.HasPrefix(a, "--witness-mermaid-out="):
 			witnessMermaidOut = strings.TrimPrefix(a, "--witness-mermaid-out=")
+		case a == "--allow-no-policy":
+			allowNoPolicy = true
+		case a == "--rollback":
+			rollbackMode = true
 		case a == "--check-only":
 			checkOnly = true
 		case a == "--json":
@@ -218,7 +232,7 @@ func runCLI(args []string) int {
 		return 2
 	}
 
-	res, err := applyPlanWithOptions(pos[0], applyOptions{BaseDir: baseDir, PolicyPath: policyPath, CheckOnly: checkOnly, RollbackOut: rollbackOut, ReplayBin: replayBin, ReplaySHA256: replaySHA256, WitnessMermaidOut: witnessMermaidOut})
+	res, err := applyPlanWithOptions(pos[0], applyOptions{BaseDir: baseDir, PolicyPath: policyPath, AllowNoPolicy: allowNoPolicy, Rollback: rollbackMode, CheckOnly: checkOnly, RollbackOut: rollbackOut, ReplayBin: replayBin, ReplaySHA256: replaySHA256, WitnessMermaidOut: witnessMermaidOut})
 	if err != nil {
 		res.OK = false
 		res.Error = err.Error()
@@ -240,7 +254,7 @@ func runCLI(args []string) int {
 }
 
 func printUsage(w *os.File) {
-	fmt.Fprintln(w, "Usage: probatio-apply [--dir <base-dir>] [--policy <policy.json>] [--rollback-out <inverse.json>] [--replay-bin <compiled-bin>] [--replay-sha256 <hex>] [--witness-mermaid-out <file.mmd>] [--check-only] [--json] <plan.json>")
+	fmt.Fprintln(w, "Usage: probatio-apply --policy <policy.json> [--dir <base-dir>] [--rollback] [--rollback-out <inverse.json>] [--replay-bin <compiled-bin>] [--replay-sha256 <hex>] [--witness-mermaid-out <file.mmd>] [--check-only] [--allow-no-policy] [--json] <plan.json>")
 }
 
 func writeJSON(w *os.File, v any) {
@@ -250,11 +264,13 @@ func writeJSON(w *os.File, v any) {
 	_ = enc.Encode(v)
 }
 
+// applyPlanFile is a legacy test helper for unit tests that opt out of --policy when policyPath is empty.
 func applyPlanFile(planPath, baseDir, policyPath string, checkOnly bool) (applyResult, error) {
 	return applyPlanWithOptions(planPath, applyOptions{
-		BaseDir:    baseDir,
-		PolicyPath: policyPath,
-		CheckOnly:  checkOnly,
+		BaseDir:       baseDir,
+		PolicyPath:    policyPath,
+		AllowNoPolicy: policyPath == "",
+		CheckOnly:     checkOnly,
 	})
 }
 
@@ -274,6 +290,9 @@ func applyPlanWithOptions(planPath string, opts applyOptions) (applyResult, erro
 	}
 	if opts.ReplaySHA256 != "" && opts.ReplayBin == "" {
 		return res, fmt.Errorf("--replay-sha256 requires --replay-bin")
+	}
+	if policyPath == "" && !opts.AllowNoPolicy {
+		return res, fmt.Errorf("missing required --policy <policy.json> (pass --allow-no-policy to explicitly opt out in local development)")
 	}
 
 	var pol *policyDoc
@@ -325,6 +344,9 @@ func applyPlanWithOptions(planPath string, opts applyOptions) (applyResult, erro
 	}
 	wantReplaySHA := opts.ReplaySHA256
 	if pol != nil && pol.BinarySHA256 != "" {
+		if opts.ReplayBin == "" {
+			return res, fmt.Errorf("policy pins binary_sha256 (%s); --replay-bin is required", pol.BinarySHA256)
+		}
 		if wantReplaySHA != "" && wantReplaySHA != pol.BinarySHA256 {
 			return res, fmt.Errorf("--replay-sha256 (%s) does not match policy.binary_sha256 (%s)", wantReplaySHA, pol.BinarySHA256)
 		}
@@ -598,6 +620,38 @@ func applyPlanWithOptions(planPath string, opts applyOptions) (applyResult, erro
 		defer flocks.Release()
 	}
 
+	invSchemas := make(map[string]bool)
+	invOldRefs := make(map[string]bool)
+	invNewRefs := make(map[string]bool)
+	if pol != nil && len(pol.Invariants) > 0 {
+		for _, inv := range pol.Invariants {
+			oldKs, newKs, ierr := rt.ExtractTwoStateRefs(inv.Expr)
+			if ierr != nil {
+				return res, fmt.Errorf("policy invariant %q invalid: %w", inv.Name, ierr)
+			}
+			for _, sname := range inv.Schemas {
+				invSchemas[sname] = true
+			}
+			for _, rk := range oldKs {
+				invOldRefs[rk] = true
+				if sname, _, ok := strings.Cut(rk, "."); ok && sname != "" {
+					invSchemas[sname] = true
+				}
+			}
+			for _, rk := range newKs {
+				invNewRefs[rk] = true
+				if sname, _, ok := strings.Cut(rk, "."); ok && sname != "" {
+					invSchemas[sname] = true
+				}
+			}
+		}
+		for sname := range invSchemas {
+			if _, ok := bySchema[sname]; !ok {
+				return res, fmt.Errorf("policy invariants reference schema %q missing from plan files snapshot", sname)
+			}
+		}
+	}
+
 	// Read, SHA-256 verify, and strictly parse every snapshotted file (including read-only preconditions).
 	stagedFiles := make(map[string][]byte, len(schemaNames))
 	loadedFiles := make([]*targetFile, 0, len(schemaNames))
@@ -622,7 +676,7 @@ func applyPlanWithOptions(planPath string, opts applyOptions) (applyResult, erro
 			return res, fmt.Errorf("conflict on %s: expected sha256 %s, got %s", tf.spec.File, tf.spec.SHA256, actual)
 		}
 		stagedFiles[tf.spec.File] = diskRaw
-		if tf.touched || len(doc.Witnesses) > 0 {
+		if tf.touched || len(doc.Witnesses) > 0 || invSchemas[name] {
 			if tf.format == "json" {
 				tree, err := rt.ParseStrictJSON(diskRaw)
 				if err != nil {
@@ -642,6 +696,14 @@ func applyPlanWithOptions(planPath string, opts applyOptions) (applyResult, erro
 		}
 	}
 
+	// Capture immutable pre-apply values for 2-state invariants before applying any op in memory.
+	preInvEnv := make(map[string][]byte, len(invOldRefs))
+	if len(invOldRefs) > 0 {
+		if err := captureInvariantEnv(invOldRefs, bySchema, preInvEnv); err != nil {
+			return res, fmt.Errorf("capture pre-apply invariant snapshot: %w", err)
+		}
+	}
+
 	// Re-check canonical and os.SameFile collisions under advisory locks before
 	// --check-only mermaid output or any file mutation.
 	lockedEntries, err := buildCollisionEntries(true)
@@ -652,15 +714,15 @@ func applyPlanWithOptions(planPath string, opts applyOptions) (applyResult, erro
 		return res, err
 	}
 
-	// Verify optional witness-carrying plan entries against live pre-apply snapshots.
-	wChecked, wUnsupported, err := verifyPlanWitnesses(doc, bySchema)
+	// Static & unreferenced witness verification against live pre-apply snapshots.
+	witnessByID, wCheckedUnref, wUnsupStatic, err := verifyPlanWitnessesStatic(doc, bySchema)
 	if err != nil {
-		res.WitnessesChecked = wChecked
-		res.WitnessesUnsupported = wUnsupported
+		res.WitnessesChecked = wCheckedUnref
+		res.WitnessesUnsupported = wUnsupStatic
 		return res, fmt.Errorf("witness verification failed: %w", err)
 	}
-	res.WitnessesChecked = wChecked
-	res.WitnessesUnsupported = wUnsupported
+	res.WitnessesChecked = wCheckedUnref
+	res.WitnessesUnsupported = wUnsupStatic
 
 	// Optional deterministic replay verification in an isolated staged working directory.
 	if opts.ReplayBin != "" {
@@ -670,10 +732,52 @@ func applyPlanWithOptions(planPath string, opts applyOptions) (applyResult, erro
 		res.Replayed = true
 	}
 
-	// Apply operations strictly in memory while checking optional "old" pre-images
-	// and capturing exact pre-images for rollback.
+	// Apply operations strictly in memory while checking step-by-step witness freshness
+	// (including w.Scope and read staleness), required proof tags, and optional "old"
+	// pre-images while capturing exact pre-images for rollback.
 	var inverseForward []rt.PlanOp
+	mutSeqs := make(map[string]uint64)
+	var writeSeq uint64
+	checkedWitnessIDs := make(map[string]bool)
+	referencedVerifiedTags := make(map[string]bool)
+	seenPlanFlows := make(map[string]bool)
+	flowConsumedSatisfied := make(map[string]map[string]bool)
+	var curFlow string
+	activeFlowWitness := make(map[string]bool)
 	for i, op := range doc.Plan {
+		if op.Flow == "" || op.Flow != curFlow {
+			curFlow = op.Flow
+			clear(activeFlowWitness)
+		}
+		seenPlanFlows[op.Flow] = true
+		opVerifiedTags, stepUnsup, werr := verifyOpWitnessesAtStep(i, op, witnessByID, bySchema, mutSeqs, checkedWitnessIDs, curFlow != "", activeFlowWitness)
+		if stepUnsup > 0 {
+			res.WitnessesUnsupported += stepUnsup
+		}
+		if werr != nil {
+			res.WitnessesChecked = wCheckedUnref + len(checkedWitnessIDs)
+			return res, fmt.Errorf("witness verification failed: %w", werr)
+		}
+		for tag := range opVerifiedTags {
+			referencedVerifiedTags[tag] = true
+		}
+		if pol != nil && !opts.Rollback {
+			for _, reqTag := range pol.FlowRequiredTags[op.Flow] {
+				if !opVerifiedTags[reqTag] {
+					return res, fmt.Errorf("plan[%d]: policy requires verified witness for tag %q on flow %q", i, reqTag, op.Flow)
+				}
+			}
+			for _, wid := range op.WitnessRefs {
+				w := witnessByID[wid]
+				if w.Consumed {
+					if flowConsumedSatisfied[op.Flow] == nil {
+						flowConsumedSatisfied[op.Flow] = make(map[string]bool)
+					}
+					flowConsumedSatisfied[op.Flow][w.Tag] = true
+				}
+			}
+		}
+
 		tf := bySchema[op.Schema]
 		prevNode, existed := tf.GetPath(op.Key)
 		var prevRaw string
@@ -753,6 +857,35 @@ func applyPlanWithOptions(planPath string, opts applyOptions) (applyResult, erro
 				})
 			}
 		}
+		writeSeq++
+		mutSeqs[op.Schema+"\x00"+op.Key] = writeSeq
+		if len(activeFlowWitness) > 0 {
+			opRefSet := make(map[string]bool, len(op.WitnessRefs))
+			for _, wid := range op.WitnessRefs {
+				opRefSet[wid] = true
+			}
+			for wid := range activeFlowWitness {
+				if !opRefSet[wid] && witnessOverlapsOp(witnessByID[wid], op.Schema, op.Key) {
+					delete(activeFlowWitness, wid)
+				}
+			}
+		}
+	}
+	res.WitnessesChecked = wCheckedUnref + len(checkedWitnessIDs)
+
+	if pol != nil && !opts.Rollback && len(doc.Plan) > 0 {
+		for flowName := range seenPlanFlows {
+			for _, consTag := range pol.FlowConsumedTags[flowName] {
+				if !flowConsumedSatisfied[flowName][consTag] {
+					return res, fmt.Errorf("policy requires verified consumed witness for tag %q on flow %q", consTag, flowName)
+				}
+			}
+		}
+		for _, reqTag := range pol.RequiredTags {
+			if !referencedVerifiedTags[reqTag] {
+				return res, fmt.Errorf("policy requires verified witness for global tag %q", reqTag)
+			}
+		}
 	}
 
 	// Validate ALL touched schemas completely before writing a single byte.
@@ -773,6 +906,29 @@ func applyPlanWithOptions(planPath string, opts applyOptions) (applyResult, erro
 		}
 		touchedNames = append(touchedNames, name)
 		res.Files = append(res.Files, filepath.Clean(tf.spec.File))
+	}
+
+	// Enforce 2-state business invariants across pre-apply and post-apply snapshots.
+	if pol != nil && len(pol.Invariants) > 0 {
+		newInvEnv := make(map[string][]byte, len(invNewRefs))
+		if len(invNewRefs) > 0 {
+			if err := captureInvariantEnv(invNewRefs, bySchema, newInvEnv); err != nil {
+				return res, fmt.Errorf("capture post-apply invariant snapshot: %w", err)
+			}
+		}
+		for _, inv := range pol.Invariants {
+			pass, sup, ierr := rt.EvalTwoStateInvariant(inv.Expr, preInvEnv, newInvEnv)
+			if ierr != nil {
+				return res, fmt.Errorf("invariant %q (%s) evaluation error: %w", inv.Name, inv.Expr, ierr)
+			}
+			if !sup {
+				return res, fmt.Errorf("invariant %q (%s) uses unsupported syntax", inv.Name, inv.Expr)
+			}
+			if !pass {
+				return res, fmt.Errorf("invariant %q (%s) violated", inv.Name, inv.Expr)
+			}
+			res.InvariantsChecked++
+		}
 	}
 
 	res.Applied = len(doc.Plan)
@@ -1218,19 +1374,24 @@ func loadPolicy(path string) (*policyDoc, error) {
 		return nil, fmt.Errorf("policy %s: root must be an object", path)
 	}
 	pol := &policyDoc{
-		AllowedFiles:  map[string]bool{},
-		AllowedWrites: map[string][]string{},
-		FlowWrites:    map[string][]string{},
-		Schemas:       map[string]schemaRule{},
+		AllowedFiles:     map[string]bool{},
+		AllowedWrites:    map[string][]string{},
+		FlowWrites:       map[string][]string{},
+		FlowRequiredTags: map[string][]string{},
+		FlowConsumedTags: map[string][]string{},
+		Schemas:          map[string]schemaRule{},
 	}
+	hasPolicyVersion := false
 	hasFiles := false
 	for _, f := range root.Fields {
 		switch f.Key {
-		case "version":
-			v, err := expectInt(f.Node, "policy.version")
-			if err != nil || v != 1 {
-				return nil, fmt.Errorf("policy.version must be 1")
+		case "policy_version":
+			v, err := expectInt(f.Node, "policy.policy_version")
+			if err != nil || v != 2 {
+				return nil, fmt.Errorf("policy.policy_version must be 2")
 			}
+			pol.PolicyVersion = int(v)
+			hasPolicyVersion = true
 		case "allowed_files":
 			ss, err := decodeStrings(f.Node, "policy.allowed_files")
 			if err != nil {
@@ -1313,14 +1474,113 @@ func loadPolicy(path string) (*policyDoc, error) {
 				}
 				pol.AllowedWrites[wf.Key] = keys
 			}
+		case "required_tags":
+			tags, err := decodeStrings(f.Node, "policy.required_tags")
+			if err != nil {
+				return nil, err
+			}
+			for _, tg := range tags {
+				if strings.TrimSpace(tg) == "" {
+					return nil, fmt.Errorf("policy.required_tags contains empty tag name")
+				}
+			}
+			pol.RequiredTags = tags
+		case "flow_required_tags":
+			if f.Node.Kind != rt.JSONObject {
+				return nil, fmt.Errorf("policy.flow_required_tags must be an object")
+			}
+			for _, wf := range f.Node.Fields {
+				tags, err := decodeStrings(wf.Node, "policy.flow_required_tags."+wf.Key)
+				if err != nil {
+					return nil, err
+				}
+				for _, tg := range tags {
+					if strings.TrimSpace(tg) == "" {
+						return nil, fmt.Errorf("policy.flow_required_tags.%s contains empty tag name", wf.Key)
+					}
+				}
+				pol.FlowRequiredTags[wf.Key] = tags
+			}
+		case "flow_consumed_tags":
+			if f.Node.Kind != rt.JSONObject {
+				return nil, fmt.Errorf("policy.flow_consumed_tags must be an object")
+			}
+			for _, wf := range f.Node.Fields {
+				tags, err := decodeStrings(wf.Node, "policy.flow_consumed_tags."+wf.Key)
+				if err != nil {
+					return nil, err
+				}
+				for _, tg := range tags {
+					if strings.TrimSpace(tg) == "" {
+						return nil, fmt.Errorf("policy.flow_consumed_tags.%s contains empty tag name", wf.Key)
+					}
+				}
+				pol.FlowConsumedTags[wf.Key] = tags
+			}
+		case "invariants":
+			invs, err := decodePolicyInvariants(f.Node)
+			if err != nil {
+				return nil, err
+			}
+			pol.Invariants = invs
 		default:
 			return nil, fmt.Errorf("policy: unknown field %q", f.Key)
 		}
+	}
+	if !hasPolicyVersion {
+		return nil, fmt.Errorf("policy %s: missing required field \"policy_version\" (expected 2)", path)
 	}
 	if !hasFiles {
 		return nil, fmt.Errorf("policy %s: missing required field \"allowed_files\"", path)
 	}
 	return pol, nil
+}
+
+func decodePolicyInvariants(n *rt.JsonNode) ([]rt.InvariantRule, error) {
+	if n.Kind != rt.JSONArray {
+		return nil, fmt.Errorf("policy.invariants must be an array")
+	}
+	seen := make(map[string]bool, len(n.Elems))
+	out := make([]rt.InvariantRule, 0, len(n.Elems))
+	for i, el := range n.Elems {
+		ctx := fmt.Sprintf("policy.invariants[%d]", i)
+		if el.Kind != rt.JSONObject {
+			return nil, fmt.Errorf("%s must be an object", ctx)
+		}
+		var inv rt.InvariantRule
+		var hasName, hasExpr bool
+		for _, f := range el.Fields {
+			k := ctx + "." + f.Key
+			var err error
+			switch f.Key {
+			case "name":
+				inv.Name, err = expectString(f.Node, k)
+				hasName = true
+			case "expr":
+				inv.Expr, err = expectString(f.Node, k)
+				hasExpr = true
+			case "schemas":
+				inv.Schemas, err = decodeStrings(f.Node, k)
+			default:
+				return nil, fmt.Errorf("unknown field %s", k)
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		if !hasName || !hasExpr || strings.TrimSpace(inv.Name) == "" || strings.TrimSpace(inv.Expr) == "" {
+			return nil, fmt.Errorf("%s requires non-empty name and expr", ctx)
+		}
+		if seen[inv.Name] {
+			return nil, fmt.Errorf("%s duplicate invariant name %q", ctx, inv.Name)
+		}
+		if _, _, err := rt.ExtractTwoStateRefs(inv.Expr); err != nil {
+			return nil, fmt.Errorf("%s (%s): invalid invariant expression: %w", ctx, inv.Name, err)
+		}
+		seen[inv.Name] = true
+		out = append(out, inv)
+	}
+	return out, nil
 }
 
 func decodePlan(root *rt.JsonNode) (*planDocument, error) {
@@ -1711,14 +1971,120 @@ func decodeStringMap(n *rt.JsonNode, ctx string) (map[string]string, error) {
 	return out, nil
 }
 
-func verifyPlanWitnesses(doc *planDocument, bySchema map[string]*targetFile) (checked int, unsupported int, err error) {
-	byID := make(map[string]rt.PlanWitness, len(doc.Witnesses))
+func maxSeqForCapMap(mutSeqs map[string]uint64, capSpec string) uint64 {
+	schema, pattern, _ := strings.Cut(capSpec, ".")
+	prefix := schema + "\x00"
+	var maxSeq uint64
+	for mk, seq := range mutSeqs {
+		if !strings.HasPrefix(mk, prefix) {
+			continue
+		}
+		writtenKey := mk[len(prefix):]
+		if rt.KeyPatternsOverlap(pattern, writtenKey) && seq > maxSeq {
+			maxSeq = seq
+		}
+	}
+	return maxSeq
+}
+
+func captureInvariantEnv(refs map[string]bool, bySchema map[string]*targetFile, out map[string][]byte) error {
+	keys := make([]string, 0, len(refs))
+	for rk := range refs {
+		keys = append(keys, rk)
+	}
+	sort.Strings(keys)
+	for _, rk := range keys {
+		schemaName, keyPath, ok := strings.Cut(rk, ".")
+		if !ok || schemaName == "" || keyPath == "" {
+			return fmt.Errorf("invalid invariant field reference %q", rk)
+		}
+		tf, exists := bySchema[schemaName]
+		if !exists {
+			return fmt.Errorf("invariant references unknown schema %q", schemaName)
+		}
+		node, found := tf.GetPath(keyPath)
+		if !found {
+			isOpt := false
+			for _, f := range tf.rule.Fields {
+				if f.Path == keyPath && f.Optional {
+					isOpt = true
+					break
+				}
+			}
+			if isOpt {
+				out[rk] = []byte("null")
+				continue
+			}
+			return fmt.Errorf("invariant field %s.%s missing from %s", schemaName, keyPath, tf.spec.File)
+		}
+		out[rk] = append([]byte(nil), node.Bytes()...)
+	}
+	return nil
+}
+
+func verifyWitnessReadsAndProves(w rt.PlanWitness, bySchema map[string]*targetFile) (unsupported int, err error) {
+	wEnv := make(map[string][]byte, len(w.Reads))
+	readKeys := make([]string, 0, len(w.Reads))
+	for rk := range w.Reads {
+		readKeys = append(readKeys, rk)
+	}
+	sort.Strings(readKeys)
+	for _, ref := range readKeys {
+		wantRaw := w.Reads[ref]
+		schemaName, key, ok := strings.Cut(ref, ".")
+		if !ok || schemaName == "" || key == "" {
+			return 0, fmt.Errorf("witness %q has invalid read reference %q (expected Schema.key)", w.ID, ref)
+		}
+		tf, exists := bySchema[schemaName]
+		if !exists {
+			return 0, fmt.Errorf("witness %q read %q references unknown schema %q", w.ID, ref, schemaName)
+		}
+		wantNode, perr := rt.ParseStrictJSON([]byte(wantRaw))
+		if perr != nil {
+			return 0, fmt.Errorf("witness %q read %q has invalid JSON %q: %w", w.ID, ref, wantRaw, perr)
+		}
+		liveNode, found := tf.GetPath(key)
+		if !found {
+			return 0, fmt.Errorf("witness %q read %q is missing from live file %s", w.ID, ref, tf.spec.File)
+		}
+		liveBytes := liveNode.Bytes()
+		if rt.CanonicalJSONKey(liveBytes) != rt.CanonicalJSONKey(wantNode.Bytes()) {
+			return 0, fmt.Errorf("witness %q read mismatch for %s (witness=%s, live=%s)", w.ID, ref, wantRaw, string(liveBytes))
+		}
+		wEnv[ref] = liveBytes
+	}
+	if strings.TrimSpace(w.Proves) != "" {
+		pass, sup, eerr := rt.EvalSimpleProves(w.Proves, wEnv)
+		if eerr != nil {
+			return 0, fmt.Errorf("witness %q proves %q error: %w", w.ID, w.Proves, eerr)
+		}
+		if !sup {
+			return 1, fmt.Errorf("witness %q proves %q uses unsupported syntax", w.ID, w.Proves)
+		}
+		if !pass {
+			return 0, fmt.Errorf("witness %q proves condition %q evaluated to false", w.ID, w.Proves)
+		}
+	}
+	return 0, nil
+}
+
+func verifyPlanWitnessesStatic(doc *planDocument, bySchema map[string]*targetFile) (byID map[string]rt.PlanWitness, checkedUnref int, unsupported int, err error) {
+	byID = make(map[string]rt.PlanWitness, len(doc.Witnesses))
 	shaByFile := make(map[string]string, len(bySchema))
 	for _, tf := range bySchema {
 		shaByFile[tf.spec.File] = tf.spec.SHA256
 	}
 	for _, w := range doc.Witnesses {
 		byID[w.ID] = w
+		if w.Scope != "" {
+			dgen, _, serr := rt.ParseTagScope(w.Scope)
+			if serr != nil {
+				return nil, 0, 0, fmt.Errorf("witness %q has malformed scope: %w", w.ID, serr)
+			}
+			if dgen != 0 {
+				return nil, 0, 0, fmt.Errorf("witness %q has non-zero discard generation %d in scope", w.ID, dgen)
+			}
+		}
 		for ref, wantSHA := range w.FileSHA256 {
 			liveSHA, ok := shaByFile[ref]
 			if !ok {
@@ -1728,73 +2094,123 @@ func verifyPlanWitnesses(doc *planDocument, bySchema map[string]*targetFile) (ch
 				}
 			}
 			if !ok {
-				return 0, 0, fmt.Errorf("witness %q references unknown file/schema %q in file_sha256", w.ID, ref)
+				return nil, 0, 0, fmt.Errorf("witness %q references unknown file/schema %q in file_sha256", w.ID, ref)
 			}
 			if liveSHA != wantSHA {
-				return 0, 0, fmt.Errorf("witness %q file_sha256 mismatch for %q (witness=%s, live=%s)", w.ID, ref, wantSHA, liveSHA)
+				return nil, 0, 0, fmt.Errorf("witness %q file_sha256 mismatch for %q (witness=%s, live=%s)", w.ID, ref, wantSHA, liveSHA)
 			}
 		}
-		wEnv := make(map[string][]byte, len(w.Reads))
-		readKeys := make([]string, 0, len(w.Reads))
-		for rk := range w.Reads {
-			readKeys = append(readKeys, rk)
-		}
-		sort.Strings(readKeys)
-		for _, ref := range readKeys {
-			wantRaw := w.Reads[ref]
-			schemaName, key, ok := strings.Cut(ref, ".")
-			if !ok || schemaName == "" || key == "" {
-				return 0, 0, fmt.Errorf("witness %q has invalid read reference %q (expected Schema.key)", w.ID, ref)
-			}
-			tf, exists := bySchema[schemaName]
-			if !exists {
-				return 0, 0, fmt.Errorf("witness %q read %q references unknown schema %q", w.ID, ref, schemaName)
-			}
-			wantNode, perr := rt.ParseStrictJSON([]byte(wantRaw))
-			if perr != nil {
-				return 0, 0, fmt.Errorf("witness %q read %q has invalid JSON %q: %w", w.ID, ref, wantRaw, perr)
-			}
-			liveNode, found := tf.GetPath(key)
-			if !found {
-				return 0, 0, fmt.Errorf("witness %q read %q is missing from live file %s", w.ID, ref, tf.spec.File)
-			}
-			liveBytes := liveNode.Bytes()
-			if rt.CanonicalJSONKey(liveBytes) != rt.CanonicalJSONKey(wantNode.Bytes()) {
-				return 0, 0, fmt.Errorf("witness %q read mismatch for %s (witness=%s, live=%s)", w.ID, ref, wantRaw, string(liveBytes))
-			}
-			wEnv[ref] = liveBytes
-		}
-		if strings.TrimSpace(w.Proves) != "" {
-			pass, sup, eerr := rt.EvalSimpleProves(w.Proves, wEnv)
-			if eerr != nil {
-				return 0, 0, fmt.Errorf("witness %q proves %q error: %w", w.ID, w.Proves, eerr)
-			}
-			if !sup {
-				unsupported++
-				return checked, unsupported, fmt.Errorf("witness %q proves %q uses unsupported syntax", w.ID, w.Proves)
-			}
-			if !pass {
-				return 0, 0, fmt.Errorf("witness %q proves condition %q evaluated to false", w.ID, w.Proves)
-			}
-		}
-		checked++
 	}
+	referenced := make(map[string]bool)
 	consumedBy := make(map[string]int)
 	for i, op := range doc.Plan {
 		for _, wid := range op.WitnessRefs {
 			w, ok := byID[wid]
 			if !ok {
-				return 0, 0, fmt.Errorf("plan[%d]: references unknown witness %q", i, wid)
+				return nil, 0, 0, fmt.Errorf("plan[%d]: references unknown witness %q", i, wid)
 			}
+			referenced[wid] = true
 			if w.Consumed {
 				if prevIdx, used := consumedBy[wid]; used {
-					return 0, 0, fmt.Errorf("plan[%d]: consumed witness %q already referenced by plan[%d]", i, wid, prevIdx)
+					return nil, 0, 0, fmt.Errorf("plan[%d]: consumed witness %q already referenced by plan[%d]", i, wid, prevIdx)
 				}
 				consumedBy[wid] = i
 			}
 		}
 	}
-	return checked, unsupported, nil
+	for _, w := range doc.Witnesses {
+		if referenced[w.ID] {
+			continue
+		}
+		if w.Scope != "" {
+			_, caps, _ := rt.ParseTagScope(w.Scope)
+			for capSpec, wantSeq := range caps {
+				if wantSeq != 0 {
+					return nil, checkedUnref, unsupported, fmt.Errorf("unreferenced witness %q scope expects non-zero seq %d for %s", w.ID, wantSeq, capSpec)
+				}
+			}
+		}
+		unsup, verr := verifyWitnessReadsAndProves(w, bySchema)
+		if verr != nil {
+			return nil, checkedUnref, unsupported + unsup, verr
+		}
+		checkedUnref++
+	}
+	return byID, checkedUnref, unsupported, nil
+}
+
+func witnessOverlapsOp(w rt.PlanWitness, schema, key string) bool {
+	target := schema + "." + key
+	if w.Scope != "" {
+		_, caps, serr := rt.ParseTagScope(w.Scope)
+		if serr == nil {
+			for capSpec := range caps {
+				if rt.KeyPatternsOverlap(capSpec, target) {
+					return true
+				}
+			}
+		}
+	}
+	for rk := range w.Reads {
+		if rt.KeyPatternsOverlap(rk, target) {
+			return true
+		}
+	}
+	return false
+}
+
+func verifyOpWitnessesAtStep(opIdx int, op planOp, byID map[string]rt.PlanWitness, bySchema map[string]*targetFile, mutSeqs map[string]uint64, checkedIDs map[string]bool, hasFlowScope bool, activeFlowWitness map[string]bool) (verifiedTags map[string]bool, unsupported int, err error) {
+	verifiedTags = make(map[string]bool, len(op.WitnessRefs))
+	for _, wid := range op.WitnessRefs {
+		w := byID[wid]
+		// A witness already verified at the entry of the current contiguous non-empty flow block
+		// remains valid for subsequent emits in that same flow block that do not re-mutate any
+		// key covered by the witness itself (matching flow-prologue AssertFresh semantics).
+		if hasFlowScope && activeFlowWitness[wid] && !witnessOverlapsOp(w, op.Schema, op.Key) {
+			checkedIDs[w.ID] = true
+			verifiedTags[w.Tag] = true
+			continue
+		}
+		if w.Scope != "" {
+			dgen, caps, serr := rt.ParseTagScope(w.Scope)
+			if serr != nil || dgen != 0 {
+				return nil, 0, fmt.Errorf("plan[%d]: witness %q has invalid scope %q", opIdx, w.ID, w.Scope)
+			}
+			capKeys := make([]string, 0, len(caps))
+			for ck := range caps {
+				capKeys = append(capKeys, ck)
+			}
+			sort.Strings(capKeys)
+			for _, capSpec := range capKeys {
+				wantSeq := caps[capSpec]
+				curSeq := maxSeqForCapMap(mutSeqs, capSpec)
+				if curSeq != wantSeq {
+					return nil, 0, fmt.Errorf("plan[%d]: witness %q is stale for %s (scope seq=%d, current seq=%d)", opIdx, w.ID, capSpec, wantSeq, curSeq)
+				}
+			}
+		} else {
+			readKeys := make([]string, 0, len(w.Reads))
+			for rk := range w.Reads {
+				readKeys = append(readKeys, rk)
+			}
+			sort.Strings(readKeys)
+			for _, rk := range readKeys {
+				if maxSeqForCapMap(mutSeqs, rk) > 0 {
+					return nil, 0, fmt.Errorf("plan[%d]: witness %q is stale: preceding plan op modified %s", opIdx, w.ID, rk)
+				}
+			}
+		}
+		unsup, verr := verifyWitnessReadsAndProves(w, bySchema)
+		if verr != nil {
+			return nil, unsup, fmt.Errorf("plan[%d]: %w", opIdx, verr)
+		}
+		if hasFlowScope {
+			activeFlowWitness[w.ID] = true
+		}
+		checkedIDs[w.ID] = true
+		verifiedTags[w.Tag] = true
+	}
+	return verifiedTags, 0, nil
 }
 
 func mermaidLabel(s string) string {

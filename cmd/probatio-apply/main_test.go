@@ -105,7 +105,7 @@ func TestApplyPlanValidationAndAtomicity(t *testing.T) {
 		dir, cfgPath, sha := newWorkspace(t)
 		orig, _ := os.ReadFile(cfgPath)
 		polPath := filepath.Join(dir, "policy.json")
-		_ = os.WriteFile(polPath, []byte(`{"version": 1, "allowed_files": ["other.json"], "allowed_extern_packages": []}`), 0644)
+		_ = os.WriteFile(polPath, []byte(`{"policy_version": 2, "allowed_files": ["other.json"], "allowed_extern_packages": []}`), 0644)
 
 		cases := []struct {
 			name   string

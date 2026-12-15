@@ -101,6 +101,7 @@ func loadManifestStrict(path string) (*manifestDoc, error) {
 		"schemas":      true,
 		"tags":         true,
 		"tag_proves":   true,
+		"invariants":   true,
 		"externs":      true,
 		"funcs":        true,
 	}
@@ -178,6 +179,29 @@ func loadManifestStrict(path string) (*manifestDoc, error) {
 			tp[f.Key] = f.Node.Str
 		}
 		doc.TagProves = tp
+	}
+	if invNode, hasInv := objField(root, "invariants"); hasInv {
+		if invNode.Kind != rt.JSONArray {
+			return nil, fmt.Errorf("manifest.invariants: expected array")
+		}
+		for i, elem := range invNode.Elems {
+			ictx := fmt.Sprintf("manifest.invariants[%d]", i)
+			if elem.Kind != rt.JSONObject {
+				return nil, fmt.Errorf("%s: expected object", ictx)
+			}
+			if err := checkAllowedKeys(elem, map[string]bool{"name": true, "expr": true, "schemas": true}, ictx); err != nil {
+				return nil, err
+			}
+			if _, err := reqString(elem, "name", ictx); err != nil {
+				return nil, err
+			}
+			if _, err := reqString(elem, "expr", ictx); err != nil {
+				return nil, err
+			}
+			if _, err := optStringArray(elem, "schemas", ictx); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if arr, err := reqArray(root, "externs", "manifest"); err != nil {
 		return nil, err
