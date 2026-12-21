@@ -791,10 +791,7 @@ func optStringArray(obj *rt.JsonNode, key, ctx string) ([]string, error) {
 }
 
 func tagBaseName(s string) string {
-	if idx := strings.IndexByte(s, '('); idx >= 0 {
-		return strings.TrimSpace(s[:idx])
-	}
-	return strings.TrimSpace(s)
+	return rt.TagBaseName(s)
 }
 
 func tagArgNames(s string) []string {
