@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"probatio-ire/internal/diagnose"
 	"probatio-ire/internal/driver"
 	"probatio-ire/internal/manifest"
 	"probatio-ire/internal/prove"
@@ -319,6 +320,133 @@ func cmdAuditGaps(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+func cmdDiagnose(args []string) int {
+	asJSON := false
+	opts := diagnose.Options{
+		MaxSteps:       prove.DefaultMaxSteps,
+		MaxStates:      prove.DefaultMaxStates,
+		FailOnHighGaps: true,
+	}
+	var pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--json":
+			asJSON = true
+		case a == "--no-fail-on-high":
+			opts.FailOnHighGaps = false
+		case a == "--baseline" || strings.HasPrefix(a, "--baseline=") || a == "--baseline-manifest" || strings.HasPrefix(a, "--baseline-manifest="):
+			name := "--baseline"
+			if strings.HasPrefix(a, "--baseline-manifest") {
+				name = "--baseline-manifest"
+			}
+			val, next, ok := readFlagValue(args, i, name)
+			if !ok {
+				fmt.Fprintf(os.Stderr, "probatio-ire diagnose: missing value for %s\n", name)
+				return 2
+			}
+			i = next
+			opts.BaselineManifest = strings.TrimSpace(val)
+		case a == "--solver" || strings.HasPrefix(a, "--solver="):
+			val, next, ok := readFlagValue(args, i, "--solver")
+			if !ok {
+				fmt.Fprintln(os.Stderr, "probatio-ire diagnose: missing value for --solver")
+				return 2
+			}
+			i = next
+			opts.Solver = strings.TrimSpace(val)
+		case a == "--timeout" || strings.HasPrefix(a, "--timeout="):
+			val, next, ok := readFlagValue(args, i, "--timeout")
+			if !ok {
+				fmt.Fprintln(os.Stderr, "probatio-ire diagnose: missing value for --timeout")
+				return 2
+			}
+			i = next
+			d, err := time.ParseDuration(strings.TrimSpace(val))
+			if err != nil || d <= 0 {
+				fmt.Fprintf(os.Stderr, "probatio-ire diagnose: invalid --timeout %q\n", val)
+				return 2
+			}
+			opts.Timeout = d
+		case a == "--max-steps" || strings.HasPrefix(a, "--max-steps="):
+			val, next, ok := readFlagValue(args, i, "--max-steps")
+			if !ok {
+				fmt.Fprintln(os.Stderr, "probatio-ire diagnose: missing value for --max-steps")
+				return 2
+			}
+			i = next
+			n, err := strconv.Atoi(strings.TrimSpace(val))
+			if err != nil || n <= 0 {
+				fmt.Fprintf(os.Stderr, "probatio-ire diagnose: invalid --max-steps %q\n", val)
+				return 2
+			}
+			opts.MaxSteps = n
+		case a == "--max-states" || strings.HasPrefix(a, "--max-states="):
+			val, next, ok := readFlagValue(args, i, "--max-states")
+			if !ok {
+				fmt.Fprintln(os.Stderr, "probatio-ire diagnose: missing value for --max-states")
+				return 2
+			}
+			i = next
+			n, err := strconv.Atoi(strings.TrimSpace(val))
+			if err != nil || n <= 0 {
+				fmt.Fprintf(os.Stderr, "probatio-ire diagnose: invalid --max-states %q\n", val)
+				return 2
+			}
+			opts.MaxStates = n
+		case a == "--max-boundary" || strings.HasPrefix(a, "--max-boundary="):
+			val, next, ok := readFlagValue(args, i, "--max-boundary")
+			if !ok {
+				fmt.Fprintln(os.Stderr, "probatio-ire diagnose: missing value for --max-boundary")
+				return 2
+			}
+			i = next
+			n, err := strconv.Atoi(strings.TrimSpace(val))
+			if err != nil || n <= 0 {
+				fmt.Fprintf(os.Stderr, "probatio-ire diagnose: invalid --max-boundary %q\n", val)
+				return 2
+			}
+			opts.MaxBoundaryPerType = n
+		case a == "-h" || a == "--help":
+			fmt.Fprintln(os.Stdout, "usage: probatio-ire diagnose [--baseline <manifest.json>] [--solver <bin>] [--timeout <dur>] [--max-steps <N>] [--max-states <N>] [--max-boundary <N>] [--no-fail-on-high] [--json] <path>")
+			return 0
+		case strings.HasPrefix(a, "-"):
+			fmt.Fprintf(os.Stderr, "probatio-ire diagnose: unknown flag %q\n", a)
+			return 2
+		default:
+			pos = append(pos, a)
+		}
+	}
+	if len(pos) != 1 {
+		fmt.Fprintln(os.Stderr, "usage: probatio-ire diagnose [--baseline <manifest.json>] [--solver <bin>] [--timeout <dur>] [--max-steps <N>] [--max-states <N>] [--max-boundary <N>] [--no-fail-on-high] [--json] <path>")
+		return 2
+	}
+
+	rep, err := diagnose.Run(context.Background(), pos[0], opts)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "probatio-ire diagnose: %v\n", err)
+		return 1
+	}
+	if asJSON {
+		out, err := diagnose.FormatJSON(rep)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "probatio-ire diagnose: %v\n", err)
+			return 1
+		}
+		_, _ = os.Stdout.Write(out)
+	} else {
+		fmt.Print(diagnose.FormatText(rep))
+	}
+	switch rep.Verdict {
+	case "PASS":
+		return 0
+	case "UNVERIFIED":
+		return 2
+	default:
+		return 1
+	}
 }
 
 func cmdWitness(args []string) int {

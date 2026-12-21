@@ -94,10 +94,11 @@ type policyDoc struct {
 	PolicyVersion    int
 	ManifestSHA256   string
 	BinarySHA256     string
-	HasDeterministic bool
-	Deterministic    bool
-	AllowedFiles     map[string]bool
-	HasWrites        bool
+	HasDeterministic      bool
+	Deterministic         bool
+	AllowedFiles          map[string]bool
+	AllowedExternPackages []string
+	HasWrites             bool
 	AllowedWrites    map[string][]string
 	HasFlowWrites    bool
 	FlowWrites       map[string][]string
@@ -110,15 +111,16 @@ type policyDoc struct {
 }
 
 type applyOptions struct {
-	BaseDir           string
-	PolicyPath        string
-	AllowNoPolicy     bool
-	Rollback          bool
-	CheckOnly         bool
-	RollbackOut       string
-	ReplayBin         string
-	ReplaySHA256      string
-	WitnessMermaidOut string
+	BaseDir            string
+	PolicyPath         string
+	BaselinePolicyPath string
+	AllowNoPolicy      bool
+	Rollback           bool
+	CheckOnly          bool
+	RollbackOut        string
+	ReplayBin          string
+	ReplaySHA256       string
+	WitnessMermaidOut  string
 }
 
 type applyResult struct {
@@ -142,6 +144,7 @@ func main() {
 func runCLI(args []string) int {
 	baseDir := "."
 	policyPath := ""
+	baselinePolicyPath := ""
 	rollbackOut := ""
 	replayBin := ""
 	replaySHA256 := ""
@@ -176,6 +179,15 @@ func runCLI(args []string) int {
 			policyPath = args[i]
 		case strings.HasPrefix(a, "--policy="):
 			policyPath = strings.TrimPrefix(a, "--policy=")
+		case a == "--baseline-policy":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-apply: missing argument for --baseline-policy")
+				return 2
+			}
+			i++
+			baselinePolicyPath = args[i]
+		case strings.HasPrefix(a, "--baseline-policy="):
+			baselinePolicyPath = strings.TrimPrefix(a, "--baseline-policy=")
 		case a == "--rollback-out":
 			if i+1 >= len(args) {
 				fmt.Fprintln(os.Stderr, "probatio-apply: missing argument for --rollback-out")
@@ -232,7 +244,7 @@ func runCLI(args []string) int {
 		return 2
 	}
 
-	res, err := applyPlanWithOptions(pos[0], applyOptions{BaseDir: baseDir, PolicyPath: policyPath, AllowNoPolicy: allowNoPolicy, Rollback: rollbackMode, CheckOnly: checkOnly, RollbackOut: rollbackOut, ReplayBin: replayBin, ReplaySHA256: replaySHA256, WitnessMermaidOut: witnessMermaidOut})
+	res, err := applyPlanWithOptions(pos[0], applyOptions{BaseDir: baseDir, PolicyPath: policyPath, BaselinePolicyPath: baselinePolicyPath, AllowNoPolicy: allowNoPolicy, Rollback: rollbackMode, CheckOnly: checkOnly, RollbackOut: rollbackOut, ReplayBin: replayBin, ReplaySHA256: replaySHA256, WitnessMermaidOut: witnessMermaidOut})
 	if err != nil {
 		res.OK = false
 		res.Error = err.Error()
@@ -254,7 +266,7 @@ func runCLI(args []string) int {
 }
 
 func printUsage(w *os.File) {
-	fmt.Fprintln(w, "Usage: probatio-apply --policy <policy.json> [--dir <base-dir>] [--rollback] [--rollback-out <inverse.json>] [--replay-bin <compiled-bin>] [--replay-sha256 <hex>] [--witness-mermaid-out <file.mmd>] [--check-only] [--allow-no-policy] [--json] <plan.json>")
+	fmt.Fprintln(w, "Usage: probatio-apply --policy <policy.json> [--baseline-policy <old-policy.json>] [--dir <base-dir>] [--rollback] [--rollback-out <inverse.json>] [--replay-bin <compiled-bin>] [--replay-sha256 <hex>] [--witness-mermaid-out <file.mmd>] [--check-only] [--allow-no-policy] [--json] <plan.json>")
 }
 
 func writeJSON(w *os.File, v any) {
@@ -294,6 +306,9 @@ func applyPlanWithOptions(planPath string, opts applyOptions) (applyResult, erro
 	if policyPath == "" && !opts.AllowNoPolicy {
 		return res, fmt.Errorf("missing required --policy <policy.json> (pass --allow-no-policy to explicitly opt out in local development)")
 	}
+	if opts.BaselinePolicyPath != "" && policyPath == "" {
+		return res, fmt.Errorf("--baseline-policy requires --policy")
+	}
 
 	var pol *policyDoc
 	var canonPolicyPath string
@@ -302,6 +317,15 @@ func applyPlanWithOptions(planPath string, opts applyOptions) (applyResult, erro
 		p, err := loadPolicy(policyPath)
 		if err != nil {
 			return res, err
+		}
+		if opts.BaselinePolicyPath != "" {
+			basePol, err := loadPolicy(opts.BaselinePolicyPath)
+			if err != nil {
+				return res, fmt.Errorf("load baseline policy: %w", err)
+			}
+			if violations := checkPolicyMonotonicLock(basePol, p); len(violations) > 0 {
+				return res, fmt.Errorf("baseline policy monotonic lock violated: %s", strings.Join(violations, "; "))
+			}
 		}
 		canonPolicyPath, err = canonicalPath(policyPath)
 		if err != nil {
@@ -1427,9 +1451,11 @@ func loadPolicy(path string) (*policyDoc, error) {
 			pol.Deterministic = b
 			pol.HasDeterministic = true
 		case "allowed_extern_packages":
-			if _, err := decodeStrings(f.Node, "policy.allowed_extern_packages"); err != nil {
+			pkgs, err := decodeStrings(f.Node, "policy.allowed_extern_packages")
+			if err != nil {
 				return nil, err
 			}
+			pol.AllowedExternPackages = pkgs
 		case "flow_writes":
 			if f.Node.Kind != rt.JSONObject {
 				return nil, fmt.Errorf("policy.flow_writes must be an object")
@@ -1534,6 +1560,234 @@ func loadPolicy(path string) (*policyDoc, error) {
 		return nil, fmt.Errorf("policy %s: missing required field \"allowed_files\"", path)
 	}
 	return pol, nil
+}
+
+func checkPolicyMonotonicLock(base, cur *policyDoc) []string {
+	var out []string
+	if base.Deterministic && !cur.Deterministic {
+		out = append(out, "deterministic relaxed from true to false")
+	}
+	for f := range cur.AllowedFiles {
+		if !base.AllowedFiles[f] {
+			out = append(out, fmt.Sprintf("allowed_files expanded with %q", f))
+		}
+	}
+	basePkgs := make(map[string]bool, len(base.AllowedExternPackages))
+	for _, p := range base.AllowedExternPackages {
+		basePkgs[p] = true
+	}
+	for _, p := range cur.AllowedExternPackages {
+		if !basePkgs[p] {
+			out = append(out, fmt.Sprintf("allowed_extern_packages expanded with %q", p))
+		}
+	}
+	capCovered := func(baseCaps []string, target string) bool {
+		for _, bc := range baseCaps {
+			if bc == "" || bc == target || strings.HasPrefix(target, bc+".") {
+				return true
+			}
+		}
+		return false
+	}
+	for sc, keys := range cur.AllowedWrites {
+		baseKeys, had := base.AllowedWrites[sc]
+		if !had && len(keys) > 0 {
+			out = append(out, fmt.Sprintf("allowed_writes expanded with new schema %q", sc))
+			continue
+		}
+		for _, k := range keys {
+			if !capCovered(baseKeys, k) {
+				out = append(out, fmt.Sprintf("allowed_writes expanded on %s with %q", sc, k))
+			}
+		}
+	}
+	for fn, writes := range cur.FlowWrites {
+		baseWrites, had := base.FlowWrites[fn]
+		if !had && len(writes) > 0 {
+			out = append(out, fmt.Sprintf("flow_writes expanded with new writing flow %q", fn))
+			continue
+		}
+		for _, w := range writes {
+			if !capCovered(baseWrites, w) {
+				out = append(out, fmt.Sprintf("flow_writes expanded on %s with %q", fn, w))
+			}
+		}
+	}
+	curReq := make(map[string]bool, len(cur.RequiredTags))
+	for _, t := range cur.RequiredTags {
+		curReq[t] = true
+	}
+	for _, t := range base.RequiredTags {
+		if !curReq[t] {
+			out = append(out, fmt.Sprintf("required_tags removed %q", t))
+		}
+	}
+	for fn, bTags := range base.FlowRequiredTags {
+		cSet := make(map[string]bool, len(cur.FlowRequiredTags[fn]))
+		for _, t := range cur.FlowRequiredTags[fn] {
+			cSet[t] = true
+		}
+		for _, t := range bTags {
+			if !cSet[t] {
+				out = append(out, fmt.Sprintf("flow_required_tags removed %q from %s", t, fn))
+			}
+		}
+	}
+	for fn, bTags := range base.FlowConsumedTags {
+		cSet := make(map[string]bool, len(cur.FlowConsumedTags[fn]))
+		for _, t := range cur.FlowConsumedTags[fn] {
+			cSet[t] = true
+		}
+		for _, t := range bTags {
+			if !cSet[t] {
+				out = append(out, fmt.Sprintf("flow_consumed_tags removed %q from %s", t, fn))
+			}
+		}
+	}
+	curInvs := make(map[string]rt.InvariantRule, len(cur.Invariants))
+	for _, inv := range cur.Invariants {
+		curInvs[inv.Name] = inv
+	}
+	for _, bi := range base.Invariants {
+		ci, ok := curInvs[bi.Name]
+		if !ok {
+			out = append(out, fmt.Sprintf("invariants removed %q", bi.Name))
+			continue
+		}
+		if ci.Expr != bi.Expr || !sortedStringsEqual(ci.Schemas, bi.Schemas) {
+			out = append(out, fmt.Sprintf("invariants changed %q", bi.Name))
+		}
+	}
+	for scName, bs := range base.Schemas {
+		cs, ok := cur.Schemas[scName]
+		if !ok {
+			out = append(out, fmt.Sprintf("schemas removed %q", scName))
+			continue
+		}
+		if cs.File != bs.File {
+			out = append(out, fmt.Sprintf("schemas.%s file changed from %q to %q", scName, bs.File, cs.File))
+		}
+		curFields := make(map[string]fieldRule, len(cs.Fields))
+		for _, f := range cs.Fields {
+			curFields[f.Path] = f
+		}
+		for _, bf := range bs.Fields {
+			cf, exists := curFields[bf.Path]
+			if !exists {
+				out = append(out, fmt.Sprintf("schemas.%s.%s removed", scName, bf.Path))
+				continue
+			}
+			if !bf.Optional && cf.Optional {
+				out = append(out, fmt.Sprintf("schemas.%s.%s relaxed from required to optional", scName, bf.Path))
+			}
+			if bf.Base != cf.Base || bf.IsUnion != cf.IsUnion {
+				out = append(out, fmt.Sprintf("schemas.%s.%s type changed from %s to %s", scName, bf.Path, bf.Base, cf.Base))
+				continue
+			}
+			if bf.IsUnion {
+				baseSet := make(map[string]bool)
+				for _, v := range bf.StringLiterals {
+					baseSet["s:"+v] = true
+				}
+				for _, v := range bf.IntLiterals {
+					baseSet[fmt.Sprintf("i:%d", v)] = true
+				}
+				for _, v := range bf.FloatLiterals {
+					baseSet[fmt.Sprintf("f:%g", v)] = true
+				}
+				for _, v := range bf.BoolLiterals {
+					baseSet[fmt.Sprintf("b:%t", v)] = true
+				}
+				for _, v := range cf.StringLiterals {
+					if !baseSet["s:"+v] {
+						out = append(out, fmt.Sprintf("schemas.%s.%s union widened with %q", scName, bf.Path, v))
+					}
+				}
+				for _, v := range cf.IntLiterals {
+					if !baseSet[fmt.Sprintf("i:%d", v)] {
+						out = append(out, fmt.Sprintf("schemas.%s.%s union widened with %d", scName, bf.Path, v))
+					}
+				}
+				for _, v := range cf.FloatLiterals {
+					if !baseSet[fmt.Sprintf("f:%g", v)] {
+						out = append(out, fmt.Sprintf("schemas.%s.%s union widened with %g", scName, bf.Path, v))
+					}
+				}
+				for _, v := range cf.BoolLiterals {
+					if !baseSet[fmt.Sprintf("b:%t", v)] {
+						out = append(out, fmt.Sprintf("schemas.%s.%s union widened with %t", scName, bf.Path, v))
+					}
+				}
+				continue
+			}
+			out = append(out, diffPolicyConstraints(scName+"."+bf.Path, bf.Constraints, cf.Constraints)...)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func diffPolicyConstraints(label string, baseC, curC []constraintRule) []string {
+	var out []string
+	baseByKind := map[string][]constraintRule{}
+	curByKind := map[string][]constraintRule{}
+	baseSet := map[string]bool{}
+	curSet := map[string]bool{}
+	for _, c := range baseC {
+		baseByKind[c.Kind] = append(baseByKind[c.Kind], c)
+		baseSet[canonConstraint(c)] = true
+	}
+	for _, c := range curC {
+		curByKind[c.Kind] = append(curByKind[c.Kind], c)
+		curSet[canonConstraint(c)] = true
+	}
+	handled := map[string]bool{}
+	numVal := func(pInt *int64, pFlt *float64, isFlt bool) float64 {
+		if isFlt || pFlt != nil {
+			if pFlt != nil {
+				return *pFlt
+			}
+			return 0
+		}
+		if pInt != nil {
+			return float64(*pInt)
+		}
+		return 0
+	}
+	for _, kind := range []string{"range", "len", "min_len", "max_len"} {
+		bs := baseByKind[kind]
+		cs := curByKind[kind]
+		if len(bs) == 1 && len(cs) == 1 && canonConstraint(bs[0]) != canonConstraint(cs[0]) {
+			handled[kind] = true
+			b, c := bs[0], cs[0]
+			widened := false
+			switch kind {
+			case "range", "len":
+				bLo := numVal(b.MinInt, b.MinFlt, b.IsFloat)
+				bHi := numVal(b.MaxInt, b.MaxFlt, b.IsFloat)
+				cLo := numVal(c.MinInt, c.MinFlt, c.IsFloat)
+				cHi := numVal(c.MaxInt, c.MaxFlt, c.IsFloat)
+				widened = cLo < bLo || cHi > bHi
+			case "min_len":
+				widened = numVal(c.MinInt, c.MinFlt, c.IsFloat) < numVal(b.MinInt, b.MinFlt, b.IsFloat)
+			case "max_len":
+				widened = numVal(c.MaxInt, c.MaxFlt, c.IsFloat) > numVal(b.MaxInt, b.MaxFlt, b.IsFloat)
+			}
+			if widened {
+				out = append(out, fmt.Sprintf("schemas.%s constraint %s widened", label, kind))
+			}
+		}
+	}
+	for _, c := range baseC {
+		if handled[c.Kind] {
+			continue
+		}
+		cc := canonConstraint(c)
+		if !curSet[cc] {
+			out = append(out, fmt.Sprintf("schemas.%s constraint removed (%s)", label, c.Kind))
+		}
+	}
+	return out
 }
 
 func decodePolicyInvariants(n *rt.JsonNode) ([]rt.InvariantRule, error) {

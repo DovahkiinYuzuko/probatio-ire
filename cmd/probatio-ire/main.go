@@ -20,6 +20,7 @@ import (
 	"probatio-ire/internal/prove"
 	"probatio-ire/internal/purity"
 	"probatio-ire/internal/smt"
+	"probatio-ire/internal/witness"
 )
 
 func main() {
@@ -68,6 +69,8 @@ func runCLI(args []string) int {
 		return cmdAgentTools(rest)
 	case "audit-gaps":
 		return cmdAuditGaps(rest)
+	case "diagnose":
+		return cmdDiagnose(rest)
 	case "witness":
 		return cmdWitness(rest)
 	default:
@@ -82,20 +85,21 @@ func printUsage(w *os.File) {
 
 Usage:
   probatio-ire check [--json] [--require-proof] [--solver <bin>] <path>
-  probatio-ire emit-go [-o <file> | --out-dir <dir>] [--proof-lock <file>] [--json] <path>
-  probatio-ire build [-o <bin>] [--proof-lock <file>] [--json] <path>
-  probatio-ire run [--dry-run] [--plan-out <file>] [--trace-lock <file>] [--json] <path> [-- args...]
-  probatio-ire plan [--plan-out <file>] [--trace-lock <file>] [--json] <path> [-- args...]
+  probatio-ire emit-go [-o <file> | --out-dir <dir>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path>
+  probatio-ire build [-o <bin>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path>
+  probatio-ire run [--dry-run] [--plan-out <file>] [--trace-lock <file>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path> [-- args...]
+  probatio-ire plan [--plan-out <file>] [--trace-lock <file>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path> [-- args...]
   probatio-ire validate [--data <file>] [--json] <path>
-  probatio-ire manifest [--format json|text|mermaid|policy|dag|dag-json|tools-schema] [--binary <bin>] [--binary-sha256 <hex>] [--require-tag <TagA,TagB>]... [--json] <path>
-  probatio-ire diff [--fail-on-expand] [--json] <old-manifest.json> <path>
+  probatio-ire manifest [--format json|text|mermaid|policy|dag|dag-json|tools-schema] [--baseline-manifest <manifest.json>] [--binary <bin>] [--binary-sha256 <hex>] [--require-tag <TagA,TagB>]... [--json] <path>
+  probatio-ire diff [--fail-on-expand] [--fail-on-relax] [--json] <old-manifest.json> <path>
   probatio-ire trace-check [--quiet-unused] [--json] <trace-lock.json> <path>
-  probatio-ire prove [--json] [--solver <bin>] [--proof-lock-out <file>] [--goal <flow|tag>] [--forbid <TagA,TagB>]... [--max-steps <N>] [--max-states <N>] <path>
+  probatio-ire prove [--json] [--solver <bin>] [--proof-lock-out <file>] [--proof-lock-sign-key <priv.json>] [--goal <flow|tag>] [--forbid <TagA,TagB>]... [--max-steps <N>] [--max-states <N>] <path>
   probatio-ire synthesize --goal <flow|tag> [--from <t1,t2>] [--format text|json|ire|mermaid] [--max-steps <N>] [--max-states <N>] <path>
   probatio-ire emit-smt [-o <file> | --out-dir <dir>] [--fn <name>] [--json] <path>
   probatio-ire scan-purity [-o|--out <file>] [--pkg <import>]... [--src-dir <dir>] [--waivers <file>] [--impact] [--json]
   probatio-ire agent-tools [--held <TagA,TagB>]... [--bind <Tag(k=v,...)>]... [--check-call <flow>] [--json] <path>
   probatio-ire audit-gaps [--solver <bin>] [--timeout <dur>] [--max-boundary <N>] [--fail-on-high] [--json] <path>
+  probatio-ire diagnose [--baseline <manifest.json>] [--solver <bin>] [--timeout <dur>] [--max-steps <N>] [--max-states <N>] [--max-boundary <N>] [--no-fail-on-high] [--json] <path>
   probatio-ire witness <keygen|mint|verify> ...`)
 }
 
@@ -214,10 +218,26 @@ func cmdCheck(args []string) int {
 	}
 	return 0
 }
+func loadProofLockPolicyFromPub(pubPath string) (smt.ProofLockPolicy, error) {
+	if strings.TrimSpace(pubPath) == "" {
+		return smt.ProofLockPolicy{}, nil
+	}
+	pub, _, err := witness.LoadPublicKey(pubPath)
+	if err != nil {
+		return smt.ProofLockPolicy{}, err
+	}
+	return smt.ProofLockPolicy{
+		PublicKey:        pub,
+		RequireSignature: true,
+	}, nil
+}
+
 func cmdEmitGo(args []string) int {
 	outFile := ""
 	outDir := ""
 	proofLock := ""
+	proofLockPub := ""
+	baselineManifest := ""
 	asJSON := false
 	var pos []string
 	for i := 0; i < len(args); i++ {
@@ -250,6 +270,24 @@ func cmdEmitGo(args []string) int {
 			proofLock = args[i]
 		case strings.HasPrefix(a, "--proof-lock="):
 			proofLock = strings.TrimPrefix(a, "--proof-lock=")
+		case a == "--proof-lock-pub":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire emit-go: missing argument for --proof-lock-pub")
+				return 2
+			}
+			i++
+			proofLockPub = args[i]
+		case strings.HasPrefix(a, "--proof-lock-pub="):
+			proofLockPub = strings.TrimPrefix(a, "--proof-lock-pub=")
+		case a == "--baseline-manifest":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire emit-go: missing argument for --baseline-manifest")
+				return 2
+			}
+			i++
+			baselineManifest = args[i]
+		case strings.HasPrefix(a, "--baseline-manifest="):
+			baselineManifest = strings.TrimPrefix(a, "--baseline-manifest=")
 		case a == "--json":
 			asJSON = true
 		case strings.HasPrefix(a, "-"):
@@ -260,11 +298,21 @@ func cmdEmitGo(args []string) int {
 		}
 	}
 	if len(pos) != 1 || (outFile != "" && outDir != "") {
-		fmt.Fprintln(os.Stderr, "usage: probatio-ire emit-go [-o <file> | --out-dir <dir>] [--proof-lock <file>] [--json] <path>")
+		fmt.Fprintln(os.Stderr, "usage: probatio-ire emit-go [-o <file> | --out-dir <dir>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path>")
 		return 2
 	}
+	pol, err := loadProofLockPolicyFromPub(proofLockPub)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "probatio-ire emit-go: --proof-lock-pub: %v\n", err)
+		return 1
+	}
+	opts := driver.CompileOptions{
+		ProofLock:        proofLock,
+		ProofLockPolicy:  pol,
+		BaselineManifest: baselineManifest,
+	}
 	if outDir != "" {
-		if ds := driver.EmitGoDirWithProofLock(pos[0], outDir, proofLock); len(ds) > 0 {
+		if ds := driver.EmitGoDirWithOptions(pos[0], outDir, opts); len(ds) > 0 {
 			emitDiagnostics(ds, asJSON)
 			return 1
 		}
@@ -273,7 +321,7 @@ func cmdEmitGo(args []string) int {
 		}
 		return 0
 	}
-	src, ds := driver.EmitGoWithProofLock(pos[0], proofLock)
+	src, ds := driver.EmitGoWithOptions(pos[0], opts)
 	if len(ds) > 0 {
 		emitDiagnostics(ds, asJSON)
 		return 1
@@ -292,6 +340,8 @@ func cmdEmitGo(args []string) int {
 func cmdBuild(args []string) int {
 	outBin := ""
 	proofLock := ""
+	proofLockPub := ""
+	baselineManifest := ""
 	asJSON := false
 	var pos []string
 	for i := 0; i < len(args); i++ {
@@ -315,6 +365,24 @@ func cmdBuild(args []string) int {
 			proofLock = args[i]
 		case strings.HasPrefix(a, "--proof-lock="):
 			proofLock = strings.TrimPrefix(a, "--proof-lock=")
+		case a == "--proof-lock-pub":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire build: missing argument for --proof-lock-pub")
+				return 2
+			}
+			i++
+			proofLockPub = args[i]
+		case strings.HasPrefix(a, "--proof-lock-pub="):
+			proofLockPub = strings.TrimPrefix(a, "--proof-lock-pub=")
+		case a == "--baseline-manifest":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire build: missing argument for --baseline-manifest")
+				return 2
+			}
+			i++
+			baselineManifest = args[i]
+		case strings.HasPrefix(a, "--baseline-manifest="):
+			baselineManifest = strings.TrimPrefix(a, "--baseline-manifest=")
 		case a == "--json":
 			asJSON = true
 		case strings.HasPrefix(a, "-"):
@@ -325,8 +393,13 @@ func cmdBuild(args []string) int {
 		}
 	}
 	if len(pos) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: probatio-ire build [-o <bin>] [--proof-lock <file>] [--json] <path>")
+		fmt.Fprintln(os.Stderr, "usage: probatio-ire build [-o <bin>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path>")
 		return 2
+	}
+	pol, err := loadProofLockPolicyFromPub(proofLockPub)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "probatio-ire build: --proof-lock-pub: %v\n", err)
+		return 1
 	}
 	target := pos[0]
 	if outBin == "" {
@@ -343,7 +416,11 @@ func cmdBuild(args []string) int {
 		}
 		outBin = base
 	}
-	if ds := driver.BuildWithProofLock(target, outBin, proofLock); len(ds) > 0 {
+	if ds := driver.BuildWithOptions(target, outBin, driver.CompileOptions{
+		ProofLock:        proofLock,
+		ProofLockPolicy:  pol,
+		BaselineManifest: baselineManifest,
+	}); len(ds) > 0 {
 		emitDiagnostics(ds, asJSON)
 		return 1
 	}
@@ -357,6 +434,9 @@ func cmdRun(args []string, forceDryRun bool) int {
 	dryRun := forceDryRun
 	planOut := ""
 	traceLock := ""
+	proofLock := ""
+	proofLockPub := ""
+	baselineManifest := ""
 	asJSON := false
 	target := ""
 	var userArgs []string
@@ -394,6 +474,33 @@ func cmdRun(args []string, forceDryRun bool) int {
 			traceLock = args[i]
 		case strings.HasPrefix(a, "--trace-lock="):
 			traceLock = a[len("--trace-lock="):]
+		case a == "--proof-lock":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire run: missing argument for --proof-lock")
+				return 2
+			}
+			i++
+			proofLock = args[i]
+		case strings.HasPrefix(a, "--proof-lock="):
+			proofLock = strings.TrimPrefix(a, "--proof-lock=")
+		case a == "--proof-lock-pub":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire run: missing argument for --proof-lock-pub")
+				return 2
+			}
+			i++
+			proofLockPub = args[i]
+		case strings.HasPrefix(a, "--proof-lock-pub="):
+			proofLockPub = strings.TrimPrefix(a, "--proof-lock-pub=")
+		case a == "--baseline-manifest":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire run: missing argument for --baseline-manifest")
+				return 2
+			}
+			i++
+			baselineManifest = args[i]
+		case strings.HasPrefix(a, "--baseline-manifest="):
+			baselineManifest = strings.TrimPrefix(a, "--baseline-manifest=")
 		case a == "--json":
 			asJSON = true
 		case strings.HasPrefix(a, "-"):
@@ -404,10 +511,23 @@ func cmdRun(args []string, forceDryRun bool) int {
 		}
 	}
 	if target == "" {
-		fmt.Fprintln(os.Stderr, "usage: probatio-ire run [--dry-run] [--plan-out <file>] [--trace-lock <file>] [--json] <path> [-- args...]")
+		fmt.Fprintln(os.Stderr, "usage: probatio-ire run [--dry-run] [--plan-out <file>] [--trace-lock <file>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path> [-- args...]")
 		return 2
 	}
-	code, ds := driver.RunWithOptions(target, driver.RunOptions{DryRun: dryRun, PlanOut: planOut, TraceLock: traceLock, UserArgs: userArgs}, os.Stdout, os.Stderr)
+	pol, err := loadProofLockPolicyFromPub(proofLockPub)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "probatio-ire run: --proof-lock-pub: %v\n", err)
+		return 1
+	}
+	code, ds := driver.RunWithOptions(target, driver.RunOptions{
+		DryRun:           dryRun,
+		PlanOut:          planOut,
+		TraceLock:        traceLock,
+		UserArgs:         userArgs,
+		ProofLock:        proofLock,
+		ProofLockPolicy:  pol,
+		BaselineManifest: baselineManifest,
+	}, os.Stdout, os.Stderr)
 	if len(ds) > 0 {
 		emitDiagnostics(ds, asJSON)
 		return 1
@@ -461,6 +581,7 @@ func cmdManifest(args []string) int {
 	format := "text"
 	binaryPath := ""
 	binarySHA := ""
+	baselineManifest := ""
 	var requiredTags []string
 	asJSON := false
 	var pos []string
@@ -476,6 +597,15 @@ func cmdManifest(args []string) int {
 			format = args[i]
 		case strings.HasPrefix(a, "--format="):
 			format = a[len("--format="):]
+		case a == "--baseline-manifest":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire manifest: missing argument for --baseline-manifest")
+				return 2
+			}
+			i++
+			baselineManifest = args[i]
+		case strings.HasPrefix(a, "--baseline-manifest="):
+			baselineManifest = strings.TrimPrefix(a, "--baseline-manifest=")
 		case a == "--binary":
 			if i+1 >= len(args) {
 				fmt.Fprintln(os.Stderr, "probatio-ire manifest: missing argument for --binary")
@@ -548,6 +678,10 @@ func cmdManifest(args []string) int {
 	cp, ds := driver.Check(pos[0])
 	if len(ds) > 0 {
 		emitDiagnostics(ds, asJSON)
+		return 1
+	}
+	if bds := driver.CheckBaselineManifest(cp, baselineManifest); len(bds) > 0 {
+		emitDiagnostics(bds, asJSON)
 		return 1
 	}
 	m := manifest.Build(cp)
@@ -648,12 +782,15 @@ func computeRegularFileSHA256(p string) (string, error) {
 
 func cmdDiff(args []string) int {
 	failOnExpand := false
+	failOnRelax := false
 	asJSON := false
 	var pos []string
 	for _, a := range args {
 		switch {
 		case a == "--fail-on-expand":
 			failOnExpand = true
+		case a == "--fail-on-relax":
+			failOnRelax = true
 		case a == "--json":
 			asJSON = true
 		case strings.HasPrefix(a, "-"):
@@ -664,7 +801,7 @@ func cmdDiff(args []string) int {
 		}
 	}
 	if len(pos) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: probatio-ire diff [--fail-on-expand] [--json] <old-manifest.json> <path>")
+		fmt.Fprintln(os.Stderr, "usage: probatio-ire diff [--fail-on-expand] [--fail-on-relax] [--json] <old-manifest.json> <path>")
 		return 2
 	}
 	oldM, err := manifest.LoadJSON(pos[0])
@@ -678,16 +815,21 @@ func cmdDiff(args []string) int {
 		return 1
 	}
 	curM := manifest.Build(cp)
-	entries := manifest.Diff(oldM, curM)
+	mono := manifest.CheckMonotonicLock(oldM, curM)
+	entries := mono.Changes
 	if asJSON {
 		payload := struct {
-			HasExpansion bool                 `json:"has_expansion"`
-			HighCount    int                  `json:"high_count"`
-			Changes      []manifest.DiffEntry `json:"changes"`
+			HasExpansion    bool                 `json:"has_expansion"`
+			HighCount       int                  `json:"high_count"`
+			HasRelaxation   bool                 `json:"has_relaxation"`
+			RelaxationCount int                  `json:"relaxation_count"`
+			Changes         []manifest.DiffEntry `json:"changes"`
 		}{
-			HasExpansion: manifest.HasExpansion(entries),
-			HighCount:    manifest.HighCount(entries),
-			Changes:      entries,
+			HasExpansion:    manifest.HasExpansion(entries),
+			HighCount:       manifest.HighCount(entries),
+			HasRelaxation:   !mono.Allowed,
+			RelaxationCount: len(mono.Violations),
+			Changes:         entries,
 		}
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetEscapeHTML(false)
@@ -701,6 +843,9 @@ func cmdDiff(args []string) int {
 		}
 	}
 	if failOnExpand && manifest.HasExpansion(entries) {
+		return 1
+	}
+	if failOnRelax && !mono.Allowed {
 		return 1
 	}
 	return 0
@@ -786,6 +931,7 @@ func splitCSVFlag(raw string) []string {
 func cmdProve(args []string) int {
 	asJSON := false
 	proofLockOut := ""
+	proofLockSignKey := ""
 	opts := prove.Options{MaxSteps: prove.DefaultMaxSteps, MaxStates: prove.DefaultMaxStates}
 	var pos []string
 	for i := 0; i < len(args); i++ {
@@ -811,6 +957,15 @@ func cmdProve(args []string) int {
 			proofLockOut = args[i]
 		case strings.HasPrefix(a, "--proof-lock-out="):
 			proofLockOut = strings.TrimPrefix(a, "--proof-lock-out=")
+		case a == "--proof-lock-sign-key":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire prove: --proof-lock-sign-key requires a private key file path")
+				return 2
+			}
+			i++
+			proofLockSignKey = args[i]
+		case strings.HasPrefix(a, "--proof-lock-sign-key="):
+			proofLockSignKey = strings.TrimPrefix(a, "--proof-lock-sign-key=")
 		case a == "--goal":
 			if i+1 >= len(args) {
 				fmt.Fprintln(os.Stderr, "probatio-ire prove: --goal requires a flow or tag name")
@@ -886,6 +1041,10 @@ func cmdProve(args []string) int {
 		fmt.Fprintln(os.Stderr, "probatio-ire prove: --proof-lock-out requires --solver <bin>")
 		return 2
 	}
+	if proofLockSignKey != "" && proofLockOut == "" {
+		fmt.Fprintln(os.Stderr, "probatio-ire prove: --proof-lock-sign-key requires --proof-lock-out <file>")
+		return 2
+	}
 	cp, ds := driver.Check(pos[0])
 	if cp == nil {
 		emitDiagnostics(ds, asJSON)
@@ -924,6 +1083,17 @@ func cmdProve(args []string) int {
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "probatio-ire prove: build proof lock: %v\n", err)
 			return 1
+		}
+		if proofLockSignKey != "" {
+			priv, _, err := witness.LoadPrivateKey(proofLockSignKey)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "probatio-ire prove: load signing key: %v\n", err)
+				return 1
+			}
+			if err := smt.SignProofLock(&pl, priv); err != nil {
+				fmt.Fprintf(os.Stderr, "probatio-ire prove: sign proof lock: %v\n", err)
+				return 1
+			}
 		}
 		b, err := smt.FormatProofLockJSON(pl)
 		if err != nil {
