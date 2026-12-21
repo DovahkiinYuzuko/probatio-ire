@@ -36,7 +36,11 @@ type planDocument struct {
 	HasArgs        bool
 	Args           []string
 	Files          []planFile
+	BaseFiles      []planFile
+	HasBaseFiles   bool
 	Schemas        map[string]schemaRule
+	Reads          []rt.PlanRead
+	HasReads       bool
 	Plan           []planOp
 	Witnesses      []rt.PlanWitness
 }
@@ -121,6 +125,9 @@ type applyOptions struct {
 	ReplayBin          string
 	ReplaySHA256       string
 	WitnessMermaidOut  string
+	Rebase             bool
+	RebaseAfter        string
+	ExtraPlans         []string
 }
 
 type applyResult struct {
@@ -130,6 +137,8 @@ type applyResult struct {
 	Files                []string `json:"updated_files"`
 	RollbackFile         string   `json:"rollback_file,omitempty"`
 	Replayed             bool     `json:"replayed,omitempty"`
+	Rebased              bool     `json:"rebased,omitempty"`
+	PlansApplied         int      `json:"plans_applied,omitempty"`
 	WitnessesChecked     int      `json:"witnesses_checked,omitempty"`
 	WitnessesUnsupported int      `json:"witnesses_unsupported,omitempty"`
 	InvariantsChecked    int      `json:"invariants_checked,omitempty"`
@@ -151,6 +160,8 @@ func runCLI(args []string) int {
 	witnessMermaidOut := ""
 	allowNoPolicy := false
 	rollbackMode := false
+	rebaseMode := false
+	rebaseAfter := ""
 	checkOnly := false
 	asJSON := false
 	var pos []string
@@ -228,6 +239,17 @@ func runCLI(args []string) int {
 			allowNoPolicy = true
 		case a == "--rollback":
 			rollbackMode = true
+		case a == "--rebase":
+			rebaseMode = true
+		case a == "--rebase-after":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-apply: missing argument for --rebase-after")
+				return 2
+			}
+			i++
+			rebaseAfter = args[i]
+		case strings.HasPrefix(a, "--rebase-after="):
+			rebaseAfter = strings.TrimPrefix(a, "--rebase-after=")
 		case a == "--check-only":
 			checkOnly = true
 		case a == "--json":
@@ -239,12 +261,50 @@ func runCLI(args []string) int {
 			pos = append(pos, a)
 		}
 	}
-	if len(pos) != 1 {
-		printUsage(os.Stderr)
+	if rebaseMode && rebaseAfter != "" {
+		fmt.Fprintln(os.Stderr, "probatio-apply: --rebase and --rebase-after cannot be combined")
 		return 2
 	}
-
-	res, err := applyPlanWithOptions(pos[0], applyOptions{BaseDir: baseDir, PolicyPath: policyPath, BaselinePolicyPath: baselinePolicyPath, AllowNoPolicy: allowNoPolicy, Rollback: rollbackMode, CheckOnly: checkOnly, RollbackOut: rollbackOut, ReplayBin: replayBin, ReplaySHA256: replaySHA256, WitnessMermaidOut: witnessMermaidOut})
+	if (rebaseMode || rebaseAfter != "") && rollbackMode {
+		fmt.Fprintln(os.Stderr, "probatio-apply: --rollback cannot be combined with --rebase or --rebase-after")
+		return 2
+	}
+	var res applyResult
+	var err error
+	opts := applyOptions{
+		BaseDir:            baseDir,
+		PolicyPath:         policyPath,
+		BaselinePolicyPath: baselinePolicyPath,
+		AllowNoPolicy:      allowNoPolicy,
+		Rollback:           rollbackMode,
+		CheckOnly:          checkOnly,
+		RollbackOut:        rollbackOut,
+		ReplayBin:          replayBin,
+		ReplaySHA256:       replaySHA256,
+		WitnessMermaidOut:  witnessMermaidOut,
+		Rebase:             rebaseMode,
+		RebaseAfter:        rebaseAfter,
+	}
+	switch {
+	case rebaseMode:
+		if len(pos) < 2 {
+			fmt.Fprintln(os.Stderr, "probatio-apply: --rebase requires at least 2 plan files")
+			return 2
+		}
+		res, err = applyRebasePlansWithOptions(pos, opts)
+	case rebaseAfter != "":
+		if len(pos) != 1 {
+			fmt.Fprintln(os.Stderr, "probatio-apply: --rebase-after requires exactly 1 subsequent plan file")
+			return 2
+		}
+		res, err = applyRebasePlansWithOptions(pos, opts)
+	default:
+		if len(pos) != 1 {
+			printUsage(os.Stderr)
+			return 2
+		}
+		res, err = applyPlanWithOptions(pos[0], opts)
+	}
 	if err != nil {
 		res.OK = false
 		res.Error = err.Error()
@@ -266,7 +326,7 @@ func runCLI(args []string) int {
 }
 
 func printUsage(w *os.File) {
-	fmt.Fprintln(w, "Usage: probatio-apply --policy <policy.json> [--baseline-policy <old-policy.json>] [--dir <base-dir>] [--rollback] [--rollback-out <inverse.json>] [--replay-bin <compiled-bin>] [--replay-sha256 <hex>] [--witness-mermaid-out <file.mmd>] [--check-only] [--allow-no-policy] [--json] <plan.json>")
+	fmt.Fprintln(w, "Usage: probatio-apply --policy <policy.json> [--baseline-policy <old-policy.json>] [--dir <base-dir>] [--rollback] [--rebase | --rebase-after <prior-or-rollback.json>] [--rollback-out <inverse.json>] [--replay-bin <compiled-bin>] [--replay-sha256 <hex>] [--witness-mermaid-out <file.mmd>] [--check-only] [--allow-no-policy] [--json] <plan.json> [plan2.json ...]")
 }
 
 func writeJSON(w *os.File, v any) {
@@ -287,6 +347,10 @@ func applyPlanFile(planPath, baseDir, policyPath string, checkOnly bool) (applyR
 }
 
 func applyPlanWithOptions(planPath string, opts applyOptions) (applyResult, error) {
+	if opts.Rebase || opts.RebaseAfter != "" || len(opts.ExtraPlans) > 0 {
+		planPaths := append([]string{planPath}, opts.ExtraPlans...)
+		return applyRebasePlansWithOptions(planPaths, opts)
+	}
 	baseDir := opts.BaseDir
 	if baseDir == "" {
 		baseDir = "."
@@ -1012,6 +1076,7 @@ func applyPlanWithOptions(planPath string, opts applyOptions) (applyResult, erro
 	}
 	if rollbackTarget != nil {
 		postFiles := make([]rt.PlanFileSpec, 0, len(schemaNames))
+		preFiles := make([]rt.PlanFileSpec, 0, len(schemaNames))
 		postSchemas := make(map[string]rt.SchemaRule, len(schemaNames))
 		for _, name := range schemaNames {
 			tf := bySchema[name]
@@ -1025,13 +1090,18 @@ func applyPlanWithOptions(planPath string, opts applyOptions) (applyResult, erro
 				File:   tf.spec.File,
 				SHA256: sha,
 			})
+			preFiles = append(preFiles, rt.PlanFileSpec{
+				Schema: tf.spec.Schema,
+				File:   tf.spec.File,
+				SHA256: tf.spec.SHA256,
+			})
 			postSchemas[name] = toRuntimeSchemaRule(tf.rule)
 		}
 		revOps := make([]rt.PlanOp, len(inverseForward))
 		for i := range inverseForward {
 			revOps[i] = inverseForward[len(inverseForward)-1-i]
 		}
-		if err := writeRollbackPlanInRoot(rollbackTarget, doc.ManifestSHA256, postFiles, postSchemas, revOps); err != nil {
+		if err := writeRollbackPlanWithBaseInRoot(rollbackTarget, doc.ManifestSHA256, postFiles, preFiles, postSchemas, revOps); err != nil {
 			return res, fmt.Errorf("applied target files, but failed writing rollback plan %s: %w", opts.RollbackOut, err)
 		}
 		res.RollbackFile = opts.RollbackOut
@@ -1865,11 +1935,17 @@ func decodePlan(root *rt.JsonNode) (*planDocument, error) {
 			doc.Args, err = decodeStrings(f.Node, "args")
 			doc.HasArgs = true
 		case "files":
-			doc.Files, err = decodePlanFiles(f.Node)
+			doc.Files, err = decodePlanFilesWithContext(f.Node, "files")
 			hasFiles = true
+		case "base_files":
+			doc.BaseFiles, err = decodePlanFilesWithContext(f.Node, "base_files")
+			doc.HasBaseFiles = true
 		case "schemas":
 			doc.Schemas, err = decodeSchemaRules(f.Node)
 			hasSchemas = true
+		case "reads":
+			doc.Reads, err = decodePlanReads(f.Node)
+			doc.HasReads = true
 		case "plan":
 			doc.Plan, err = decodePlanOps(f.Node)
 			hasPlan = true
@@ -1895,12 +1971,16 @@ func decodePlan(root *rt.JsonNode) (*planDocument, error) {
 }
 
 func decodePlanFiles(n *rt.JsonNode) ([]planFile, error) {
+	return decodePlanFilesWithContext(n, "files")
+}
+
+func decodePlanFilesWithContext(n *rt.JsonNode, fieldName string) ([]planFile, error) {
 	if n.Kind != rt.JSONArray {
-		return nil, fmt.Errorf("files must be an array")
+		return nil, fmt.Errorf("%s must be an array", fieldName)
 	}
 	out := make([]planFile, 0, len(n.Elems))
 	for i, el := range n.Elems {
-		ctx := fmt.Sprintf("files[%d]", i)
+		ctx := fmt.Sprintf("%s[%d]", fieldName, i)
 		if el.Kind != rt.JSONObject {
 			return nil, fmt.Errorf("%s must be an object", ctx)
 		}
@@ -1929,6 +2009,75 @@ func decodePlanFiles(n *rt.JsonNode) ([]planFile, error) {
 			return nil, fmt.Errorf("%s requires non-empty schema, file, and sha256", ctx)
 		}
 		out = append(out, pf)
+	}
+	return out, nil
+}
+
+func decodePlanReads(n *rt.JsonNode) ([]rt.PlanRead, error) {
+	if n.Kind != rt.JSONArray {
+		return nil, fmt.Errorf("reads must be an array")
+	}
+	seen := make(map[string]bool, len(n.Elems))
+	out := make([]rt.PlanRead, 0, len(n.Elems))
+	for i, el := range n.Elems {
+		ctx := fmt.Sprintf("reads[%d]", i)
+		if el.Kind != rt.JSONObject {
+			return nil, fmt.Errorf("%s must be an object", ctx)
+		}
+		var pr rt.PlanRead
+		var hs, hf, hk, hv bool
+		for _, f := range el.Fields {
+			var err error
+			k := ctx + "." + f.Key
+			switch f.Key {
+			case "schema":
+				pr.Schema, err = expectString(f.Node, k)
+				hs = true
+			case "file":
+				pr.File, err = expectString(f.Node, k)
+				hf = true
+			case "key":
+				pr.Key, err = expectString(f.Node, k)
+				hk = true
+			case "value":
+				pr.Value, err = expectString(f.Node, k)
+				hv = true
+			case "missing":
+				pr.Missing, err = expectBool(f.Node, k)
+			default:
+				return nil, fmt.Errorf("unknown field %s", k)
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		if !hs || !hf || !hk || pr.Schema == "" || pr.File == "" || pr.Key == "" {
+			return nil, fmt.Errorf("%s requires non-empty schema, file, and key", ctx)
+		}
+		if err := validateCanonicalPlanPath(pr.File); err != nil {
+			return nil, fmt.Errorf("%s: %w", ctx, err)
+		}
+		if _, err := rt.ValidateDotPath(pr.Key); err != nil {
+			return nil, fmt.Errorf("%s: invalid key %q: %w", ctx, pr.Key, err)
+		}
+		if pr.Missing {
+			if hv && pr.Value != "" {
+				return nil, fmt.Errorf("%s: missing read must not specify value", ctx)
+			}
+		} else {
+			if !hv || pr.Value == "" {
+				return nil, fmt.Errorf("%s: non-missing read requires non-empty JSON value", ctx)
+			}
+			if _, err := rt.ParseStrictJSON([]byte(pr.Value)); err != nil {
+				return nil, fmt.Errorf("%s: invalid strict JSON value %q: %w", ctx, pr.Value, err)
+			}
+		}
+		sig := pr.Schema + "\x00" + pr.Key
+		if seen[sig] {
+			return nil, fmt.Errorf("%s: duplicate read entry for %s.%s", ctx, pr.Schema, pr.Key)
+		}
+		seen[sig] = true
+		out = append(out, pr)
 	}
 	return out, nil
 }
@@ -3214,6 +3363,10 @@ func toRuntimeSchemaRule(sr schemaRule) rt.SchemaRule {
 }
 
 func encodeRollbackPlan(manifestSHA string, files []rt.PlanFileSpec, schemas map[string]rt.SchemaRule, ops []rt.PlanOp) ([]byte, error) {
+	return encodeRollbackPlanWithBase(manifestSHA, files, nil, schemas, ops)
+}
+
+func encodeRollbackPlanWithBase(manifestSHA string, files, baseFiles []rt.PlanFileSpec, schemas map[string]rt.SchemaRule, ops []rt.PlanOp) ([]byte, error) {
 	if files == nil {
 		files = []rt.PlanFileSpec{}
 	}
@@ -3228,7 +3381,9 @@ func encodeRollbackPlan(manifestSHA string, files []rt.PlanFileSpec, schemas map
 		Count:          len(ops),
 		ManifestSHA256: manifestSHA,
 		Files:          files,
+		BaseFiles:      baseFiles,
 		Schemas:        schemas,
+		Reads:          []rt.PlanRead{},
 		Plan:           ops,
 	}
 	var buf bytes.Buffer
@@ -3242,7 +3397,11 @@ func encodeRollbackPlan(manifestSHA string, files []rt.PlanFileSpec, schemas map
 }
 
 func writeRollbackPlanInRoot(target *preparedOutput, manifestSHA string, files []rt.PlanFileSpec, schemas map[string]rt.SchemaRule, ops []rt.PlanOp) error {
-	data, err := encodeRollbackPlan(manifestSHA, files, schemas, ops)
+	return writeRollbackPlanWithBaseInRoot(target, manifestSHA, files, nil, schemas, ops)
+}
+
+func writeRollbackPlanWithBaseInRoot(target *preparedOutput, manifestSHA string, files, baseFiles []rt.PlanFileSpec, schemas map[string]rt.SchemaRule, ops []rt.PlanOp) error {
+	data, err := encodeRollbackPlanWithBase(manifestSHA, files, baseFiles, schemas, ops)
 	if err != nil {
 		return err
 	}
@@ -3461,6 +3620,11 @@ func verifyReplayPlanWithOptions(binPath, workDir, expectedBinSHA string, expect
 			return fmt.Errorf("plan[%d] diverged from deterministic replay", i)
 		}
 	}
+	if expected.HasReads || len(actual.Reads) > 0 {
+		if !planReadsEqual(expected.Reads, actual.Reads) {
+			return fmt.Errorf("reads diverged from deterministic replay (expected %d, replayed %d)", len(expected.Reads), len(actual.Reads))
+		}
+	}
 	if len(actual.Witnesses) != len(expected.Witnesses) {
 		return fmt.Errorf("witness count mismatch (expected %d, replayed %d)", len(expected.Witnesses), len(actual.Witnesses))
 	}
@@ -3541,6 +3705,19 @@ func stringMapsEqual(a, b map[string]string) bool {
 	for k, av := range a {
 		bv, ok := b[k]
 		if !ok || av != bv {
+			return false
+		}
+	}
+	return true
+}
+
+func planReadsEqual(a, b []rt.PlanRead) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Schema != b[i].Schema || normRelPath(a[i].File) != normRelPath(b[i].File) ||
+			a[i].Key != b[i].Key || a[i].Missing != b[i].Missing || a[i].Value != b[i].Value {
 			return false
 		}
 	}

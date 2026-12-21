@@ -95,6 +95,16 @@ type PlanWitness struct {
 	Scope      string            `json:"scope,omitempty"`
 }
 
+// PlanRead records an external pre-apply snapshot read performed by Tx before
+// any staged mutation on an overlapping key.
+type PlanRead struct {
+	Schema  string `json:"schema"`
+	File    string `json:"file"`
+	Key     string `json:"key"`
+	Value   string `json:"value,omitempty"`
+	Missing bool   `json:"missing,omitempty"`
+}
+
 // PlanDoc is the serialized root schema of a Probatio Ire dry-run plan.
 type PlanDoc struct {
 	DryRun         bool                  `json:"dry_run"`
@@ -102,7 +112,9 @@ type PlanDoc struct {
 	ManifestSHA256 string                `json:"manifest_sha256,omitempty"`
 	Args           []string              `json:"args,omitempty"`
 	Files          []PlanFileSpec        `json:"files"`
+	BaseFiles      []PlanFileSpec        `json:"base_files,omitempty"`
 	Schemas        map[string]SchemaRule `json:"schemas"`
+	Reads          []PlanRead            `json:"reads"`
 	Plan           []PlanOp              `json:"plan"`
 	Witnesses      []PlanWitness         `json:"witnesses,omitempty"`
 }
@@ -391,6 +403,7 @@ func readFileNoSymlink(root *os.Root, baseName, display string) ([]byte, os.File
 type Tx struct {
 	schemas      map[string]*SchemaSpec
 	snaps        map[string]*fileSnap // canonPath -> snapshot
+	reads        map[string]PlanRead  // schema + "\x00" + key -> initial external read
 	ops          []PlanOp
 	witnesses    []PlanWitness
 	witnessSeq   uint64
@@ -517,18 +530,26 @@ func (tx *Tx) RecordMintWitness(flowName, tagName, boundKey, proves, scope strin
 		}
 		if hasDot && keyPath != "" && keyPath != "*" {
 			if node, exists := doc.GetPath(keyPath); exists {
+				raw := node.Bytes()
+				tx.recordExternalRead(schemaName, sc.File, keyPath, raw, false)
 				if reads == nil {
 					reads = make(map[string]string)
 				}
-				reads[schemaName+"."+keyPath] = string(node.Bytes())
+				reads[schemaName+"."+keyPath] = string(raw)
+			} else {
+				tx.recordExternalRead(schemaName, sc.File, keyPath, nil, true)
 			}
 		} else if sc.Rule != nil {
 			for _, f := range sc.Rule.Fields {
 				if node, exists := doc.GetPath(f.Path); exists {
+					raw := node.Bytes()
+					tx.recordExternalRead(schemaName, sc.File, f.Path, raw, false)
 					if reads == nil {
 						reads = make(map[string]string)
 					}
-					reads[schemaName+"."+f.Path] = string(node.Bytes())
+					reads[schemaName+"."+f.Path] = string(raw)
+				} else {
+					tx.recordExternalRead(schemaName, sc.File, f.Path, nil, true)
 				}
 			}
 		}
@@ -849,9 +870,11 @@ func (tx *Tx) ReadNode(flowName, schemaName, key, origin string) (*JsonNode, err
 	}
 	node, exists := doc.GetPath(key)
 	if !exists {
+		tx.recordExternalRead(schemaName, sc.File, key, nil, true)
 		tx.recordEvent(flowName, "read", schemaName, sc.File, key, origin, "missing")
 		return nil, fmt.Errorf("%s: %w %s.%s in %s", origin, ErrFieldMissing, schemaName, key, sc.File)
 	}
+	tx.recordExternalRead(schemaName, sc.File, key, node.Bytes(), false)
 	tx.recordEvent(flowName, "read", schemaName, sc.File, key, origin, "success")
 	return node.Clone(), nil
 }
@@ -875,11 +898,14 @@ func (tx *Tx) ViewKeys(flowName, schemaName, origin string, allow ...string) Res
 	for _, k := range allow {
 		node, exists := doc.GetPath(k)
 		if !exists {
+			tx.recordExternalRead(schemaName, sc.File, k, nil, true)
 			tx.recordEvent(flowName, "read", schemaName, sc.File, k, origin, "missing")
 			continue
 		}
+		raw := node.Bytes()
+		tx.recordExternalRead(schemaName, sc.File, k, raw, false)
 		tx.recordEvent(flowName, "read", schemaName, sc.File, k, origin, "success")
-		cloned, err := ParseStrictJSON(node.Bytes())
+		cloned, err := ParseStrictJSON(raw)
 		if err != nil {
 			return Err[JsonView](fmt.Sprintf("%s: clone %s: %v", origin, k, err))
 		}
@@ -982,6 +1008,51 @@ func (tx *Tx) StageDeleteDynamicWithWitnesses(flowName, schemaName string, allow
 		WitnessRefs: dedupSortedStrings(witnessRefs),
 	})
 	tx.recordMutation(schemaName, key)
+}
+
+func (tx *Tx) recordExternalRead(schemaName, file, key string, raw []byte, missing bool) {
+	if tx == nil || schemaName == "" || key == "" {
+		return
+	}
+	// If this transaction has already staged an overlapping write on schemaName.key,
+	// the read observes Read-Your-Own-Writes rather than the external pre-apply snapshot.
+	if tx.maxSeqForCap(schemaName+"."+key) > 0 {
+		return
+	}
+	if tx.reads == nil {
+		tx.reads = make(map[string]PlanRead)
+	}
+	rk := schemaName + "\x00" + key
+	if _, already := tx.reads[rk]; already {
+		return
+	}
+	entry := PlanRead{
+		Schema:  schemaName,
+		File:    filepath.ToSlash(filepath.Clean(file)),
+		Key:     key,
+		Missing: missing,
+	}
+	if !missing {
+		entry.Value = string(raw)
+	}
+	tx.reads[rk] = entry
+}
+
+func (tx *Tx) sortedReads() []PlanRead {
+	if len(tx.reads) == 0 {
+		return []PlanRead{}
+	}
+	out := make([]PlanRead, 0, len(tx.reads))
+	for _, r := range tx.reads {
+		out = append(out, r)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Schema != out[j].Schema {
+			return out[i].Schema < out[j].Schema
+		}
+		return out[i].Key < out[j].Key
+	})
+	return out
 }
 
 func (tx *Tx) recordMutation(schemaName, key string) {
@@ -1122,6 +1193,7 @@ func (tx *Tx) CheckTagScope(scope string) bool {
 // Discard drops all staged operations without touching disk and advances the
 // discard generation so previously minted read-dependent proof scopes expire.
 func (tx *Tx) Discard() {
+	tx.reads = nil
 	tx.ops = nil
 	tx.mutSeqs = nil
 	tx.witnesses = nil
@@ -1147,10 +1219,11 @@ func (tx *Tx) Commit() error {
 	if len(tx.ops) == 0 && len(tx.snaps) == 0 {
 		if tx.dryRun {
 			files, rules := tx.collectPlanMetadata(nil)
-			return writeDryRunPlan(tx.dryRunOut, tx.manifestSHA, tx.programArgs, files, rules, nil, tx.witnesses)
+			return writeDryRunPlan(tx.dryRunOut, tx.manifestSHA, tx.programArgs, files, rules, tx.sortedReads(), nil, tx.witnesses)
 		}
 		tx.discardGen++
 		tx.writeSeq++
+		tx.reads = nil
 		tx.mutSeqs = nil
 		tx.witnesses = nil
 		return nil
@@ -1408,8 +1481,9 @@ func (tx *Tx) Commit() error {
 	if len(tx.ops) == 0 {
 		if tx.dryRun {
 			files, rules := tx.collectPlanMetadata(nil)
-			return writeDryRunPlan(tx.dryRunOut, tx.manifestSHA, tx.programArgs, files, rules, nil, tx.witnesses)
+			return writeDryRunPlan(tx.dryRunOut, tx.manifestSHA, tx.programArgs, files, rules, tx.sortedReads(), nil, tx.witnesses)
 		}
+		tx.reads = nil
 		tx.mutSeqs = nil
 		tx.witnesses = nil
 		tx.discardGen++
@@ -1564,7 +1638,7 @@ func (tx *Tx) Commit() error {
 			}
 		}
 		files, rules := tx.collectPlanMetadata(shas)
-		return writeDryRunPlan(tx.dryRunOut, tx.manifestSHA, tx.programArgs, files, rules, rendered, tx.witnesses)
+		return writeDryRunPlan(tx.dryRunOut, tx.manifestSHA, tx.programArgs, files, rules, tx.sortedReads(), rendered, tx.witnesses)
 	}
 
 	// Write temp + fsync + atomic rename per touched file, restoring previously replaced
@@ -1600,6 +1674,7 @@ func (tx *Tx) Commit() error {
 		}
 		tx.recordEvent(op.Flow, traceOp, op.Schema, op.File, op.Key, op.Origin, "success")
 	}
+	tx.reads = nil
 	tx.ops = nil
 	tx.mutSeqs = nil
 	tx.witnesses = nil
@@ -1714,12 +1789,15 @@ func (tx *Tx) collectPlanMetadata(touchedSHAs map[string]string) ([]PlanFileSpec
 	return files, rules
 }
 
-func writeDryRunPlan(w io.Writer, manifestSHA string, args []string, files []PlanFileSpec, schemas map[string]SchemaRule, ops []PlanOp, witnesses []PlanWitness) error {
+func writeDryRunPlan(w io.Writer, manifestSHA string, args []string, files []PlanFileSpec, schemas map[string]SchemaRule, reads []PlanRead, ops []PlanOp, witnesses []PlanWitness) error {
 	if files == nil {
 		files = []PlanFileSpec{}
 	}
 	if schemas == nil {
 		schemas = map[string]SchemaRule{}
+	}
+	if reads == nil {
+		reads = []PlanRead{}
 	}
 	if ops == nil {
 		ops = []PlanOp{}
@@ -1731,6 +1809,7 @@ func writeDryRunPlan(w io.Writer, manifestSHA string, args []string, files []Pla
 		Args:           args,
 		Files:          files,
 		Schemas:        schemas,
+		Reads:          reads,
 		Plan:           ops,
 		Witnesses:      witnesses,
 	}
