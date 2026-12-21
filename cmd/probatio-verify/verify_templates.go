@@ -577,6 +577,42 @@ func matchesConstraintGuard(st ast.Stmt, info *types.Info, paramObj types.Object
 		}
 		return (matchesIntBoundCmp(terms[0], info, nObj, token.LSS, *c.MinInt) && matchesIntBoundCmp(terms[1], info, nObj, token.GTR, *c.MaxInt)) ||
 			(matchesIntBoundCmp(terms[1], info, nObj, token.LSS, *c.MinInt) && matchesIntBoundCmp(terms[0], info, nObj, token.GTR, *c.MaxInt))
+	case "min_len":
+		if c.MinInt == nil {
+			return false
+		}
+		as, ok := ifSt.Init.(*ast.AssignStmt)
+		if !ok || as.Tok != token.DEFINE || len(as.Lhs) != 1 || len(as.Rhs) != 1 {
+			return false
+		}
+		nid, ok := as.Lhs[0].(*ast.Ident)
+		if !ok {
+			return false
+		}
+		nObj := info.Defs[nid]
+		call, ok := unwrapParens(as.Rhs[0]).(*ast.CallExpr)
+		if !ok || !isDirectRTFuncCall(call, info, rtImport, "RuneLen") || len(call.Args) != 1 || !isIdentObj(call.Args[0], info, paramObj) {
+			return false
+		}
+		return matchesIntBoundCmp(ifSt.Cond, info, nObj, token.LSS, *c.MinInt)
+	case "max_len":
+		if c.MaxInt == nil {
+			return false
+		}
+		as, ok := ifSt.Init.(*ast.AssignStmt)
+		if !ok || as.Tok != token.DEFINE || len(as.Lhs) != 1 || len(as.Rhs) != 1 {
+			return false
+		}
+		nid, ok := as.Lhs[0].(*ast.Ident)
+		if !ok {
+			return false
+		}
+		nObj := info.Defs[nid]
+		call, ok := unwrapParens(as.Rhs[0]).(*ast.CallExpr)
+		if !ok || !isDirectRTFuncCall(call, info, rtImport, "RuneLen") || len(call.Args) != 1 || !isIdentObj(call.Args[0], info, paramObj) {
+			return false
+		}
+		return matchesIntBoundCmp(ifSt.Cond, info, nObj, token.GTR, *c.MaxInt)
 	case "range":
 		if ifSt.Init != nil {
 			return false

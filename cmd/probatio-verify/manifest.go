@@ -18,8 +18,15 @@ type manifestDoc struct {
 	Schemas     []manifestSchema
 	Tags        []string
 	TagProves   map[string]string
+	Invariants  []manifestInvariant
 	Externs     []manifestExtern
 	Funcs       []manifestFunc
+}
+
+type manifestInvariant struct {
+	Name    string
+	Expr    string
+	Schemas []string
 }
 
 type manifestConstraint struct {
@@ -207,15 +214,23 @@ func loadManifestStrict(path string) (*manifestDoc, error) {
 			if err := checkAllowedKeys(elem, map[string]bool{"name": true, "expr": true, "schemas": true}, ictx); err != nil {
 				return nil, err
 			}
-			if _, err := reqString(elem, "name", ictx); err != nil {
+			name, err := reqString(elem, "name", ictx)
+			if err != nil {
 				return nil, err
 			}
-			if _, err := reqString(elem, "expr", ictx); err != nil {
+			expr, err := reqString(elem, "expr", ictx)
+			if err != nil {
 				return nil, err
 			}
-			if _, err := optStringArray(elem, "schemas", ictx); err != nil {
+			schemas, err := optStringArray(elem, "schemas", ictx)
+			if err != nil {
 				return nil, err
 			}
+			doc.Invariants = append(doc.Invariants, manifestInvariant{
+				Name:    name,
+				Expr:    expr,
+				Schemas: schemas,
+			})
 		}
 	}
 	if arr, err := reqArray(root, "externs", "manifest"); err != nil {

@@ -197,6 +197,10 @@ func FormatConstraint(c ast.Constraint) string {
 			return fmt.Sprintf("%g..%g", c.MinFlt, c.MaxFlt)
 		}
 		return fmt.Sprintf("%d..%d", c.MinInt, c.MaxInt)
+	case "min_len":
+		return fmt.Sprintf("min_len(%d)", c.MinInt)
+	case "max_len":
+		return fmt.Sprintf("max_len(%d)", c.MaxInt)
 	case "pattern", "contains", "prefix", "suffix":
 		return fmt.Sprintf("%s(%s)", c.Kind, strconv.Quote(c.Arg))
 	default:
@@ -226,6 +230,14 @@ func (t *Type) CheckString(s string) (bool, string) {
 			}
 		case "len":
 			if runeLen < c.MinInt || runeLen > c.MaxInt {
+				return false, fmt.Sprintf("string length %d violates %s (%s)", runeLen, t.Name, FormatConstraint(c))
+			}
+		case "min_len":
+			if runeLen < c.MinInt {
+				return false, fmt.Sprintf("string length %d violates %s (%s)", runeLen, t.Name, FormatConstraint(c))
+			}
+		case "max_len":
+			if runeLen > c.MaxInt {
 				return false, fmt.Sprintf("string length %d violates %s (%s)", runeLen, t.Name, FormatConstraint(c))
 			}
 		case "pattern":
@@ -293,6 +305,22 @@ func (t *Type) CheckFloat(v float64) (bool, string) {
 				return false, fmt.Sprintf("%g is outside %s (%s)", v, t.Name, FormatConstraint(c))
 			}
 		}
+	}
+	return true, ""
+}
+
+// CheckBool validates v against a KNamed bool union/refined type.
+func (t *Type) CheckBool(v bool) (bool, string) {
+	if t.Kind != KNamed || t.Base != KBool {
+		return false, fmt.Sprintf("expected %s, got bool", t.String())
+	}
+	if t.IsUnion {
+		for _, l := range t.Literals {
+			if l.Bool == v {
+				return true, ""
+			}
+		}
+		return false, fmt.Sprintf("%v is not in %s (%s)", v, t.Name, t.DescribeRule())
 	}
 	return true, ""
 }

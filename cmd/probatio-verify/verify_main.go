@@ -42,7 +42,7 @@ func (v *verifier) verifyMain(cp *checkedPkg) {
 				v.addFail("FORBIDDEN_IMPORT", v.locOf(imp.Pos()), "package main must not import mint package %q", ipath)
 				continue
 			}
-			if alwaysForbiddenImports[ipath] {
+			if ipath != sealedImport && ipath != capsImport && ipath != rtImport && isForbiddenFFIPkg(ipath) {
 				v.addFail("FORBIDDEN_IMPORT", v.locOf(imp.Pos()), "package main must not import %q", ipath)
 				continue
 			}
@@ -443,13 +443,44 @@ func (v *verifier) isLockVerifiedPure(goPkg, goSym string) (okPure bool, mismatc
 	return false, false, fmt.Sprintf("purity lock classifies %s as %s (%s)", sym, symEntry.Status, symEntry.Reason)
 }
 
-func goTypeStringEqual(got, want string) bool {
-	norm := func(s string) string {
-		s = strings.ReplaceAll(s, "rune", "int32")
-		s = strings.ReplaceAll(s, "byte", "uint8")
-		return s
+func isGoIdentByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func normalizeGoTypeAliases(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if isGoIdentByte(s[i]) {
+			start := i
+			for i < len(s) && isGoIdentByte(s[i]) {
+				i++
+			}
+			tok := s[start:i]
+			// Do not rewrite selector fields or package path segments (preceded by '.' or '/', or followed by '.' or '/').
+			prevSep := start > 0 && (s[start-1] == '.' || s[start-1] == '/')
+			nextSep := i < len(s) && (s[i] == '.' || s[i] == '/')
+			if !prevSep && !nextSep {
+				switch tok {
+				case "rune":
+					b.WriteString("int32")
+					continue
+				case "byte":
+					b.WriteString("uint8")
+					continue
+				}
+			}
+			b.WriteString(tok)
+		} else {
+			b.WriteByte(s[i])
+			i++
+		}
 	}
-	return norm(got) == norm(want)
+	return b.String()
+}
+
+func goTypeStringEqual(got, want string) bool {
+	return normalizeGoTypeAliases(got) == normalizeGoTypeAliases(want)
 }
 
 func (v *verifier) verifyExterns() {
@@ -463,7 +494,7 @@ func (v *verifier) verifyExterns() {
 	}
 	for _, ext := range v.manifest.Externs {
 		sym := ext.GoPkg + "." + ext.GoSymbol
-		if alwaysForbiddenImports[ext.GoPkg] {
+		if isForbiddenFFIPkg(ext.GoPkg) {
 			v.addFail("FORBIDDEN_IMPORT", sym, "extern %q references forbidden Go package %q", ext.Name, ext.GoPkg)
 			continue
 		}
@@ -586,7 +617,7 @@ func ireExternParamGoType(t, goHint string, typeBase map[string]string, opaqueMa
 	default:
 		if strings.HasPrefix(t, "List<") && strings.HasSuffix(t, ">") {
 			inner := strings.TrimSpace(t[len("List<") : len(t)-1])
-			if inner == "int" && goHint == "[]int64" {
+			if inner == "int" && (goHint == "[]int64" || goHint == "int64") {
 				return "[]int64", true
 			}
 			elem, ok := ireExternParamGoType(inner, "", typeBase, opaqueMap)
@@ -598,10 +629,10 @@ func ireExternParamGoType(t, goHint string, typeBase map[string]string, opaqueMa
 			inner := strings.TrimSpace(t[len("Map<") : len(t)-1])
 			kPart, vPart, hasComma := strings.Cut(inner, ",")
 			if !hasComma || strings.TrimSpace(kPart) != "string" {
-				return nilStr(), false
+				return "", false
 			}
 			valName := strings.TrimSpace(vPart)
-			if valName == "int" && goHint == "map[string]int64" {
+			if valName == "int" && (goHint == "map[string]int64" || goHint == "int64") {
 				return "map[string]int64", true
 			}
 			elem, ok := ireExternParamGoType(valName, "", typeBase, opaqueMap)
@@ -612,8 +643,6 @@ func ireExternParamGoType(t, goHint string, typeBase map[string]string, opaqueMa
 		return "", false
 	}
 }
-
-func nilStr() string { return "" }
 
 func ireExternReturnGoTypes(t, retHint, lift string, typeBase map[string]string, opaqueMap map[string]manifestOpaqueType) ([]string, bool) {
 	t = strings.TrimSpace(t)

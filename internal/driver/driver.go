@@ -618,6 +618,13 @@ func validateNode(node *rt.JsonNode, t *types.Type, label string) string {
 			if ok, reason := t.CheckFloat(fv); !ok {
 				return label + ": " + reason
 			}
+		case types.KBool:
+			if node.Kind != rt.JSONBool {
+				return label + ": expected bool"
+			}
+			if ok, reason := t.CheckBool(node.Bool); !ok {
+				return label + ": " + reason
+			}
 		default:
 			return label + ": unsupported base type"
 		}

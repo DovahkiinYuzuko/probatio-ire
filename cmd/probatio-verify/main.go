@@ -83,12 +83,38 @@ var forbiddenFileExts = map[string]bool{
 }
 
 var alwaysForbiddenImports = map[string]bool{
-	"C":       true,
-	"unsafe":  true,
-	"reflect": true,
-	"syscall": true,
-	"plugin":  true,
-	"os/exec": true,
+	"C":             true,
+	"unsafe":        true,
+	"reflect":       true,
+	"syscall":       true,
+	"syscall/js":    true,
+	"plugin":        true,
+	"os/exec":       true,
+	"runtime":       true,
+	"sync":          true,
+	"sync/atomic":   true,
+	"internal":      true,
+	"net":           true,
+	"net/http":      true,
+	"net/rpc":       true,
+	"net/smtp":      true,
+	"net/textproto": true,
+	"net/mail":      true,
+}
+
+func isForbiddenFFIPkg(pkg string) bool {
+	if alwaysForbiddenImports[pkg] {
+		return true
+	}
+	if strings.HasPrefix(pkg, "runtime/") || strings.HasPrefix(pkg, "net/http/") {
+		return true
+	}
+	for _, seg := range strings.Split(pkg, "/") {
+		if seg == "internal" {
+			return true
+		}
+	}
+	return false
 }
 
 var rtForbiddenImports = map[string]bool{
@@ -229,7 +255,7 @@ var knownPureStdlib = map[string]bool{
 }
 
 func isForbiddenOpaquePkg(pkg string) bool {
-	if alwaysForbiddenImports[pkg] {
+	if isForbiddenFFIPkg(pkg) {
 		return true
 	}
 	switch pkg {
@@ -239,13 +265,10 @@ func isForbiddenOpaquePkg(pkg string) bool {
 	return strings.HasPrefix(pkg, "runtime/") || strings.HasPrefix(pkg, "internal/")
 }
 
-func isForbiddenMutableOpaqueValue(pkg, typ string) bool {
+func isAllowedImmutableOpaqueValue(pkg, typ string) bool {
 	switch pkg + "." + typ {
-	case "bytes.Buffer", "bytes.Reader",
-		"strings.Builder", "strings.Reader",
-		"bufio.Reader", "bufio.Writer", "bufio.Scanner", "bufio.ReadWriter",
-		"math/big.Int", "math/big.Rat", "math/big.Float",
-		"regexp.Regexp":
+	case "time.Time", "time.Duration",
+		"net/netip.Addr", "net/netip.AddrPort", "net/netip.Prefix":
 		return true
 	}
 	return false
@@ -557,7 +580,7 @@ func verifyModuleWithConfig(modDir, manifestPath, purityLockPath, waiversPath st
 	}
 
 	for _, ext := range doc.Externs {
-		if ext.GoPkg != "" && !alwaysForbiddenImports[ext.GoPkg] {
+		if ext.GoPkg != "" && !isForbiddenFFIPkg(ext.GoPkg) {
 			extImportSet[ext.GoPkg] = true
 		}
 	}
