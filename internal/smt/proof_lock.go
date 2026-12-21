@@ -3,7 +3,9 @@ package smt
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -31,6 +33,97 @@ type ProofLock struct {
 	SolverFlags   []string         `json:"solver_flags,omitempty"`
 	SolverSeed    *int             `json:"solver_seed,omitempty"`
 	Entries       []ProofLockEntry `json:"entries"`
+	KeyID         string           `json:"key_id,omitempty"`
+	Signature     string           `json:"signature,omitempty"`
+}
+
+const proofLockTranscriptMagic = "probatio-ire-proof-lock-v1"
+
+// proofLockKeyFingerprint returns the deterministic 32-hex key identifier matching witness.KeyFingerprint.
+func proofLockKeyFingerprint(pub ed25519.PublicKey) string {
+	sum := sha256.Sum256(pub)
+	return hex.EncodeToString(sum[:16])
+}
+
+func proofLockTranscript(pl ProofLock) []byte {
+	var buf bytes.Buffer
+	write := func(tag, val string) {
+		fmt.Fprintf(&buf, "%s:%d:%s\n", tag, len(val), val)
+	}
+	write("magic", proofLockTranscriptMagic)
+	write("version", strconv.Itoa(pl.Version))
+	write("logic", pl.Logic)
+	write("solver", pl.Solver)
+	write("solver_version", pl.SolverVersion)
+	write("solver_flags_len", strconv.Itoa(len(pl.SolverFlags)))
+	for _, f := range pl.SolverFlags {
+		write("solver_flag", f)
+	}
+	if pl.SolverSeed != nil {
+		write("solver_seed", strconv.Itoa(*pl.SolverSeed))
+	} else {
+		write("solver_seed", "<none>")
+	}
+	entries := append([]ProofLockEntry(nil), pl.Entries...)
+	sort.Slice(entries, func(i, j int) bool {
+		return lessProofLockEntry(entries[i], entries[j])
+	})
+	write("entries_len", strconv.Itoa(len(entries)))
+	for _, e := range entries {
+		write("func", e.Func)
+		write("vc_id", e.VCID)
+		write("kind", e.Kind)
+		write("op", e.Op)
+		write("file", e.File)
+		write("line", strconv.Itoa(e.Line))
+		write("col", strconv.Itoa(e.Col))
+		write("status", e.Status)
+		write("vc_sha256", e.VCSHA256)
+	}
+	return buf.Bytes()
+}
+
+// SignProofLock signs pl with priv using Ed25519 and sets KeyID and Signature.
+func SignProofLock(pl *ProofLock, priv ed25519.PrivateKey) error {
+	if pl == nil {
+		return fmt.Errorf("proof lock is nil")
+	}
+	if len(priv) != ed25519.PrivateKeySize {
+		return fmt.Errorf("invalid ed25519 private key length")
+	}
+	if len(pl.Entries) == 0 {
+		return fmt.Errorf("cannot sign empty proof lock: entries must be non-empty")
+	}
+	pub := priv.Public().(ed25519.PublicKey)
+	pl.KeyID = proofLockKeyFingerprint(pub)
+	sig := ed25519.Sign(priv, proofLockTranscript(*pl))
+	pl.Signature = base64.StdEncoding.EncodeToString(sig)
+	return nil
+}
+
+// VerifyProofLockSignature validates pl's Ed25519 signature and key fingerprint against pub.
+func VerifyProofLockSignature(pl *ProofLock, pub ed25519.PublicKey) error {
+	if pl == nil {
+		return fmt.Errorf("proof lock is nil")
+	}
+	if len(pub) != ed25519.PublicKeySize {
+		return fmt.Errorf("invalid ed25519 public key length")
+	}
+	if pl.KeyID == "" || pl.Signature == "" {
+		return fmt.Errorf("proof lock is unsigned")
+	}
+	wantKID := proofLockKeyFingerprint(pub)
+	if pl.KeyID != wantKID {
+		return fmt.Errorf("proof lock key_id %q does not match public key %q", pl.KeyID, wantKID)
+	}
+	sig, err := base64.StdEncoding.DecodeString(pl.Signature)
+	if err != nil || len(sig) != ed25519.SignatureSize {
+		return fmt.Errorf("proof lock signature is invalid base64 or wrong length")
+	}
+	if !ed25519.Verify(pub, proofLockTranscript(*pl), sig) {
+		return fmt.Errorf("proof lock Ed25519 signature verification failed")
+	}
+	return nil
 }
 
 // ProofLockEntry pins one solver-proved SMT verification condition.
@@ -182,6 +275,9 @@ func BuildProofLockFromResultsStrict(solver string, units []*FuncUnit, results [
 	} else {
 		solver = ""
 	}
+	if len(entries) == 0 {
+		return ProofLock{}, fmt.Errorf("cannot build empty proof lock: no PROVED verification conditions")
+	}
 	return ProofLock{
 		Version:       1,
 		Logic:         "QF_BV",
@@ -291,6 +387,8 @@ func LoadProofLock(path string) (*ProofLock, error) {
 		"solver_flags":   true,
 		"solver_seed":    true,
 		"entries":        true,
+		"key_id":         true,
+		"signature":      true,
 	}
 	for _, f := range root.Fields {
 		if !allowedRoot[f.Key] {
@@ -358,6 +456,23 @@ func LoadProofLock(path string) (*ProofLock, error) {
 		s := int(n)
 		solverSeed = &s
 	}
+	var keyID, signature string
+	_, hasKeyID := root.Index["key_id"]
+	_, hasSig := root.Index["signature"]
+	if hasKeyID != hasSig {
+		return nil, fmt.Errorf("proof lock %q: key_id and signature must both be present or both omitted", path)
+	}
+	if hasKeyID {
+		var err error
+		keyID, err = plExpectString(root, "key_id", "root")
+		if err != nil || strings.TrimSpace(keyID) == "" {
+			return nil, fmt.Errorf("proof lock %q: root.key_id must be a non-empty string", path)
+		}
+		signature, err = plExpectString(root, "signature", "root")
+		if err != nil || strings.TrimSpace(signature) == "" {
+			return nil, fmt.Errorf("proof lock %q: root.signature must be a non-empty string", path)
+		}
+	}
 	enIdx, ok := root.Index["entries"]
 	if !ok {
 		return nil, fmt.Errorf("proof lock %q: missing required field \"entries\"", path)
@@ -365,6 +480,9 @@ func LoadProofLock(path string) (*ProofLock, error) {
 	enNode := root.Fields[enIdx].Node
 	if enNode.Kind != rt.JSONArray {
 		return nil, fmt.Errorf("proof lock %q: entries must be an array", path)
+	}
+	if len(enNode.Elems) == 0 {
+		return nil, fmt.Errorf("proof lock %q: entries must be non-empty", path)
 	}
 	allowedEntry := map[string]bool{
 		"func": true, "vc_id": true, "kind": true, "op": true,
@@ -449,6 +567,8 @@ func LoadProofLock(path string) (*ProofLock, error) {
 		SolverFlags:   solverFlags,
 		SolverSeed:    solverSeed,
 		Entries:       entries,
+		KeyID:         keyID,
+		Signature:     signature,
 	}, nil
 }
 
@@ -551,16 +671,27 @@ func canonicalAllowedSolver(raw string) (string, bool) {
 	return "", false
 }
 
-// ProofLockPolicy pins optional solver provenance requirements when verifying a proof lock.
+// ProofLockPolicy pins optional solver provenance and signature requirements when verifying a proof lock.
 type ProofLockPolicy struct {
-	AllowedSolvers  []string
-	ExpectedVersion string
-	ExpectedSeed    string
-	ExpectedFlags   []string
-	RequireMetadata bool
+	AllowedSolvers   []string
+	ExpectedVersion  string
+	ExpectedSeed     string
+	ExpectedFlags    []string
+	RequireMetadata  bool
+	PublicKey        ed25519.PublicKey
+	RequireSignature bool
 }
 
-func validateProofLockPolicy(lockPath string, pl *ProofLock, policy ProofLockPolicy) error {
+func validateProofLockPolicy(lockPath string, pl *ProofLock, policy ProofLockPolicy) (sigVerified bool, err error) {
+	if policy.RequireSignature || len(policy.PublicKey) > 0 {
+		if len(policy.PublicKey) == 0 {
+			return false, fmt.Errorf("proof lock %q: policy requires signature verification but no public key was provided", lockPath)
+		}
+		if err := VerifyProofLockSignature(pl, policy.PublicKey); err != nil {
+			return false, fmt.Errorf("proof lock %q: %w", lockPath, err)
+		}
+		sigVerified = true
+	}
 	if len(policy.AllowedSolvers) > 0 {
 		base := normalizeBinaryBase(pl.Solver)
 		matched := false
@@ -572,30 +703,30 @@ func validateProofLockPolicy(lockPath string, pl *ProofLock, policy ProofLockPol
 			}
 		}
 		if !matched {
-			return fmt.Errorf("proof lock %q: solver %q is not permitted by policy (allowed: %s)", lockPath, pl.Solver, strings.Join(policy.AllowedSolvers, ", "))
+			return false, fmt.Errorf("proof lock %q: solver %q is not permitted by policy (allowed: %s)", lockPath, pl.Solver, strings.Join(policy.AllowedSolvers, ", "))
 		}
 	}
 	if policy.RequireMetadata {
 		if strings.TrimSpace(pl.SolverVersion) == "" {
-			return fmt.Errorf("proof lock %q: policy requires non-empty solver_version", lockPath)
+			return false, fmt.Errorf("proof lock %q: policy requires non-empty solver_version", lockPath)
 		}
 		if len(pl.SolverFlags) == 0 {
-			return fmt.Errorf("proof lock %q: policy requires non-empty solver_flags", lockPath)
+			return false, fmt.Errorf("proof lock %q: policy requires non-empty solver_flags", lockPath)
 		}
 		if pl.SolverSeed == nil {
-			return fmt.Errorf("proof lock %q: policy requires solver_seed", lockPath)
+			return false, fmt.Errorf("proof lock %q: policy requires solver_seed", lockPath)
 		}
 	}
 	if policy.ExpectedVersion != "" && pl.SolverVersion != policy.ExpectedVersion {
-		return fmt.Errorf("proof lock %q: solver_version %q does not match policy %q", lockPath, pl.SolverVersion, policy.ExpectedVersion)
+		return false, fmt.Errorf("proof lock %q: solver_version %q does not match policy %q", lockPath, pl.SolverVersion, policy.ExpectedVersion)
 	}
 	if strings.TrimSpace(policy.ExpectedSeed) != "" {
 		wantSeed, err := strconv.Atoi(strings.TrimSpace(policy.ExpectedSeed))
 		if err != nil {
-			return fmt.Errorf("proof lock %q: invalid policy expected seed %q: %w", lockPath, policy.ExpectedSeed, err)
+			return false, fmt.Errorf("proof lock %q: invalid policy expected seed %q: %w", lockPath, policy.ExpectedSeed, err)
 		}
 		if pl.SolverSeed == nil || *pl.SolverSeed != wantSeed {
-			return fmt.Errorf("proof lock %q: solver_seed does not match policy %d", lockPath, wantSeed)
+			return false, fmt.Errorf("proof lock %q: solver_seed does not match policy %d", lockPath, wantSeed)
 		}
 	}
 	if policy.ExpectedFlags != nil {
@@ -606,10 +737,10 @@ func validateProofLockPolicy(lockPath string, pl *ProofLock, policy ProofLockPol
 			}
 		}
 		if !same {
-			return fmt.Errorf("proof lock %q: solver_flags %v do not match policy %v", lockPath, pl.SolverFlags, policy.ExpectedFlags)
+			return false, fmt.Errorf("proof lock %q: solver_flags %v do not match policy %v", lockPath, pl.SolverFlags, policy.ExpectedFlags)
 		}
 	}
-	return nil
+	return sigVerified, nil
 }
 
 // VerifyProofLockWithPolicy validates lockPath against cp and enforces policy provenance constraints.
@@ -618,12 +749,28 @@ func VerifyProofLockWithPolicy(cp *checker.CheckedProgram, lockPath string, poli
 	if err != nil {
 		return err
 	}
-	if err := validateProofLockPolicy(lockPath, pl, policy); err != nil {
+	if _, err := validateProofLockPolicy(lockPath, pl, policy); err != nil {
 		return err
 	}
 	units := EmitProgram(cp)
-	_, err = matchProofLock(lockPath, units, pl)
-	return err
+	verified, err := matchProofLock(lockPath, units, pl)
+	if err != nil {
+		return err
+	}
+	for _, u := range units {
+		if u == nil || !u.Supported {
+			continue
+		}
+		for _, vc := range u.VCs {
+			if !verified[vcKey{fn: u.Name, vcID: vc.ID}] {
+				continue
+			}
+			if status, detail := SelfCheckVC(u, vc); status == SelfCheckRefuted {
+				return fmt.Errorf("proof lock %q: self-check refuted %s/%s (%s)", lockPath, u.Name, vc.ID, detail)
+			}
+		}
+	}
+	return nil
 }
 
 func VerifyProofLock(cp *checker.CheckedProgram, lockPath string) error {
@@ -639,19 +786,38 @@ func ApplyProofLock(cp *checker.CheckedProgram, lockPath string) (int, error) {
 	return ApplyProofLockWithPolicy(cp, lockPath, ProofLockPolicy{})
 }
 
-// ApplyProofLockWithPolicy behaves like ApplyProofLock while enforcing solver provenance policy.
+// ApplyProofLockWithPolicy behaves like ApplyProofLock while enforcing solver provenance
+// and Ed25519 signature policy plus lightweight self-check refutation/confirmation.
 func ApplyProofLockWithPolicy(cp *checker.CheckedProgram, lockPath string, policy ProofLockPolicy) (int, error) {
 	pl, err := LoadProofLock(lockPath)
 	if err != nil {
 		return 0, err
 	}
-	if err := validateProofLockPolicy(lockPath, pl, policy); err != nil {
+	sigVerified, err := validateProofLockPolicy(lockPath, pl, policy)
+	if err != nil {
 		return 0, err
 	}
 	units := EmitProgram(cp)
 	verified, err := matchProofLock(lockPath, units, pl)
 	if err != nil {
 		return 0, err
+	}
+	selfStatus := make(map[vcKey]SelfCheckStatus, len(verified))
+	for _, u := range units {
+		if u == nil || !u.Supported {
+			continue
+		}
+		for _, vc := range u.VCs {
+			k := vcKey{fn: u.Name, vcID: vc.ID}
+			if !verified[k] {
+				continue
+			}
+			st, detail := SelfCheckVC(u, vc)
+			if st == SelfCheckRefuted {
+				return 0, fmt.Errorf("proof lock %q: self-check refuted %s/%s (%s)", lockPath, u.Name, vc.ID, detail)
+			}
+			selfStatus[k] = st
+		}
 	}
 	type arithLoc struct {
 		fn   string
@@ -680,7 +846,7 @@ func ApplyProofLockWithPolicy(cp *checker.CheckedProgram, lockPath string, polic
 		}
 		allOK := true
 		for _, k := range keys {
-			if !verified[k] {
+			if !verified[k] || (!sigVerified && selfStatus[k] != SelfCheckProved) {
 				allOK = false
 				break
 			}
@@ -743,7 +909,41 @@ func ApplyProofLockWithPolicy(cp *checker.CheckedProgram, lockPath string, polic
 			rec.Status = "PROVED"
 		}
 	}
+	if cp.Core != nil {
+		for _, u := range units {
+			if u == nil || !u.Supported {
+				continue
+			}
+			cf := cp.Core.Funcs[u.Name]
+			if cf == nil {
+				continue
+			}
+			markCoreStmtsProvedSafe(cf.Body, func(pos ast.Pos, op string) bool {
+				return provedLocs[arithLoc{fn: u.Name, file: filepath.Base(pos.File), line: pos.Line, col: pos.Col, op: op}]
+			})
+		}
+	}
 	return applied, nil
+}
+
+func markCoreStmtsProvedSafe(stmts []checker.CoreStmt, isProved func(ast.Pos, string) bool) {
+	for i := range stmts {
+		s := &stmts[i]
+		if (s.Op == checker.CoreOpBinary || s.Op == checker.CoreOpUnary) && isProved(s.Pos, s.Text) {
+			s.ProvedSafe = true
+		}
+		markCoreStmtsProvedSafe(s.RHSPrep, isProved)
+		for j := range s.Branches {
+			markCoreStmtsProvedSafe(s.Branches[j].Prep, isProved)
+			markCoreStmtsProvedSafe(s.Branches[j].Body, isProved)
+		}
+		markCoreStmtsProvedSafe(s.Else, isProved)
+		markCoreStmtsProvedSafe(s.LoopPrep, isProved)
+		markCoreStmtsProvedSafe(s.Body, isProved)
+		for j := range s.Arms {
+			markCoreStmtsProvedSafe(s.Arms[j].Body, isProved)
+		}
+	}
 }
 
 func walkASTExprs(b *ast.BlockStmt, visit func(ast.Expr)) {

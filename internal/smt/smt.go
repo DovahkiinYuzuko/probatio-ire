@@ -508,6 +508,12 @@ func solverSpec(solverBin string) (kind string, flags []string, seed *int, incre
 		return "z3", []string{"-in", "-smt2"}, &s, true
 	case matchCanonicalSolver(base, "cvc5"):
 		return "cvc5", []string{"--incremental", "--lang", "smt2"}, nil, true
+	case matchCanonicalSolver(base, "bitwuzla"):
+		return "bitwuzla", []string{"--lang", "smt2", "--produce-models"}, nil, true
+	case matchCanonicalSolver(base, "yices-smt2"):
+		return "yices-smt2", []string{"--incremental"}, nil, true
+	case matchCanonicalSolver(base, "boolector"):
+		return "boolector", []string{"--smt2", "--incremental"}, nil, true
 	default:
 		return "", solverArgs(solverBin), nil, false
 	}
@@ -1315,10 +1321,18 @@ func splitTopLevelSexps(listExpr string) []string {
 
 func solverArgs(solverBin string) []string {
 	base := normalizeBinaryBase(solverBin)
-	if strings.Contains(base, "cvc5") || strings.Contains(base, "cvc4") {
+	switch {
+	case matchCanonicalSolver(base, "cvc5") || strings.Contains(base, "cvc5") || strings.Contains(base, "cvc4"):
 		return []string{"--lang", "smt2", "--produce-models"}
+	case matchCanonicalSolver(base, "bitwuzla"):
+		return []string{"--lang", "smt2", "--produce-models"}
+	case matchCanonicalSolver(base, "yices-smt2"):
+		return []string{}
+	case matchCanonicalSolver(base, "boolector"):
+		return []string{"--smt2"}
+	default:
+		return []string{"-smt2", "-in"}
 	}
-	return []string{"-smt2", "-in"}
 }
 
 var valPairHexRe = regexp.MustCompile(`\(([A-Za-z0-9_]+)\s+#x([0-9a-fA-F]+)\)`)

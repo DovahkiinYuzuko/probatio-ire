@@ -304,6 +304,12 @@ func constraintEntry(c ast.Constraint) ConstraintEntry {
 			lo, hi := c.MinInt, c.MaxInt
 			e.MinInt, e.MaxInt = &lo, &hi
 		}
+	} else if c.Kind == "min_len" {
+		lo := c.MinInt
+		e.MinInt = &lo
+	} else if c.Kind == "max_len" {
+		hi := c.MaxInt
+		e.MaxInt = &hi
 	}
 	return e
 }
@@ -946,6 +952,26 @@ func diffConstraints(typeName string, oldC, curC []ConstraintEntry) []DiffEntry 
 		}
 	}
 
+	for _, kind := range []string{"min_len", "max_len"} {
+		os := oldByKind[kind]
+		cs := curByKind[kind]
+		if len(os) == 1 && len(cs) == 1 && os[0].Text != cs[0].Text {
+			handled[kind] = true
+			o, c := os[0], cs[0]
+			var widened bool
+			if kind == "min_len" {
+				widened = derefInt(c.MinInt) < derefInt(o.MinInt)
+			} else {
+				widened = derefInt(c.MaxInt) > derefInt(o.MaxInt)
+			}
+			if widened {
+				out = append(out, DiffEntry{Risk: "HIGH", Kind: "constraint_widened", Symbol: typeName, Detail: fmt.Sprintf("%s widened from %s to %s", kind, o.Text, c.Text)})
+			} else {
+				out = append(out, DiffEntry{Risk: "LOW", Kind: "constraint_narrowed", Symbol: typeName, Detail: fmt.Sprintf("%s narrowed from %s to %s", kind, o.Text, c.Text)})
+			}
+		}
+	}
+
 	for text, c := range oldMap {
 		if handled[c.Kind] {
 			continue
@@ -979,6 +1005,46 @@ func HighCount(entries []DiffEntry) int {
 // HasExpansion returns true if any diff entry is HIGH risk.
 func HasExpansion(entries []DiffEntry) bool {
 	return HighCount(entries) > 0
+}
+
+// MonotonicLockResult summarizes a monotonic non-relaxation contract check against a baseline manifest.
+type MonotonicLockResult struct {
+	Allowed    bool        `json:"allowed"`
+	Violations []DiffEntry `json:"violations"`
+	Changes    []DiffEntry `json:"changes"`
+}
+
+// IsMonotonicViolation reports whether e represents a privilege expansion or contract
+// relaxation that must be blocked by the monotonic non-relaxation lock (all HIGH entries
+// plus privilege/attack-surface expanding MEDIUM entries).
+func IsMonotonicViolation(e DiffEntry) bool {
+	if e.Risk == "HIGH" {
+		return true
+	}
+	if e.Risk == "MEDIUM" {
+		switch e.Kind {
+		case "read_added", "schema_added", "extern_pure_added", "fn_to_flow", "flow_added", "opaque_type_added", "schema_field_added":
+			return true
+		}
+	}
+	return false
+}
+
+// CheckMonotonicLock compares old (baseline) against cur and reports every relaxation
+// or privilege expansion that violates monotonic non-relaxation.
+func CheckMonotonicLock(old, cur *Manifest) MonotonicLockResult {
+	changes := Diff(old, cur)
+	violations := []DiffEntry{}
+	for _, e := range changes {
+		if IsMonotonicViolation(e) {
+			violations = append(violations, e)
+		}
+	}
+	return MonotonicLockResult{
+		Allowed:    len(violations) == 0,
+		Violations: violations,
+		Changes:    changes,
+	}
 }
 
 func stripOptionalType(t string) string {

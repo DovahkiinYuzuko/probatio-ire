@@ -61,9 +61,12 @@ type AuditGapsSummary struct {
 	TypesAudited     int `json:"types_audited"`
 	TagsAudited      int `json:"tags_audited"`
 	FlowsAudited     int `json:"flows_audited"`
-	UninhabitedTypes int `json:"uninhabited_types"`
-	VacuousTags      int `json:"vacuous_tags"`
-	UnsatTags        int `json:"unsat_tags"`
+	UninhabitedTypes       int `json:"uninhabited_types"`
+	VacuousTags            int `json:"vacuous_tags"`
+	UnsatTags              int `json:"unsat_tags"`
+	UnprotectedExternCalls int `json:"unprotected_extern_calls"`
+	MutationSurvivedGates  int `json:"mutation_survived_gates"`
+	RitualTags             int `json:"ritual_tags"`
 }
 
 // AuditGapsReport captures red-team contract gap findings and boundary previews.
@@ -155,15 +158,55 @@ func RunAuditGaps(ctx context.Context, target string, cp *checker.CheckedProgram
 				})
 			}
 		}
-		if len(fi.Produces) > 0 && !hasGate && !blockHasGateCheck(cp, fi.Decl.Body) {
-			rep.Findings = append(rep.Findings, GapFinding{
-				Severity:   "MEDIUM",
-				Code:       "EMPTY_GATE",
-				Symbol:     fname,
-				Location:   loc,
-				Message:    fmt.Sprintf("flow %q produces proof tag(s) %s unconditionally without any branch, match, prerequisite tag, Err return, or fallible check", fname, strings.Join(fi.Produces, ", ")),
-				Suggestion: "add explicit validation that returns Err(...) on rejection, or attach a non-trivial `proves (...)` predicate",
-			})
+		if len(fi.Produces) > 0 && !hasGate {
+			if !blockCanReject(cp, fi.Decl.Body) {
+				rep.Findings = append(rep.Findings, GapFinding{
+					Severity:   "HIGH",
+					Code:       "EMPTY_GATE",
+					Symbol:     fname,
+					Location:   loc,
+					Message:    fmt.Sprintf("flow %q produces proof tag(s) %s unconditionally without any reachable rejection path (dummy if or dead Err branch)", fname, strings.Join(fi.Produces, ", ")),
+					Suggestion: "add explicit validation with a reachable Err(...) rejection path and attach a non-trivial `proves (...)` predicate",
+				})
+			} else if flowHasProvesTag(cp, fi) {
+				mutFindings := runProvesMutationAudit(ctx, cp, fi, opts)
+				rep.Summary.MutationSurvivedGates += len(mutFindings)
+				rep.Findings = append(rep.Findings, mutFindings...)
+			} else {
+				rep.Summary.RitualTags++
+				rep.Findings = append(rep.Findings, GapFinding{
+					Severity:   "MEDIUM",
+					Code:       "RITUAL_TAG",
+					Symbol:     fname,
+					Location:   loc,
+					Message:    fmt.Sprintf("flow %q produces tag(s) %s without any `proves (...)` predicate, so inverting or removing checks still compiles and passes proof verification", fname, strings.Join(fi.Produces, ", ")),
+					Suggestion: "attach a `proves (...)` predicate to each produced tag so gate conditions are mechanically verified",
+				})
+			}
+		}
+		if !hasGate {
+			directExt := blockDirectEffectfulExterns(cp, fi.Decl.Body)
+			if len(directExt) > 0 {
+				rep.Summary.UnprotectedExternCalls++
+				rep.Findings = append(rep.Findings, GapFinding{
+					Severity:   "HIGH",
+					Code:       "UNPROTECTED_EXTERN_CALL",
+					Symbol:     fname,
+					Location:   loc,
+					Message:    fmt.Sprintf("flow %q calls non-pure extern(s) (%s) directly without any requires or consumes proof tag", fname, strings.Join(directExt, ", ")),
+					Suggestion: fmt.Sprintf("gate %q with a `requires` or `consumes` proof tag before calling %s", fname, strings.Join(directExt, ", ")),
+				})
+			} else if transExt, allGated := flowTransitiveEffectfulExterns(cp, fname); len(transExt) > 0 && !(fname == "main" && allGated) && !allGated {
+				rep.Summary.UnprotectedExternCalls++
+				rep.Findings = append(rep.Findings, GapFinding{
+					Severity:   "MEDIUM",
+					Code:       "UNPROTECTED_EXTERN_CALL",
+					Symbol:     fname,
+					Location:   loc,
+					Message:    fmt.Sprintf("flow %q calls non-pure extern(s) (%s) transitively without any requires or consumes proof tag", fname, strings.Join(transExt, ", ")),
+					Suggestion: fmt.Sprintf("gate %q or its callees with a `requires` or `consumes` proof tag", fname),
+				})
+			}
 		}
 	}
 
@@ -1291,9 +1334,10 @@ func FormatAuditGapsText(rep AuditGapsReport) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "probatio-ire audit-gaps: %s (high=%d medium=%d low=%d info=%d)\n",
 		rep.Target, rep.Summary.High, rep.Summary.Medium, rep.Summary.Low, rep.Summary.Info)
-	fmt.Fprintf(&b, "  audited: flows=%d tags=%d types=%d (uninhabited=%d vacuous_tags=%d unsat_tags=%d)\n",
+	fmt.Fprintf(&b, "  audited: flows=%d tags=%d types=%d (uninhabited=%d vacuous_tags=%d unsat_tags=%d unprotected_extern=%d mutation_survived=%d ritual_tags=%d)\n",
 		rep.Summary.FlowsAudited, rep.Summary.TagsAudited, rep.Summary.TypesAudited,
-		rep.Summary.UninhabitedTypes, rep.Summary.VacuousTags, rep.Summary.UnsatTags)
+		rep.Summary.UninhabitedTypes, rep.Summary.VacuousTags, rep.Summary.UnsatTags,
+		rep.Summary.UnprotectedExternCalls, rep.Summary.MutationSurvivedGates, rep.Summary.RitualTags)
 	for _, f := range rep.Findings {
 		loc := ""
 		if f.Location != "" {
