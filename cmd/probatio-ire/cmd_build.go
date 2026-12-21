@@ -1,0 +1,481 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"probatio-ire/internal/diag"
+	"probatio-ire/internal/driver"
+	"probatio-ire/internal/smt"
+	"probatio-ire/internal/witness"
+	"runtime"
+	"sort"
+	"strings"
+)
+
+func cmdCheck(args []string) int {
+	asJSON := false
+	requireProof := false
+	solverBin := ""
+	var pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--json":
+			asJSON = true
+		case a == "--require-proof":
+			requireProof = true
+		case a == "--solver":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire check: missing value for --solver")
+				return 2
+			}
+			i++
+			solverBin = args[i]
+		case strings.HasPrefix(a, "--solver="):
+			solverBin = strings.TrimPrefix(a, "--solver=")
+		case strings.HasPrefix(a, "-"):
+			fmt.Fprintf(os.Stderr, "probatio-ire check: unknown flag %q\n", a)
+			return 2
+		default:
+			pos = append(pos, a)
+		}
+	}
+	if len(pos) != 1 {
+		fmt.Fprintln(os.Stderr, "usage: probatio-ire check [--json] [--require-proof] [--solver <bin>] <path>")
+		return 2
+	}
+	cp, ds := driver.Check(pos[0])
+	if len(ds) > 0 {
+		emitDiagnostics(ds, asJSON)
+		return 1
+	}
+	tagProofs := smt.CheckTagProofs(context.Background(), cp, solverBin)
+	var proofDiags []diag.Diagnostic
+	var unverified []smt.TagProofResult
+	for _, tp := range tagProofs {
+		if tp.Status == "COUNTEREXAMPLE" {
+			msg := fmt.Sprintf("flow %q violates %s proves (%s)", tp.Flow, tp.Tag, tp.Predicate)
+			if tp.Detail != "" {
+				msg += ": " + tp.Detail
+			}
+			if len(tp.Counterexample) > 0 {
+				keys := make([]string, 0, len(tp.Counterexample))
+				for k := range tp.Counterexample {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				parts := make([]string, 0, len(keys))
+				for _, k := range keys {
+					parts = append(parts, fmt.Sprintf("%s=%s", k, tp.Counterexample[k]))
+				}
+				msg += " (counterexample: " + strings.Join(parts, ", ") + ")"
+			}
+			proofDiags = append(proofDiags, diag.Diagnostic{
+				File:     tp.File,
+				Line:     tp.Line,
+				Col:      1,
+				Code:     "E_TAG_PROOF_FAILED",
+				Category: diag.CatCodeFix,
+				Rule:     "tag_proof",
+				Symbol:   tp.Flow,
+				Message:  msg,
+			})
+		} else if tp.Status == "UNVERIFIED" {
+			unverified = append(unverified, tp)
+			if requireProof {
+				proofDiags = append(proofDiags, diag.Diagnostic{
+					File:     tp.File,
+					Line:     tp.Line,
+					Col:      1,
+					Code:     "E_TAG_PROOF_UNVERIFIED",
+					Category: diag.CatCodeFix,
+					Rule:     "tag_proof",
+					Symbol:   tp.Flow,
+					Message:  fmt.Sprintf("flow %q could not verify %s proves (%s) (%s)", tp.Flow, tp.Tag, tp.Predicate, tp.Detail),
+				})
+			}
+		}
+	}
+	if len(proofDiags) > 0 {
+		emitDiagnostics(proofDiags, asJSON)
+		return 1
+	}
+	if asJSON {
+		if len(tagProofs) > 0 {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetEscapeHTML(false)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(map[string]any{"diagnostics": []any{}, "tag_proofs": tagProofs})
+		} else {
+			_ = diag.WriteJSON(os.Stdout, nil)
+		}
+	} else {
+		fmt.Println("ok")
+		for _, u := range unverified {
+			fmt.Fprintf(os.Stderr, "UNVERIFIED tag proof: %s -> %s proves (%s) (%s)\n", u.Flow, u.Tag, u.Predicate, u.Detail)
+		}
+	}
+	return 0
+}
+
+func loadProofLockPolicyFromPub(pubPath string) (smt.ProofLockPolicy, error) {
+	if strings.TrimSpace(pubPath) == "" {
+		return smt.ProofLockPolicy{}, nil
+	}
+	pub, _, err := witness.LoadPublicKey(pubPath)
+	if err != nil {
+		return smt.ProofLockPolicy{}, err
+	}
+	return smt.ProofLockPolicy{
+		PublicKey:        pub,
+		RequireSignature: true,
+	}, nil
+}
+
+func cmdEmitGo(args []string) int {
+	outFile := ""
+	outDir := ""
+	proofLock := ""
+	proofLockPub := ""
+	baselineManifest := ""
+	asJSON := false
+	var pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-o" || a == "--out":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire emit-go: missing argument for -o")
+				return 2
+			}
+			i++
+			outFile = args[i]
+		case strings.HasPrefix(a, "-o="):
+			outFile = a[len("-o="):]
+		case a == "--out-dir":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire emit-go: missing argument for --out-dir")
+				return 2
+			}
+			i++
+			outDir = args[i]
+		case strings.HasPrefix(a, "--out-dir="):
+			outDir = a[len("--out-dir="):]
+		case a == "--proof-lock":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire emit-go: missing argument for --proof-lock")
+				return 2
+			}
+			i++
+			proofLock = args[i]
+		case strings.HasPrefix(a, "--proof-lock="):
+			proofLock = strings.TrimPrefix(a, "--proof-lock=")
+		case a == "--proof-lock-pub":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire emit-go: missing argument for --proof-lock-pub")
+				return 2
+			}
+			i++
+			proofLockPub = args[i]
+		case strings.HasPrefix(a, "--proof-lock-pub="):
+			proofLockPub = strings.TrimPrefix(a, "--proof-lock-pub=")
+		case a == "--baseline-manifest":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire emit-go: missing argument for --baseline-manifest")
+				return 2
+			}
+			i++
+			baselineManifest = args[i]
+		case strings.HasPrefix(a, "--baseline-manifest="):
+			baselineManifest = strings.TrimPrefix(a, "--baseline-manifest=")
+		case a == "--json":
+			asJSON = true
+		case strings.HasPrefix(a, "-"):
+			fmt.Fprintf(os.Stderr, "probatio-ire emit-go: unknown flag %q\n", a)
+			return 2
+		default:
+			pos = append(pos, a)
+		}
+	}
+	if len(pos) != 1 || (outFile != "" && outDir != "") {
+		fmt.Fprintln(os.Stderr, "usage: probatio-ire emit-go [-o <file> | --out-dir <dir>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path>")
+		return 2
+	}
+	pol, err := loadProofLockPolicyFromPub(proofLockPub)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "probatio-ire emit-go: --proof-lock-pub: %v\n", err)
+		return 1
+	}
+	opts := driver.CompileOptions{
+		ProofLock:        proofLock,
+		ProofLockPolicy:  pol,
+		BaselineManifest: baselineManifest,
+	}
+	if outDir != "" {
+		if ds := driver.EmitGoDirWithOptions(pos[0], outDir, opts); len(ds) > 0 {
+			emitDiagnostics(ds, asJSON)
+			return 1
+		}
+		if asJSON {
+			_ = diag.WriteJSON(os.Stdout, nil)
+		}
+		return 0
+	}
+	src, ds := driver.EmitGoWithOptions(pos[0], opts)
+	if len(ds) > 0 {
+		emitDiagnostics(ds, asJSON)
+		return 1
+	}
+	if outFile != "" {
+		if err := os.WriteFile(outFile, src, 0644); err != nil {
+			fmt.Fprintf(os.Stderr, "probatio-ire emit-go: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	_, _ = os.Stdout.Write(src)
+	return 0
+}
+
+func cmdBuild(args []string) int {
+	outBin := ""
+	proofLock := ""
+	proofLockPub := ""
+	baselineManifest := ""
+	asJSON := false
+	var pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-o" || a == "--out":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire build: missing argument for -o")
+				return 2
+			}
+			i++
+			outBin = args[i]
+		case strings.HasPrefix(a, "-o="):
+			outBin = a[len("-o="):]
+		case a == "--proof-lock":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire build: missing argument for --proof-lock")
+				return 2
+			}
+			i++
+			proofLock = args[i]
+		case strings.HasPrefix(a, "--proof-lock="):
+			proofLock = strings.TrimPrefix(a, "--proof-lock=")
+		case a == "--proof-lock-pub":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire build: missing argument for --proof-lock-pub")
+				return 2
+			}
+			i++
+			proofLockPub = args[i]
+		case strings.HasPrefix(a, "--proof-lock-pub="):
+			proofLockPub = strings.TrimPrefix(a, "--proof-lock-pub=")
+		case a == "--baseline-manifest":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire build: missing argument for --baseline-manifest")
+				return 2
+			}
+			i++
+			baselineManifest = args[i]
+		case strings.HasPrefix(a, "--baseline-manifest="):
+			baselineManifest = strings.TrimPrefix(a, "--baseline-manifest=")
+		case a == "--json":
+			asJSON = true
+		case strings.HasPrefix(a, "-"):
+			fmt.Fprintf(os.Stderr, "probatio-ire build: unknown flag %q\n", a)
+			return 2
+		default:
+			pos = append(pos, a)
+		}
+	}
+	if len(pos) != 1 {
+		fmt.Fprintln(os.Stderr, "usage: probatio-ire build [-o <bin>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path>")
+		return 2
+	}
+	pol, err := loadProofLockPolicyFromPub(proofLockPub)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "probatio-ire build: --proof-lock-pub: %v\n", err)
+		return 1
+	}
+	target := pos[0]
+	if outBin == "" {
+		base := filepath.Base(filepath.Clean(target))
+		ext := filepath.Ext(base)
+		if ext == ".ire" {
+			base = base[:len(base)-len(ext)]
+		}
+		if base == "" || base == "." || base == "/" || base == string(filepath.Separator) {
+			base = "probatio-ire-app"
+		}
+		if runtime.GOOS == "windows" && !strings.EqualFold(filepath.Ext(base), ".exe") {
+			base += ".exe"
+		}
+		outBin = base
+	}
+	if ds := driver.BuildWithOptions(target, outBin, driver.CompileOptions{
+		ProofLock:        proofLock,
+		ProofLockPolicy:  pol,
+		BaselineManifest: baselineManifest,
+	}); len(ds) > 0 {
+		emitDiagnostics(ds, asJSON)
+		return 1
+	}
+	if asJSON {
+		_ = diag.WriteJSON(os.Stdout, nil)
+	}
+	return 0
+}
+
+func cmdRun(args []string, forceDryRun bool) int {
+	dryRun := forceDryRun
+	planOut := ""
+	traceLock := ""
+	proofLock := ""
+	proofLockPub := ""
+	baselineManifest := ""
+	asJSON := false
+	target := ""
+	var userArgs []string
+
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			userArgs = append(userArgs, args[i+1:]...)
+			break
+		}
+		if target != "" {
+			userArgs = append(userArgs, args[i:]...)
+			break
+		}
+		switch {
+		case a == "--dry-run":
+			dryRun = true
+		case a == "--plan-out" || (forceDryRun && (a == "-o" || a == "--out")):
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire: missing argument for --plan-out")
+				return 2
+			}
+			i++
+			planOut = args[i]
+			dryRun = true
+		case strings.HasPrefix(a, "--plan-out="):
+			planOut = a[len("--plan-out="):]
+			dryRun = true
+		case a == "--trace-lock":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire run: missing argument for --trace-lock")
+				return 2
+			}
+			i++
+			traceLock = args[i]
+		case strings.HasPrefix(a, "--trace-lock="):
+			traceLock = a[len("--trace-lock="):]
+		case a == "--proof-lock":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire run: missing argument for --proof-lock")
+				return 2
+			}
+			i++
+			proofLock = args[i]
+		case strings.HasPrefix(a, "--proof-lock="):
+			proofLock = strings.TrimPrefix(a, "--proof-lock=")
+		case a == "--proof-lock-pub":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire run: missing argument for --proof-lock-pub")
+				return 2
+			}
+			i++
+			proofLockPub = args[i]
+		case strings.HasPrefix(a, "--proof-lock-pub="):
+			proofLockPub = strings.TrimPrefix(a, "--proof-lock-pub=")
+		case a == "--baseline-manifest":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire run: missing argument for --baseline-manifest")
+				return 2
+			}
+			i++
+			baselineManifest = args[i]
+		case strings.HasPrefix(a, "--baseline-manifest="):
+			baselineManifest = strings.TrimPrefix(a, "--baseline-manifest=")
+		case a == "--json":
+			asJSON = true
+		case strings.HasPrefix(a, "-"):
+			fmt.Fprintf(os.Stderr, "probatio-ire run: unknown flag %q\n", a)
+			return 2
+		default:
+			target = a
+		}
+	}
+	if target == "" {
+		fmt.Fprintln(os.Stderr, "usage: probatio-ire run [--dry-run] [--plan-out <file>] [--trace-lock <file>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path> [-- args...]")
+		return 2
+	}
+	pol, err := loadProofLockPolicyFromPub(proofLockPub)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "probatio-ire run: --proof-lock-pub: %v\n", err)
+		return 1
+	}
+	code, ds := driver.RunWithOptions(target, driver.RunOptions{
+		DryRun:           dryRun,
+		PlanOut:          planOut,
+		TraceLock:        traceLock,
+		UserArgs:         userArgs,
+		ProofLock:        proofLock,
+		ProofLockPolicy:  pol,
+		BaselineManifest: baselineManifest,
+	}, os.Stdout, os.Stderr)
+	if len(ds) > 0 {
+		emitDiagnostics(ds, asJSON)
+		return 1
+	}
+	return code
+}
+
+func cmdValidate(args []string) int {
+	dataPath := ""
+	asJSON := false
+	var pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--data":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire validate: missing argument for --data")
+				return 2
+			}
+			i++
+			dataPath = args[i]
+		case strings.HasPrefix(a, "--data="):
+			dataPath = a[len("--data="):]
+		case a == "--json":
+			asJSON = true
+		case strings.HasPrefix(a, "-"):
+			fmt.Fprintf(os.Stderr, "probatio-ire validate: unknown flag %q\n", a)
+			return 2
+		default:
+			pos = append(pos, a)
+		}
+	}
+	if len(pos) != 1 {
+		fmt.Fprintln(os.Stderr, "usage: probatio-ire validate [--data <file>] [--json] <path>")
+		return 2
+	}
+	ds := driver.ValidateData(pos[0], dataPath)
+	if len(ds) > 0 {
+		emitDiagnostics(ds, asJSON)
+		return 1
+	}
+	if asJSON {
+		_ = diag.WriteJSON(os.Stdout, nil)
+	} else {
+		fmt.Println("ok")
+	}
+	return 0
+}
