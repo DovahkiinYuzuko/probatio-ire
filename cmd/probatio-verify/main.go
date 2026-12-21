@@ -1,7 +1,8 @@
 // Command probatio-verify independently inspects an emitted Probatio Ire Go
 // module directory against a strict manifest.json contract using Go's standard
-// go/parser, go/ast, and go/types packages. It intentionally imports zero
-// probatio-ire/internal/* packages.
+// go/parser, go/ast, and go/types packages together with probatio-ire/runtime,
+// probatio-ire/runtime/rt, and probatio-ire/puritycore (opt-in --purity-lock).
+// It intentionally imports zero probatio-ire/internal/* packages.
 //
 // Exit codes:
 //

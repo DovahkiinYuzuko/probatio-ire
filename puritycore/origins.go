@@ -78,7 +78,7 @@ func (fa *funcAnalyzer) exprParamOrigins(e ast.Expr) map[int]bool {
 					return nil
 				case "append":
 					var merged map[int]bool
-					if len(x.Args) > 0 && !isCapacityCappedSlice(x.Args[0]) {
+					if len(x.Args) > 0 && !appendCreatesFreshSlice(x) {
 						merged = mergeIntSets(merged, fa.exprParamOrigins(x.Args[0]))
 					}
 					for i := 1; i < len(x.Args); i++ {
@@ -92,8 +92,10 @@ func (fa *funcAnalyzer) exprParamOrigins(e ast.Expr) map[int]bool {
 		}
 		if isPointerOrRefOrTuple(fa.lp.info.TypeOf(x)) {
 			var merged map[int]bool
-			if sel := unwrapSelectorOnly(x.Fun); sel != nil && fa.lp.info.Selections[sel] != nil && isPointerOrRef(fa.lp.info.TypeOf(sel.X)) {
-				merged = mergeIntSets(merged, fa.exprParamOrigins(sel.X))
+			if sel := unwrapSelectorOnly(x.Fun); sel != nil {
+				if tsel := fa.lp.info.Selections[sel]; tsel != nil && tsel.Kind() != types.MethodExpr && isPointerOrRef(fa.lp.info.TypeOf(sel.X)) {
+					merged = mergeIntSets(merged, fa.exprParamOrigins(sel.X))
+				}
 			}
 			for _, a := range x.Args {
 				if isPointerOrRef(fa.lp.info.TypeOf(a)) {
@@ -185,7 +187,7 @@ func (fa *funcAnalyzer) exprGlobalOrigins(e ast.Expr) map[*types.Var]bool {
 					return nil
 				case "append":
 					var merged map[*types.Var]bool
-					if len(x.Args) > 0 && !isCapacityCappedSlice(x.Args[0]) {
+					if len(x.Args) > 0 && !appendCreatesFreshSlice(x) {
 						merged = mergeVarSets(merged, fa.exprGlobalOrigins(x.Args[0]))
 					}
 					for i := 1; i < len(x.Args); i++ {
@@ -199,8 +201,10 @@ func (fa *funcAnalyzer) exprGlobalOrigins(e ast.Expr) map[*types.Var]bool {
 		}
 		if isPointerOrRefOrTuple(fa.lp.info.TypeOf(x)) {
 			var merged map[*types.Var]bool
-			if sel := unwrapSelectorOnly(x.Fun); sel != nil && fa.lp.info.Selections[sel] != nil && isPointerOrRef(fa.lp.info.TypeOf(sel.X)) {
-				merged = mergeVarSets(merged, fa.exprGlobalOrigins(sel.X))
+			if sel := unwrapSelectorOnly(x.Fun); sel != nil {
+				if tsel := fa.lp.info.Selections[sel]; tsel != nil && tsel.Kind() != types.MethodExpr && isPointerOrRef(fa.lp.info.TypeOf(sel.X)) {
+					merged = mergeVarSets(merged, fa.exprGlobalOrigins(sel.X))
+				}
 			}
 			for _, a := range x.Args {
 				if isPointerOrRef(fa.lp.info.TypeOf(a)) {
@@ -217,12 +221,14 @@ func (fa *funcAnalyzer) trackRangeFuncOrigin(v *types.Var, expr ast.Expr) {
 	rx := unwrapParens(expr)
 	switch x := rx.(type) {
 	case *ast.CallExpr:
-		if sel := unwrapSelectorOnly(x.Fun); sel != nil && fa.lp.info.Selections[sel] != nil && isPointerOrRef(fa.lp.info.TypeOf(sel.X)) {
-			if orig := fa.exprParamOrigins(sel.X); len(orig) > 0 {
-				fa.varAliasParam[v] = mergeIntSets(fa.varAliasParam[v], orig)
-			}
-			if gs := fa.exprGlobalOrigins(sel.X); len(gs) > 0 {
-				fa.varAliasGlob[v] = mergeVarSets(fa.varAliasGlob[v], gs)
+		if sel := unwrapSelectorOnly(x.Fun); sel != nil {
+			if tsel := fa.lp.info.Selections[sel]; tsel != nil && tsel.Kind() != types.MethodExpr && isPointerOrRef(fa.lp.info.TypeOf(sel.X)) {
+				if orig := fa.exprParamOrigins(sel.X); len(orig) > 0 {
+					fa.varAliasParam[v] = mergeIntSets(fa.varAliasParam[v], orig)
+				}
+				if gs := fa.exprGlobalOrigins(sel.X); len(gs) > 0 {
+					fa.varAliasGlob[v] = mergeVarSets(fa.varAliasGlob[v], gs)
+				}
 			}
 		}
 		for _, a := range x.Args {
@@ -300,8 +306,12 @@ func unwrapParens(e ast.Expr) ast.Expr {
 }
 
 func isFreshLocalOnly(fa *funcAnalyzer, args []ast.Expr, ro []bool) bool {
+	return isFreshLocalOnlyRecv(fa, args, ro, false)
+}
+
+func isFreshLocalOnlyRecv(fa *funcAnalyzer, args []ast.Expr, ro []bool, recvIsPtr bool) bool {
 	for i, a := range args {
-		if !isPointerOrRef(fa.lp.info.TypeOf(a)) {
+		if !isPointerOrRef(fa.lp.info.TypeOf(a)) && !(i == 0 && recvIsPtr) {
 			continue
 		}
 		if i < len(ro) && ro[i] {
@@ -515,6 +525,14 @@ func isCapacityCappedSlice(e ast.Expr) bool {
 		return false
 	}
 	return simpleExprEqual(se.High, se.Max)
+}
+
+// appendCreatesFreshSlice reports whether a builtin append call is guaranteed to
+// allocate a fresh backing array rather than aliasing its first argument.
+// Zero-element appends (append(s[:n:n]) or variadic append(s[:n:n], other...))
+// return the original slice header without reallocating when 0 elements are added.
+func appendCreatesFreshSlice(call *ast.CallExpr) bool {
+	return call != nil && len(call.Args) > 1 && !call.Ellipsis.IsValid() && isCapacityCappedSlice(call.Args[0])
 }
 
 func simpleExprEqual(a, b ast.Expr) bool {

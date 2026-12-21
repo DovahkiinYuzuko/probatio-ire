@@ -784,12 +784,52 @@ func (v *verifier) checkNoGlobalConstMutation(cp *checkedPkg, root ast.Node, fsp
 // --- Independent big.Int interval audit for raw unchecked int64 arithmetic ---
 
 var (
-	bigMinInt64 = big.NewInt(math.MinInt64)
-	bigMaxInt64 = big.NewInt(math.MaxInt64)
-	bigZero     = big.NewInt(0)
-	bigOne      = big.NewInt(1)
-	bigNegOne   = big.NewInt(-1)
+	bigMinInt64  = big.NewInt(math.MinInt64)
+	bigMaxInt64  = big.NewInt(math.MaxInt64)
+	bigMaxUint64 = new(big.Int).SetUint64(math.MaxUint64)
+	bigZero      = big.NewInt(0)
+	bigOne       = big.NewInt(1)
+	bigNegOne    = big.NewInt(-1)
 )
+
+func intTypeBounds(t types.Type) (bigInterval, bool) {
+	if t == nil {
+		return bigInterval{}, false
+	}
+	b, ok := types.Unalias(t).(*types.Basic)
+	if !ok {
+		return bigInterval{}, false
+	}
+	switch b.Kind() {
+	case types.Int8:
+		return bigInterval{lo: big.NewInt(math.MinInt8), hi: big.NewInt(math.MaxInt8)}, true
+	case types.Int16:
+		return bigInterval{lo: big.NewInt(math.MinInt16), hi: big.NewInt(math.MaxInt16)}, true
+	case types.Int32:
+		return bigInterval{lo: big.NewInt(math.MinInt32), hi: big.NewInt(math.MaxInt32)}, true
+	case types.Int64, types.Int:
+		return fullInt64Interval(), true
+	case types.Uint8:
+		return bigInterval{lo: big.NewInt(0), hi: big.NewInt(math.MaxUint8)}, true
+	case types.Uint16:
+		return bigInterval{lo: big.NewInt(0), hi: big.NewInt(math.MaxUint16)}, true
+	case types.Uint32:
+		return bigInterval{lo: big.NewInt(0), hi: big.NewInt(math.MaxUint32)}, true
+	case types.Uint64, types.Uint, types.Uintptr:
+		return bigInterval{lo: big.NewInt(0), hi: new(big.Int).Set(bigMaxUint64)}, true
+	default:
+		return bigInterval{}, false
+	}
+}
+
+func isAnyIntType(t types.Type) bool {
+	_, ok := intTypeBounds(t)
+	return ok
+}
+
+func fitsInterval(iv, bound bigInterval) bool {
+	return !iv.empty() && iv.lo.Cmp(bound.lo) >= 0 && iv.hi.Cmp(bound.hi) <= 0
+}
 
 type bigInterval struct {
 	lo *big.Int
@@ -1482,9 +1522,15 @@ func (v *verifier) auditRawInt64Arith(cp *checkedPkg, root ast.Node, fspec manif
 					return bigInterval{lo: big.NewInt(0), hi: new(big.Int).Set(bigMaxInt64)}
 				}
 			}
-			if len(x.Args) == 1 && isInt64Type(cp.info.Types[x].Type) {
+			if len(x.Args) == 1 {
 				if tv, ok := cp.info.Types[x.Fun]; ok && tv.IsType() {
-					return evalExpr(x.Args[0], env).intersect(fullInt64Interval())
+					if dstRange, isInt := intTypeBounds(cp.info.Types[x].Type); isInt {
+						srcIV := evalExpr(x.Args[0], env)
+						if fitsInterval(srcIV, dstRange) {
+							return srcIV
+						}
+						return dstRange
+					}
 				}
 			}
 		case *ast.UnaryExpr:
@@ -1550,6 +1596,9 @@ func (v *verifier) auditRawInt64Arith(cp *checkedPkg, root ast.Node, fspec manif
 					return bigInterval{lo: new(big.Int).Neg(bound), hi: bound}
 				}
 			}
+		}
+		if b, isInt := intTypeBounds(cp.info.Types[e].Type); isInt {
+			return b
 		}
 		return fullInt64Interval()
 	}
@@ -1710,26 +1759,28 @@ func (v *verifier) auditRawInt64Arith(cp *checkedPkg, root ast.Node, fspec manif
 		if e == nil || env.unreach {
 			return
 		}
-		if be, ok := e.(*ast.BinaryExpr); ok && isInt64Type(cp.info.Types[be].Type) && cp.info.Types[be].Value == nil {
-			checkExpr(be.X, env)
-			checkExpr(be.Y, env)
-			switch be.Op {
-			case token.ADD, token.SUB, token.MUL:
-				res := evalExpr(be, env)
-				if !res.fitsInt64() && emitFails {
-					v.addFail("UNCHECKED_INT_ARITH", v.locOf(be.Pos()), "raw int64 %s in %s is not provably free of overflow without rt.Safe*", be.Op, fspec.Name)
+		if be, ok := e.(*ast.BinaryExpr); ok && cp.info.Types[be].Value == nil {
+			if dstRange, isInt := intTypeBounds(cp.info.Types[be].Type); isInt {
+				checkExpr(be.X, env)
+				checkExpr(be.Y, env)
+				switch be.Op {
+				case token.ADD, token.SUB, token.MUL:
+					res := evalExpr(be, env)
+					if !fitsInterval(res, dstRange) && emitFails {
+						v.addFail("UNCHECKED_INT_ARITH", v.locOf(be.Pos()), "raw integer %s (%s) in %s is not provably free of overflow without rt.Safe*", be.Op, cp.info.Types[be].Type, fspec.Name)
+					}
+					return
+				case token.QUO, token.REM:
+					l := evalExpr(be.X, env)
+					r := evalExpr(be.Y, env)
+					rk, hasRK := exprKeyOf(be.Y)
+					nonZero := !r.contains(bigZero) || (hasRK && env.neqZero[rk])
+					noMinNegOne := dstRange.lo.Sign() >= 0 || l.lo.Cmp(dstRange.lo) > 0 || !r.contains(bigNegOne) || (hasRK && env.neqNegOne[rk])
+					if (!nonZero || !noMinNegOne) && emitFails {
+						v.addFail("UNCHECKED_INT_ARITH", v.locOf(be.Pos()), "raw integer %s (%s) in %s is not provably safe from zero division or overflow without rt.Safe*", be.Op, cp.info.Types[be].Type, fspec.Name)
+					}
+					return
 				}
-				return
-			case token.QUO, token.REM:
-				l := evalExpr(be.X, env)
-				r := evalExpr(be.Y, env)
-				rk, hasRK := exprKeyOf(be.Y)
-				nonZero := !r.contains(bigZero) || (hasRK && env.neqZero[rk])
-				noMinNegOne := l.lo.Cmp(bigMinInt64) > 0 || !r.contains(bigNegOne) || (hasRK && env.neqNegOne[rk])
-				if (!nonZero || !noMinNegOne) && emitFails {
-					v.addFail("UNCHECKED_INT_ARITH", v.locOf(be.Pos()), "raw int64 %s in %s is not provably safe from zero division or overflow without rt.Safe*", be.Op, fspec.Name)
-				}
-				return
 			}
 		}
 		if be, ok := e.(*ast.BinaryExpr); ok && (be.Op == token.LAND || be.Op == token.LOR) {
@@ -1739,12 +1790,14 @@ func (v *verifier) auditRawInt64Arith(cp *checkedPkg, root ast.Node, fspec manif
 			checkExpr(be.Y, rhsEnv)
 			return
 		}
-		if ue, ok := e.(*ast.UnaryExpr); ok && ue.Op == token.SUB && isInt64Type(cp.info.Types[ue].Type) && cp.info.Types[ue].Value == nil {
-			checkExpr(ue.X, env)
-			if !evalExpr(ue, env).fitsInt64() && emitFails {
-				v.addFail("UNCHECKED_INT_ARITH", v.locOf(ue.Pos()), "raw int64 unary negation in %s is not provably free of overflow without rt.SafeNeg", fspec.Name)
+		if ue, ok := e.(*ast.UnaryExpr); ok && ue.Op == token.SUB && cp.info.Types[ue].Value == nil {
+			if dstRange, isInt := intTypeBounds(cp.info.Types[ue].Type); isInt {
+				checkExpr(ue.X, env)
+				if !fitsInterval(evalExpr(ue, env), dstRange) && emitFails {
+					v.addFail("UNCHECKED_INT_ARITH", v.locOf(ue.Pos()), "raw integer unary negation (%s) in %s is not provably free of overflow without rt.SafeNeg", cp.info.Types[ue].Type, fspec.Name)
+				}
+				return
 			}
-			return
 		}
 		switch x := e.(type) {
 		case *ast.ParenExpr:
@@ -1807,9 +1860,24 @@ func (v *verifier) auditRawInt64Arith(cp *checkedPkg, root ast.Node, fspec manif
 			}
 			env.unreach = true
 		case *ast.BranchStmt:
-			if s.Tok == token.CONTINUE && len(loopContEnvs) > 0 && !env.unreach {
-				top := len(loopContEnvs) - 1
-				loopContEnvs[top] = append(loopContEnvs[top], env.clone())
+			if s.Tok == token.FALLTHROUGH {
+				if emitFails {
+					v.addFail("UNSUPPORTED_SYNTAX", v.locOf(s.Pos()), "fallthrough statement in %s is outside verified subset", fspec.Name)
+				}
+				return
+			}
+			if s.Tok == token.CONTINUE {
+				if s.Label != nil {
+					if emitFails {
+						v.addFail("UNSUPPORTED_SYNTAX", v.locOf(s.Pos()), "labeled continue statement in %s is outside verified subset", fspec.Name)
+					}
+					env.unreach = true
+					return
+				}
+				if len(loopContEnvs) > 0 && !env.unreach {
+					top := len(loopContEnvs) - 1
+					loopContEnvs[top] = append(loopContEnvs[top], env.clone())
+				}
 			}
 			env.unreach = true
 		case *ast.DeclStmt:
@@ -1821,8 +1889,12 @@ func (v *verifier) auditRawInt64Arith(cp *checkedPkg, root ast.Node, fspec manif
 							if i < len(vs.Names) {
 								if obj := cp.info.Defs[vs.Names[i]]; obj != nil && !mutable[obj] {
 									env.killBoolCondsFor(obj)
-									if isInt64Type(obj.Type()) {
-										env.tighten(ivKey{obj: obj}, evalExpr(val, env))
+									if dstRange, isInt := intTypeBounds(obj.Type()); isInt {
+										iv := evalExpr(val, env)
+										if !fitsInterval(iv, dstRange) {
+											iv = dstRange
+										}
+										env.setBound(ivKey{obj: obj}, iv)
 									} else if isBoolType(obj.Type()) {
 										if deps, ok := collectPureCondDeps(val, cp.info, mutable); ok {
 											env.boolConds[obj] = boolCondEntry{expr: val, deps: deps}
@@ -1873,10 +1945,14 @@ func (v *verifier) auditRawInt64Arith(cp *checkedPkg, root ast.Node, fspec manif
 					continue
 				}
 				if (s.Tok == token.DEFINE || s.Tok == token.ASSIGN) && len(s.Lhs) == len(s.Rhs) {
-					if isInt64Type(obj.Type()) {
+					if dstRange, isInt := intTypeBounds(obj.Type()); isInt {
 						selfAssign := rhsHasKey[i] && rhsKeys[i].obj == obj
-						env.setBound(ivKey{obj: obj}, rhsVals[i])
-						if rhsHasKey[i] && !selfAssign {
+						iv := rhsVals[i]
+						if !fitsInterval(iv, dstRange) {
+							iv = dstRange
+						}
+						env.setBound(ivKey{obj: obj}, iv)
+						if rhsHasKey[i] && !selfAssign && fitsInterval(rhsVals[i], dstRange) {
 							env.addDiff(ivKey{obj: obj}, rhsKeys[i], bigZero)
 							env.addDiff(rhsKeys[i], ivKey{obj: obj}, bigZero)
 						}
@@ -1889,16 +1965,16 @@ func (v *verifier) auditRawInt64Arith(cp *checkedPkg, root ast.Node, fspec manif
 					env.killObj(obj)
 				}
 			}
-			if (s.Tok == token.ADD_ASSIGN || s.Tok == token.SUB_ASSIGN || s.Tok == token.MUL_ASSIGN || s.Tok == token.QUO_ASSIGN || s.Tok == token.REM_ASSIGN) && len(s.Lhs) == 1 && isInt64Type(cp.info.Types[s.Lhs[0]].Type) && emitFails {
-				v.addFail("UNCHECKED_INT_ARITH", v.locOf(s.Pos()), "raw int64 compound assignment %s in %s is forbidden without rt.Safe*", s.Tok, fspec.Name)
+			if (s.Tok == token.ADD_ASSIGN || s.Tok == token.SUB_ASSIGN || s.Tok == token.MUL_ASSIGN || s.Tok == token.QUO_ASSIGN || s.Tok == token.REM_ASSIGN) && len(s.Lhs) == 1 && isAnyIntType(cp.info.Types[s.Lhs[0]].Type) && emitFails {
+				v.addFail("UNCHECKED_INT_ARITH", v.locOf(s.Pos()), "raw integer compound assignment %s in %s is forbidden without rt.Safe*", s.Tok, fspec.Name)
 			}
 		case *ast.IncDecStmt:
 			checkExpr(s.X, env)
 			if root := lhsRootIdent(s.X); root != nil {
 				env.killObj(cp.info.Uses[root])
 			}
-			if isInt64Type(cp.info.Types[s.X].Type) && emitFails {
-				v.addFail("UNCHECKED_INT_ARITH", v.locOf(s.Pos()), "raw int64 %s in %s is forbidden without rt.Safe*", s.Tok, fspec.Name)
+			if isAnyIntType(cp.info.Types[s.X].Type) && emitFails {
+				v.addFail("UNCHECKED_INT_ARITH", v.locOf(s.Pos()), "raw integer %s in %s is forbidden without rt.Safe*", s.Tok, fspec.Name)
 			}
 		case *ast.IfStmt:
 			subEnv := env.clone()

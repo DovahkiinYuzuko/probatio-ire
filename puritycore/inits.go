@@ -127,6 +127,12 @@ func (lp *loadedPkg) computeMutatedGlobals() {
 		}
 	}
 
+	// Precompute which parameters (index 0 = receiver if method) of package-local
+	// functions/methods may mutate caller-supplied storage so non-builtin calls
+	// passing globals (including implicit &g pointer-receiver calls) are tracked
+	// accurately without false positives on read-only helpers.
+	localFuncParamMut := lp.computeLocalFuncParamMutations()
+
 	var scanNode func(root ast.Node, markMut bool, inherited map[*types.Var]map[*types.Var]bool)
 	scanNode = func(root ast.Node, markMut bool, inherited map[*types.Var]map[*types.Var]bool) {
 		aliases := make(map[*types.Var]map[*types.Var]bool, len(inherited))
@@ -229,7 +235,7 @@ func (lp *loadedPkg) computeMutatedGlobals() {
 							return nil
 						case "append":
 							var merged map[*types.Var]bool
-							if len(x.Args) > 0 && !isCapacityCappedSlice(x.Args[0]) {
+							if len(x.Args) > 0 && !appendCreatesFreshSlice(x) {
 								merged = mergeVarSets(merged, exprOwnGlobals(x.Args[0]))
 							}
 							for i := 1; i < len(x.Args); i++ {
@@ -433,10 +439,85 @@ func (lp *loadedPkg) computeMutatedGlobals() {
 					touchTarget(x.X)
 				}
 			case *ast.CallExpr:
-				if id, ok := unwrapParens(x.Fun).(*ast.Ident); ok {
+				if tv, ok := lp.info.Types[x.Fun]; ok && tv.IsType() {
+					return true
+				}
+				funExpr := unwrapParens(x.Fun)
+				for {
+					switch fx := funExpr.(type) {
+					case *ast.IndexExpr:
+						if tv, ok := lp.info.Types[fx.Index]; ok && tv.IsType() {
+							funExpr = unwrapParens(fx.X)
+							continue
+						}
+					case *ast.IndexListExpr:
+						if len(fx.Indices) > 0 {
+							if tv, ok := lp.info.Types[fx.Indices[0]]; ok && tv.IsType() {
+								funExpr = unwrapParens(fx.X)
+								continue
+							}
+						}
+					}
+					break
+				}
+				if id, ok := funExpr.(*ast.Ident); ok {
 					if b, ok := lp.info.Uses[id].(*types.Builtin); ok && len(x.Args) > 0 {
 						if b.Name() == "delete" || b.Name() == "copy" || b.Name() == "clear" || (b.Name() == "append" && !isCapacityCappedSlice(x.Args[0])) {
 							markSet(exprOwnGlobals(x.Args[0]))
+						}
+						return true
+					}
+				}
+				// Resolve static target (including method values and method expressions).
+				var targetFn *types.Func
+				var callArgs []ast.Expr
+				recvIsPtr := false
+				switch fx := funExpr.(type) {
+				case *ast.Ident:
+					if fn, ok := lp.info.Uses[fx].(*types.Func); ok {
+						targetFn = fn.Origin()
+						callArgs = x.Args
+					} else {
+						callArgs = x.Args
+					}
+				case *ast.SelectorExpr:
+					if tsel := lp.info.Selections[fx]; tsel != nil {
+						if fn, ok := tsel.Obj().(*types.Func); ok {
+							targetFn = fn.Origin()
+							if sig, ok := targetFn.Type().(*types.Signature); ok && sig.Recv() != nil {
+								recvIsPtr = isDirectPtr(sig.Recv().Type())
+							}
+						}
+						if tsel.Kind() == types.MethodExpr {
+							callArgs = x.Args
+						} else {
+							callArgs = make([]ast.Expr, 0, 1+len(x.Args))
+							callArgs = append(callArgs, fx.X)
+							callArgs = append(callArgs, x.Args...)
+						}
+					} else if fn, ok := lp.info.Uses[fx.Sel].(*types.Func); ok {
+						targetFn = fn.Origin()
+						callArgs = x.Args
+					} else {
+						callArgs = x.Args
+					}
+				default:
+					callArgs = x.Args
+				}
+				if targetFn != nil && targetFn.Pkg() == lp.pkg {
+					mutMap := localFuncParamMut[targetFn]
+					for i, arg := range callArgs {
+						if !mutMap[i] {
+							continue
+						}
+						if isPointerOrRef(lp.info.TypeOf(arg)) || (i == 0 && recvIsPtr) {
+							markSet(exprOwnGlobals(arg))
+						}
+					}
+				} else {
+					for i, arg := range callArgs {
+						if isPointerOrRef(lp.info.TypeOf(arg)) || (i == 0 && recvIsPtr) {
+							markSet(exprOwnGlobals(arg))
 						}
 					}
 				}
@@ -480,6 +561,303 @@ func (lp *loadedPkg) computeMutatedGlobals() {
 			}
 		}
 	}
+}
+
+// computeLocalFuncParamMutations computes, for every function/method declared in lp,
+// which parameter indices (0 = receiver for methods) may be mutated (directly,
+// via local aliases, or transitively through callees).
+func (lp *loadedPkg) computeLocalFuncParamMutations() map[*types.Func]map[int]bool {
+	res := make(map[*types.Func]map[int]bool, len(lp.funcDecls))
+	for fn := range lp.funcDecls {
+		res[fn] = make(map[int]bool)
+	}
+	markMut := func(fn *types.Func, idx int) bool {
+		if fn == nil {
+			return false
+		}
+		m := res[fn]
+		if m == nil {
+			m = make(map[int]bool)
+			res[fn] = m
+		}
+		if m[idx] {
+			return false
+		}
+		m[idx] = true
+		return true
+	}
+
+	for pass := 0; pass < 8; pass++ {
+		changed := false
+		for fn, fd := range lp.funcDecls {
+			if fd == nil || fd.Body == nil {
+				sig, _ := fn.Type().(*types.Signature)
+				if sig != nil {
+					total := sig.Params().Len()
+					if sig.Recv() != nil {
+						total++
+					}
+					for i := 0; i < total; i++ {
+						if markMut(fn, i) {
+							changed = true
+						}
+					}
+				}
+				continue
+			}
+			paramIdx := make(map[*types.Var]int)
+			idx := 0
+			reg := func(fl *ast.FieldList) {
+				if fl == nil {
+					return
+				}
+				for _, field := range fl.List {
+					if len(field.Names) == 0 {
+						idx++
+						continue
+					}
+					for _, nm := range field.Names {
+						if v, ok := lp.info.Defs[nm].(*types.Var); ok {
+							paramIdx[v] = idx
+						}
+						idx++
+					}
+				}
+			}
+			reg(fd.Recv)
+			reg(fd.Type.Params)
+
+			aliases := make(map[*types.Var]map[int]bool)
+			var exprParams func(e ast.Expr) map[int]bool
+			exprParams = func(e ast.Expr) map[int]bool {
+				switch x := e.(type) {
+				case *ast.ParenExpr:
+					return exprParams(x.X)
+				case *ast.Ident:
+					if v, ok := lp.info.Uses[x].(*types.Var); ok {
+						if pi, isP := paramIdx[v]; isP {
+							return mergeIntSets(map[int]bool{pi: true}, aliases[v])
+						}
+						if m := aliases[v]; len(m) > 0 {
+							return copyIntSet(m)
+						}
+					}
+				case *ast.SliceExpr:
+					return exprParams(x.X)
+				case *ast.IndexExpr:
+					return exprParams(x.X)
+				case *ast.SelectorExpr:
+					return exprParams(x.X)
+				case *ast.StarExpr:
+					return exprParams(x.X)
+				case *ast.TypeAssertExpr:
+					return exprParams(x.X)
+				case *ast.UnaryExpr:
+					if x.Op == token.AND {
+						return exprParams(x.X)
+					}
+				case *ast.CallExpr:
+					if id, ok := unwrapParens(x.Fun).(*ast.Ident); ok {
+						if b, ok := lp.info.Uses[id].(*types.Builtin); ok && b.Name() == "append" {
+							var merged map[int]bool
+							if len(x.Args) > 0 && !appendCreatesFreshSlice(x) {
+								merged = mergeIntSets(merged, exprParams(x.Args[0]))
+							}
+							for i := 1; i < len(x.Args); i++ {
+								if isPointerOrRef(lp.info.TypeOf(x.Args[i])) {
+									merged = mergeIntSets(merged, exprParams(x.Args[i]))
+								}
+							}
+							return merged
+						}
+					}
+				}
+				return nil
+			}
+			for ap := 0; ap < 6; ap++ {
+				ach := false
+				ast.Inspect(fd.Body, func(n ast.Node) bool {
+					switch x := n.(type) {
+					case *ast.AssignStmt:
+						for i, l := range x.Lhs {
+							ul := unwrapParens(l)
+							r := rootIdent(ul)
+							if r == nil || r.Name == "_" {
+								continue
+							}
+							v, _ := lp.info.ObjectOf(r).(*types.Var)
+							if v == nil {
+								continue
+							}
+							var rhs ast.Expr
+							if i < len(x.Rhs) {
+								rhs = x.Rhs[i]
+							} else if len(x.Rhs) == 1 && len(x.Lhs) > 1 {
+								rhs = x.Rhs[0]
+							}
+							if rhs != nil {
+								for pi := range exprParams(rhs) {
+									if aliases[v] == nil {
+										aliases[v] = make(map[int]bool)
+									}
+									if !aliases[v][pi] {
+										aliases[v][pi] = true
+										ach = true
+									}
+								}
+							}
+						}
+					case *ast.ValueSpec:
+						for i, nm := range x.Names {
+							if nm.Name == "_" {
+								continue
+							}
+							v, _ := lp.info.Defs[nm].(*types.Var)
+							if v == nil || i >= len(x.Values) {
+								continue
+							}
+							for pi := range exprParams(x.Values[i]) {
+								if aliases[v] == nil {
+									aliases[v] = make(map[int]bool)
+								}
+								if !aliases[v][pi] {
+									aliases[v][pi] = true
+									ach = true
+								}
+							}
+						}
+					}
+					return true
+				})
+				if !ach {
+					break
+				}
+			}
+
+			var touchParam func(e ast.Expr)
+			touchParam = func(e ast.Expr) {
+				switch t := unwrapParens(e).(type) {
+				case *ast.StarExpr:
+					for pi := range exprParams(t.X) {
+						if markMut(fn, pi) {
+							changed = true
+						}
+					}
+				case *ast.SelectorExpr:
+					if isDirectPtr(lp.info.TypeOf(t.X)) {
+						for pi := range exprParams(t.X) {
+							if markMut(fn, pi) {
+								changed = true
+							}
+						}
+					} else if lp.info.Selections[t] != nil {
+						touchParam(t.X)
+					}
+				case *ast.IndexExpr:
+					if isMutableIndexTarget(lp.info.TypeOf(t.X)) {
+						for pi := range exprParams(t.X) {
+							if markMut(fn, pi) {
+								changed = true
+							}
+						}
+					} else if xt := lp.info.TypeOf(t.X); xt != nil {
+						if _, isArr := xt.Underlying().(*types.Array); isArr {
+							touchParam(t.X)
+						}
+					}
+				}
+			}
+
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				switch x := n.(type) {
+				case *ast.AssignStmt:
+					for _, l := range x.Lhs {
+						touchParam(l)
+					}
+				case *ast.IncDecStmt:
+					touchParam(x.X)
+				case *ast.CallExpr:
+					if tv, ok := lp.info.Types[x.Fun]; ok && tv.IsType() {
+						return true
+					}
+					fx := unwrapParens(x.Fun)
+					if id, ok := fx.(*ast.Ident); ok {
+						if b, ok := lp.info.Uses[id].(*types.Builtin); ok {
+							if len(x.Args) > 0 && (b.Name() == "delete" || b.Name() == "copy" || b.Name() == "clear" || (b.Name() == "append" && !isCapacityCappedSlice(x.Args[0]))) {
+								for pi := range exprParams(x.Args[0]) {
+									if markMut(fn, pi) {
+										changed = true
+									}
+								}
+							}
+							return true
+						}
+					}
+					var callee *types.Func
+					var cargs []ast.Expr
+					cRecvPtr := false
+					switch f := fx.(type) {
+					case *ast.Ident:
+						if cf, ok := lp.info.Uses[f].(*types.Func); ok {
+							callee = cf.Origin()
+						}
+						cargs = x.Args
+					case *ast.SelectorExpr:
+						if tsel := lp.info.Selections[f]; tsel != nil {
+							if cf, ok := tsel.Obj().(*types.Func); ok {
+								callee = cf.Origin()
+								if sig, ok := callee.Type().(*types.Signature); ok && sig.Recv() != nil {
+									cRecvPtr = isDirectPtr(sig.Recv().Type())
+								}
+							}
+							if tsel.Kind() == types.MethodExpr {
+								cargs = x.Args
+							} else {
+								cargs = append([]ast.Expr{f.X}, x.Args...)
+							}
+						} else if cf, ok := lp.info.Uses[f.Sel].(*types.Func); ok {
+							callee = cf.Origin()
+							cargs = x.Args
+						} else {
+							cargs = x.Args
+						}
+					default:
+						cargs = x.Args
+					}
+					if callee != nil && callee.Pkg() == lp.pkg {
+						cm := res[callee]
+						for ci, arg := range cargs {
+							if !cm[ci] {
+								continue
+							}
+							if isPointerOrRef(lp.info.TypeOf(arg)) || (ci == 0 && cRecvPtr) {
+								for pi := range exprParams(arg) {
+									if markMut(fn, pi) {
+										changed = true
+									}
+								}
+							}
+						}
+					} else {
+						for ci, arg := range cargs {
+							if isPointerOrRef(lp.info.TypeOf(arg)) || (ci == 0 && cRecvPtr) {
+								for pi := range exprParams(arg) {
+									if markMut(fn, pi) {
+										changed = true
+									}
+								}
+							}
+						}
+					}
+				}
+				return true
+			})
+		}
+		if !changed {
+			break
+		}
+	}
+	return res
 }
 
 func (s *scanner) analyzeInits(lp *loadedPkg) (bool, string) {

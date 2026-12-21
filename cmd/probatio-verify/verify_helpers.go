@@ -787,6 +787,17 @@ func findValidViewKeyGuard(d *ast.FuncDecl, info *types.Info, rtImport string, a
 	if d == nil || d.Body == nil || d.Type.Params == nil {
 		return nil, false
 	}
+	hasGoto := false
+	ast.Inspect(d.Body, func(n ast.Node) bool {
+		if br, ok := n.(*ast.BranchStmt); ok && br.Tok == token.GOTO {
+			hasGoto = true
+			return false
+		}
+		return true
+	})
+	if hasGoto {
+		return nil, false
+	}
 	params := flattenParams(d.Type.Params, info)
 	if len(params) < 2 {
 		return nil, false

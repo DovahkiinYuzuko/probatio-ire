@@ -92,7 +92,7 @@ func typeContainsInterface(t types.Type, seen map[types.Type]bool) bool {
 				}
 			}
 		}
-		return false
+		return typeContainsInterface(u.Underlying(), seen)
 	case *types.Pointer:
 		return typeContainsInterface(u.Elem(), seen)
 	case *types.Slice:
@@ -215,6 +215,11 @@ func (v *verifier) verifySealed(cp *checkedPkg) {
 	assertValidMethods := make(map[string]*ast.FuncDecl)
 	assertBoundMethods := make(map[string]*ast.FuncDecl)
 	assertFreshMethods := make(map[string]*ast.FuncDecl)
+	regexpPats := make(map[*types.Var]string)
+	parseFuncs := make(map[string]*ast.FuncDecl)
+	mustFuncs := make(map[string]*ast.FuncDecl)
+	valueMethods := make(map[string]*ast.FuncDecl)
+	cloneFuncs := make(map[string]*ast.FuncDecl)
 
 	for _, f := range cp.files {
 		for _, imp := range f.Imports {
@@ -247,6 +252,10 @@ func (v *verifier) verifySealed(cp *checkedPkg) {
 							}
 							if !isAllowedSealedRegexpVarInit(vs.Values[i], cp.info) {
 								v.addFail("FORBIDDEN_VAR_INIT", v.locOf(vs.Values[i].Pos()), "package sealed allows only regexp.MustCompile(<string literal>) in package-level var initializers")
+							} else if pat, okPat := extractSealedRegexpPattern(vs.Values[i]); okPat {
+								if vr, okVar := cp.info.Defs[name].(*types.Var); okVar {
+									regexpPats[vr] = pat
+								}
 							}
 							if !name.IsExported() && !strings.HasPrefix(name.Name, "wre_") && !strings.HasPrefix(name.Name, "re_") {
 								v.addFail("FORBIDDEN_VAR_INIT", v.locOf(name.Pos()), "package sealed variable %q must have prefix wre_ or re_", name.Name)
@@ -327,12 +336,20 @@ func (v *verifier) verifySealed(cp *checkedPkg) {
 						case "AssertFresh":
 							assertFreshMethods[rn] = d
 						}
+					} else if strings.HasPrefix(rn, "Probatio_") && d.Name.Name == "Value" {
+						valueMethods[rn] = d
 					}
 				} else {
 					if !allowedFuncs[d.Name.Name] {
 						v.addFail("FORBIDDEN_SEALED_DECL", v.locOf(d.Pos()), "undeclared function sealed.%s is forbidden", d.Name.Name)
 					}
 					switch {
+					case strings.HasPrefix(d.Name.Name, "Parse_"):
+						parseFuncs[d.Name.Name] = d
+					case strings.HasPrefix(d.Name.Name, "Must_"):
+						mustFuncs[d.Name.Name] = d
+					case strings.HasPrefix(d.Name.Name, "clone_"):
+						cloneFuncs[d.Name.Name] = d
 					case strings.HasPrefix(d.Name.Name, "MintTag_"):
 						isMintFunc = true
 						allowedTagLitBase = strings.TrimPrefix(d.Name.Name, "MintTag_")
@@ -402,6 +419,9 @@ func (v *verifier) verifySealed(cp *checkedPkg) {
 				v.addFail("INVALID_PARSER", cp.relDir, "sealed.Parse_%s must return rt.Result", t.Name)
 			}
 		}
+		v.verifySealedValueMethod(cp, valueMethods["Probatio_"+t.Name], t)
+		v.verifySealedParseFunc(cp, parseFuncs["Parse_"+t.Name], t, regexpPats, rtImport)
+		v.verifySealedMustFunc(cp, mustFuncs["Must_"+t.Name], t)
 	}
 	for _, s := range v.manifest.Structs {
 		if _, ok := cp.pkg.Scope().Lookup("Probatio_" + s.Name).(*types.TypeName); !ok {
@@ -425,6 +445,9 @@ func (v *verifier) verifySealed(cp *checkedPkg) {
 		st, ok := tn.Type().Underlying().(*types.Struct)
 		if !ok || st.NumFields() < 1 {
 			v.addFail("INVALID_SEALED_TYPE", cp.relDir, "Probatio_%s must be a struct with unexported backing field", ot.Name)
+		}
+		if ot.IsPointer {
+			v.verifySealedCloneFunc(cp, cloneFuncs["clone_"+ot.Name], ot)
 		}
 	}
 	for _, tag := range v.manifest.Tags {

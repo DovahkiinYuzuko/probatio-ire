@@ -21,10 +21,16 @@ func (v *verifier) verifyCaps(cp *checkedPkg) {
 			flows[f.Name] = f
 		}
 	}
-	schemaFiles := make(map[string]string)
+	schemasByName := make(map[string]manifestSchema)
 	for _, sc := range v.manifest.Schemas {
-		schemaFiles[sc.Name] = sc.File
+		schemasByName[sc.Name] = sc
 	}
+	typesByName := make(map[string]manifestType, len(v.manifest.Types))
+	for _, mt := range v.manifest.Types {
+		typesByName[mt.Name] = mt
+	}
+	validateSchemaFuncs := make(map[string]*ast.FuncDecl)
+	var schemasFuncBody *ast.BlockStmt
 	foundSchemas := false
 	coveredSchemas := make(map[string]bool)
 
@@ -85,13 +91,17 @@ func (v *verifier) verifyCaps(cp *checkedPkg) {
 					if d.Name.IsExported() && d.Name.Name != "RunMain" {
 						v.addFail("UNEXPECTED_CAP_FUNC", v.locOf(d.Pos()), "unexpected exported function caps.%s", d.Name.Name)
 					}
+					v.checkNoCapsGoto(d.Body, "caps."+d.Name.Name)
 					v.checkNoDisallowedMintOrTx(cp, d.Body, d.Name.Name, d.Name.Name == "RunMain")
 					if d.Name.Name == "schemas" {
 						foundSchemas = true
-						v.verifySchemasFunc(cp, d.Body, rtImport, schemaFiles, coveredSchemas)
+						schemasFuncBody = d.Body
+					} else if strings.HasPrefix(d.Name.Name, "validateSchema_") {
+						validateSchemaFuncs[d.Name.Name] = d
 					}
 					continue
 				}
+				v.checkNoCapsGoto(d.Body, receiverTypeName(d.Recv)+"."+d.Name.Name)
 				recvName := receiverTypeName(d.Recv)
 				if !strings.HasPrefix(recvName, "Cap_") {
 					if d.Name.IsExported() {
@@ -111,12 +121,15 @@ func (v *verifier) verifyCaps(cp *checkedPkg) {
 			}
 		}
 	}
-	if len(schemaFiles) > 0 {
+	if foundSchemas {
+		v.verifySchemasFunc(cp, schemasFuncBody, rtImport, sealedImport, schemasByName, typesByName, validateSchemaFuncs, coveredSchemas)
+	}
+	if len(schemasByName) > 0 {
 		if !foundSchemas {
 			v.addFail("SCHEMA_FILE_MISMATCH", cp.relDir, "package caps is missing required schemas() function")
 		} else {
-			names := make([]string, 0, len(schemaFiles))
-			for name := range schemaFiles {
+			names := make([]string, 0, len(schemasByName))
+			for name := range schemasByName {
 				names = append(names, name)
 			}
 			sort.Strings(names)
@@ -127,6 +140,18 @@ func (v *verifier) verifyCaps(cp *checkedPkg) {
 			}
 		}
 	}
+}
+
+func (v *verifier) checkNoCapsGoto(body *ast.BlockStmt, ownerLabel string) {
+	if body == nil {
+		return
+	}
+	ast.Inspect(body, func(n ast.Node) bool {
+		if br, ok := n.(*ast.BranchStmt); ok && br.Tok == token.GOTO {
+			v.addFail("FORBIDDEN_CAPS_SYNTAX", v.locOf(br.Pos()), "goto is forbidden inside %s", ownerLabel)
+		}
+		return true
+	})
 }
 
 var capsAllowedRTSymbols = map[string]bool{
@@ -332,7 +357,7 @@ func (v *verifier) checkDisallowedCapInstantiation(cp *checkedPkg, body *ast.Blo
 	})
 }
 
-func (v *verifier) verifySchemasFunc(cp *checkedPkg, body *ast.BlockStmt, rtImport string, schemaFiles map[string]string, covered map[string]bool) {
+func (v *verifier) verifySchemasFunc(cp *checkedPkg, body *ast.BlockStmt, rtImport, sealedImport string, schemasByName map[string]manifestSchema, typesByName map[string]manifestType, validateSchemaFuncs map[string]*ast.FuncDecl, covered map[string]bool) {
 	if body == nil {
 		return
 	}
@@ -346,6 +371,7 @@ func (v *verifier) verifySchemasFunc(cp *checkedPkg, body *ast.BlockStmt, rtImpo
 			return true
 		}
 		var name, file string
+		var validateExpr, ruleExpr ast.Expr
 		for _, elt := range cl.Elts {
 			kv, ok := elt.(*ast.KeyValueExpr)
 			if !ok {
@@ -371,16 +397,41 @@ func (v *verifier) verifySchemasFunc(cp *checkedPkg, body *ast.BlockStmt, rtImpo
 					return false
 				}
 				file = s
+			case "Validate":
+				validateExpr = kv.Value
+			case "Rule":
+				ruleExpr = kv.Value
+			default:
+				v.addFail("SCHEMA_FILE_MISMATCH", v.locOf(kv.Pos()), "unexpected SchemaSpec field %q", k.Name)
 			}
 		}
-		wantFile, exists := schemaFiles[name]
+		sc, exists := schemasByName[name]
 		if !exists {
 			v.addFail("SCHEMA_FILE_MISMATCH", v.locOf(cl.Pos()), "caps.schemas declares unknown schema %q", name)
-		} else if wantFile != file {
-			v.addFail("SCHEMA_FILE_MISMATCH", v.locOf(cl.Pos()), "schema %q file mismatch: generated %q vs manifest %q", name, file, wantFile)
-		} else {
-			covered[name] = true
+			return true
 		}
+		if sc.File != file {
+			v.addFail("SCHEMA_FILE_MISMATCH", v.locOf(cl.Pos()), "schema %q file mismatch: generated %q vs manifest %q", name, file, sc.File)
+			return true
+		}
+		if validateExpr == nil {
+			v.addFail("SCHEMA_FILE_MISMATCH", v.locOf(cl.Pos()), "schema %q SchemaSpec omits required Validate callback", name)
+		} else {
+			vid, ok := unwrapParens(validateExpr).(*ast.Ident)
+			fnObj, _ := cp.info.Uses[vid].(*types.Func)
+			wantFn := "validateSchema_" + name
+			if !ok || fnObj == nil || fnObj.Pkg() != cp.pkg || fnObj.Name() != wantFn {
+				v.addFail("SCHEMA_FILE_MISMATCH", v.locOf(validateExpr.Pos()), "schema %q SchemaSpec.Validate must reference caps.%s", name, wantFn)
+			} else {
+				v.verifySchemaValidateFunc(cp, validateSchemaFuncs[wantFn], sc, typesByName, rtImport, sealedImport)
+			}
+		}
+		if ruleExpr == nil {
+			v.addFail("SCHEMA_FILE_MISMATCH", v.locOf(cl.Pos()), "schema %q SchemaSpec omits required Rule definition", name)
+		} else {
+			v.verifySchemaRuleExpr(cp, ruleExpr, sc, typesByName, rtImport)
+		}
+		covered[name] = true
 		return true
 	})
 }

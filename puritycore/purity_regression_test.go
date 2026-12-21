@@ -337,3 +337,125 @@ func TestBuildContextHashExtensionsAndIsolatedEnv(t *testing.T) {
 		t.Errorf("expected GOFLAGS stripped, got %q", m["GOFLAGS"])
 	}
 }
+
+func TestIssue6PuritySoundnessHoles(t *testing.T) {
+	root := t.TempDir()
+	writeRegFile(t, filepath.Join(root, "holepkg", "holes.go"), `package holepkg
+
+type counter struct{ n int }
+
+func (c *counter) inc() { c.n++ }
+
+var valGlob counter
+
+func CallValGlobPtrMethod() { valGlob.inc() }
+func ReadValGlob() int      { return valGlob.n }
+
+var sliceGlob = []int{1, 2, 3}
+
+func helperWrite(s []int)   { s[0] = 42 }
+func MutateSliceViaHelper() { helperWrite(sliceGlob) }
+func ReadSliceGlob() int    { return sliceGlob[0] }
+
+var roSliceGlob = []int{10, 20}
+
+func helperRead(s []int) int { return s[0] }
+func ReadOnlySliceGlob() int { return helperRead(roSliceGlob) }
+
+type box struct{ n int }
+
+func (b *box) set(v int) { b.n = v }
+
+var boxGlob box
+
+func MutateViaMethodExprGlobal()      { (*box).set(&boxGlob, 7) }
+func MutateViaMethodExprParam(b *box) { (*box).set(b, 7) }
+
+var appGlob = []int{1, 2}
+
+func MutateZeroAppendGlobal() {
+	s := append(appGlob[:len(appGlob):len(appGlob)])
+	s[0] = 9
+}
+
+func MutateVariadicEmptyAppendParam(p []int, extra []int) {
+	s := append(p[:len(p):len(p)], extra...)
+	s[0] = 9
+}
+
+var loopGlob = []int{1, 2}
+
+func MutateLoopBackEdgeParam(p []int) {
+	var alias []int
+	for i := 0; i < 2; i++ {
+		if alias != nil {
+			alias[0] = 99
+		}
+		alias = p
+	}
+}
+
+func MutateLoopBackEdgeGlobal() {
+	var alias []int
+	for i := 0; i < 2; i++ {
+		if alias != nil {
+			alias[0] = 99
+		}
+		alias = loopGlob
+	}
+}
+`)
+	lf, err := Scan([]string{"holepkg"}, Options{
+		SrcDir:    root,
+		GoVersion: "go1.27.5",
+		GOOS:      "linux",
+		GOARCH:    "amd64",
+	})
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	syms := lf.Packages["holepkg"].Symbols
+
+	// 1. Value global pointer-receiver method call
+	if rep := syms["CallValGlobPtrMethod"]; rep == nil || rep.Status != Impure {
+		t.Errorf("CallValGlobPtrMethod: expected IMPURE, got %+v", rep)
+	}
+	if rep := syms["ReadValGlob"]; rep == nil || rep.Status != Impure {
+		t.Errorf("ReadValGlob: expected IMPURE (valGlob mutated via pointer method), got %+v", rep)
+	}
+
+	// 2. Non-builtin function global write (+ read-only helper negative control)
+	if rep := syms["MutateSliceViaHelper"]; rep == nil || rep.Status != Impure {
+		t.Errorf("MutateSliceViaHelper: expected IMPURE, got %+v", rep)
+	}
+	if rep := syms["ReadSliceGlob"]; rep == nil || rep.Status != Impure {
+		t.Errorf("ReadSliceGlob: expected IMPURE (sliceGlob mutated via helperWrite), got %+v", rep)
+	}
+	if rep := syms["ReadOnlySliceGlob"]; rep == nil || rep.Status == Impure {
+		t.Errorf("ReadOnlySliceGlob: expected pure (roSliceGlob never mutated), got %+v", rep)
+	}
+
+	// 3. Method expression argument alignment
+	if rep := syms["MutateViaMethodExprGlobal"]; rep == nil || rep.Status != Impure {
+		t.Errorf("MutateViaMethodExprGlobal: expected IMPURE, got %+v", rep)
+	}
+	if rep := syms["MutateViaMethodExprParam"]; rep == nil || len(rep.ReadOnlyParams) < 1 || rep.ReadOnlyParams[0] {
+		t.Errorf("MutateViaMethodExprParam: expected param 0 read_only=false, got %+v", rep)
+	}
+
+	// 4. Zero-element / variadic append alias preservation
+	if rep := syms["MutateZeroAppendGlobal"]; rep == nil || rep.Status != Impure {
+		t.Errorf("MutateZeroAppendGlobal: expected IMPURE, got %+v", rep)
+	}
+	if rep := syms["MutateVariadicEmptyAppendParam"]; rep == nil || len(rep.ReadOnlyParams) < 1 || rep.ReadOnlyParams[0] {
+		t.Errorf("MutateVariadicEmptyAppendParam: expected param 0 read_only=false, got %+v", rep)
+	}
+
+	// 5. Loop back-edge alias propagation
+	if rep := syms["MutateLoopBackEdgeParam"]; rep == nil || len(rep.ReadOnlyParams) < 1 || rep.ReadOnlyParams[0] {
+		t.Errorf("MutateLoopBackEdgeParam: expected param 0 read_only=false, got %+v", rep)
+	}
+	if rep := syms["MutateLoopBackEdgeGlobal"]; rep == nil || rep.Status != Impure {
+		t.Errorf("MutateLoopBackEdgeGlobal: expected IMPURE, got %+v", rep)
+	}
+}

@@ -22,14 +22,29 @@ type manifestDoc struct {
 	Funcs       []manifestFunc
 }
 
+type manifestConstraint struct {
+	Kind    string
+	MinInt  *int64
+	MaxInt  *int64
+	MinFlt  *float64
+	MaxFlt  *float64
+	IsFloat bool
+	Arg     string
+	Text    string
+}
+
 type manifestType struct {
 	Name           string
 	Base           string
 	IsUnion        bool
+	Rule           string
 	MinInt         *int64
 	MaxInt         *int64
 	IntLiterals    []int64
 	StringLiterals []string
+	FloatLiterals  []float64
+	BoolLiterals   []bool
+	Constraints    []manifestConstraint
 }
 
 type manifestField struct {
@@ -252,7 +267,8 @@ func decodeType(n *rt.JsonNode, ctx string) (manifestType, error) {
 	if err != nil {
 		return manifestType{}, err
 	}
-	if _, err := reqString(n, "rule", ctx); err != nil {
+	ruleText, err := reqString(n, "rule", ctx)
+	if err != nil {
 		return manifestType{}, err
 	}
 	isUnion, err := optBool(n, "is_union", ctx)
@@ -265,6 +281,8 @@ func decodeType(n *rt.JsonNode, ctx string) (manifestType, error) {
 	}
 	var intLits []int64
 	var strLits []string
+	var fltLits []float64
+	var boolLits []bool
 	if isUnion && len(rawLits) > 0 {
 		switch base {
 		case "int":
@@ -283,6 +301,22 @@ func decodeType(n *rt.JsonNode, ctx string) (manifestType, error) {
 				}
 				strLits = append(strLits, sv)
 			}
+		case "float64":
+			for i, ls := range rawLits {
+				fv, ferr := strconv.ParseFloat(strings.TrimSpace(ls), 64)
+				if ferr != nil || math.IsNaN(fv) || math.IsInf(fv, 0) {
+					return manifestType{}, fmt.Errorf("%s.literals[%d]: invalid float64 literal %q", ctx, i, ls)
+				}
+				fltLits = append(fltLits, fv)
+			}
+		case "bool":
+			for i, ls := range rawLits {
+				bv, berr := strconv.ParseBool(strings.TrimSpace(ls))
+				if berr != nil {
+					return manifestType{}, fmt.Errorf("%s.literals[%d]: invalid bool literal %q: %w", ctx, i, ls, berr)
+				}
+				boolLits = append(boolLits, bv)
+			}
 		}
 	}
 	if _, err := optInt(n, "accepts", ctx); err != nil {
@@ -292,6 +326,7 @@ func decodeType(n *rt.JsonNode, ctx string) (manifestType, error) {
 		return manifestType{}, err
 	}
 	var minInt, maxInt *int64
+	var constraints []manifestConstraint
 	if cNode, ok := objField(n, "constraints"); ok {
 		if cNode.Kind != rt.JSONArray {
 			return manifestType{}, fmt.Errorf("%s.constraints: expected array", ctx)
@@ -312,7 +347,8 @@ func decodeType(n *rt.JsonNode, ctx string) (manifestType, error) {
 			if err != nil {
 				return manifestType{}, err
 			}
-			if _, err := reqString(c, "text", cctx); err != nil {
+			cText, err := reqString(c, "text", cctx)
+			if err != nil {
 				return manifestType{}, err
 			}
 			_, hasMinInt := objField(c, "min_int")
@@ -325,19 +361,47 @@ func decodeType(n *rt.JsonNode, ctx string) (manifestType, error) {
 			if err != nil {
 				return manifestType{}, err
 			}
-			if _, err := optFloat(c, "min_flt", cctx); err != nil {
+			_, hasMinFlt := objField(c, "min_flt")
+			cMinFlt, err := optFloat(c, "min_flt", cctx)
+			if err != nil {
 				return manifestType{}, err
 			}
-			if _, err := optFloat(c, "max_flt", cctx); err != nil {
+			_, hasMaxFlt := objField(c, "max_flt")
+			cMaxFlt, err := optFloat(c, "max_flt", cctx)
+			if err != nil {
 				return manifestType{}, err
 			}
 			isFloat, err := optBool(c, "is_float", cctx)
 			if err != nil {
 				return manifestType{}, err
 			}
-			if _, err := optString(c, "arg", cctx); err != nil {
+			cArg, err := optString(c, "arg", cctx)
+			if err != nil {
 				return manifestType{}, err
 			}
+			mc := manifestConstraint{
+				Kind:    kind,
+				IsFloat: isFloat,
+				Arg:     cArg,
+				Text:    cText,
+			}
+			if hasMinInt {
+				v := cMinInt
+				mc.MinInt = &v
+			}
+			if hasMaxInt {
+				v := cMaxInt
+				mc.MaxInt = &v
+			}
+			if hasMinFlt {
+				v := cMinFlt
+				mc.MinFlt = &v
+			}
+			if hasMaxFlt {
+				v := cMaxFlt
+				mc.MaxFlt = &v
+			}
+			constraints = append(constraints, mc)
 			if base == "int" && kind == "range" && !isFloat {
 				if hasMinInt && (minInt == nil || cMinInt > *minInt) {
 					v := cMinInt
@@ -350,7 +414,12 @@ func decodeType(n *rt.JsonNode, ctx string) (manifestType, error) {
 			}
 		}
 	}
-	return manifestType{Name: name, Base: base, IsUnion: isUnion, MinInt: minInt, MaxInt: maxInt, IntLiterals: intLits, StringLiterals: strLits}, nil
+	return manifestType{
+		Name: name, Base: base, IsUnion: isUnion, Rule: ruleText,
+		MinInt: minInt, MaxInt: maxInt,
+		IntLiterals: intLits, StringLiterals: strLits, FloatLiterals: fltLits, BoolLiterals: boolLits,
+		Constraints: constraints,
+	}, nil
 }
 
 func decodeField(n *rt.JsonNode, ctx string) (manifestField, error) {

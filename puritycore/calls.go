@@ -193,6 +193,18 @@ func (fa *funcAnalyzer) visitCall(call *ast.CallExpr) {
 
 	if sel, ok := funExpr.(*ast.SelectorExpr); ok {
 		if tsel, ok := fa.lp.info.Selections[sel]; ok {
+			if tsel.Kind() == types.MethodExpr {
+				if _, isIface := tsel.Recv().Underlying().(*types.Interface); isIface {
+					fa.degradeWithBlocker(Inconclusive, fmt.Sprintf("dynamic interface dispatch %s", sel.Sel.Name), "iface:"+tsel.Recv().String()+"."+sel.Sel.Name)
+					return
+				}
+				if fn, ok := tsel.Obj().(*types.Func); ok {
+					fa.invokeStatic(fn, nil, call.Args, nil)
+					return
+				}
+				fa.degrade(Inconclusive, fmt.Sprintf("dynamic method/field call %s", sel.Sel.Name))
+				return
+			}
 			fa.visitExpr(sel.X)
 			if _, isIface := tsel.Recv().Underlying().(*types.Interface); isIface {
 				fa.degradeWithBlocker(Inconclusive, fmt.Sprintf("dynamic interface dispatch %s", sel.Sel.Name), "iface:"+tsel.Recv().String()+"."+sel.Sel.Name)
@@ -460,8 +472,10 @@ func (fa *funcAnalyzer) invokeResolved(targetLP *loadedPkg, targetFn *types.Func
 		fa.readsNonSentinelGlob = true
 	}
 	pkgPath := targetLP.importPath
+	targetSig, _ := targetFn.Type().(*types.Signature)
+	recvIsPtr := targetSig != nil && targetSig.Recv() != nil && isDirectPtr(targetSig.Recv().Type())
 	checkSingleArg := func(i int, arg ast.Expr) {
-		if !isPointerOrRef(fa.lp.info.TypeOf(arg)) {
+		if !isPointerOrRef(fa.lp.info.TypeOf(arg)) && !(i == 0 && recvIsPtr) {
 			return
 		}
 		paramRO := i < len(res.readOnlyParams) && res.readOnlyParams[i]
@@ -496,8 +510,8 @@ func (fa *funcAnalyzer) invokeResolved(targetLP *loadedPkg, targetFn *types.Func
 			checkSingleArg(i, arg)
 		}
 	}
-	if res.status == PureIsolatedMut || (res.status == Impure && res.paramAliasOnly && !multiReturnForward && isFreshLocalOnly(fa, allArgs, res.readOnlyParams)) {
-		if isFreshLocalOnly(fa, allArgs, res.readOnlyParams) {
+	if res.status == PureIsolatedMut || (res.status == Impure && res.paramAliasOnly && !multiReturnForward && isFreshLocalOnlyRecv(fa, allArgs, res.readOnlyParams, recvIsPtr)) {
+		if isFreshLocalOnlyRecv(fa, allArgs, res.readOnlyParams, recvIsPtr) {
 			fa.degrade(PurePartial, fmt.Sprintf("local isolated mutation on %s.%s", pkgPath, targetFn.Name()))
 		} else {
 			fa.degrade(PurePartial, fmt.Sprintf("isolated mutation on %s.%s", pkgPath, targetFn.Name()))

@@ -570,9 +570,15 @@ func (fa *funcAnalyzer) visitStmt(st ast.Stmt) {
 		}
 	case *ast.ForStmt:
 		fa.visitStmt(x.Init)
-		fa.visitExpr(x.Cond)
-		fa.visitStmt(x.Post)
-		fa.visitBlock(x.Body)
+		for iter := 0; iter < 8; iter++ {
+			before := fa.loopStateFingerprint()
+			fa.visitExpr(x.Cond)
+			fa.visitBlock(x.Body)
+			fa.visitStmt(x.Post)
+			if fa.loopStateFingerprint() == before {
+				break
+			}
+		}
 	case *ast.RangeStmt:
 		var rangeType types.Type
 		if tv, ok := fa.lp.info.Types[x.X]; ok {
@@ -604,33 +610,39 @@ func (fa *funcAnalyzer) visitStmt(st ast.Stmt) {
 		} else {
 			fa.visitExpr(x.X)
 		}
-		for _, target := range []ast.Expr{x.Key, x.Value} {
-			if target == nil {
-				continue
-			}
-			if x.Tok == token.ASSIGN {
-				fa.recordMutation(target, "mutates parameter storage in range")
-			}
-			if _, isID := unwrapParens(target).(*ast.Ident); !isID {
-				fa.trackNonIdentAssign(unwrapParens(target), x.X)
-			} else if id, ok := unwrapParens(target).(*ast.Ident); ok && id.Name != "_" {
-				var v *types.Var
-				if d, ok := fa.lp.info.Defs[id].(*types.Var); ok {
-					v = d
-				} else if u, ok := fa.lp.info.Uses[id].(*types.Var); ok {
-					v = u
+		for iter := 0; iter < 8; iter++ {
+			before := fa.loopStateFingerprint()
+			for _, target := range []ast.Expr{x.Key, x.Value} {
+				if target == nil {
+					continue
 				}
-				if v != nil && isPointerOrRef(v.Type()) {
-					fa.trackAssign(v, x.X)
-					if rangeType != nil {
-						if _, isSig := rangeType.Underlying().(*types.Signature); isSig {
-							fa.trackRangeFuncOrigin(v, x.X)
+				if x.Tok == token.ASSIGN {
+					fa.recordMutation(target, "mutates parameter storage in range")
+				}
+				if _, isID := unwrapParens(target).(*ast.Ident); !isID {
+					fa.trackNonIdentAssign(unwrapParens(target), x.X)
+				} else if id, ok := unwrapParens(target).(*ast.Ident); ok && id.Name != "_" {
+					var v *types.Var
+					if d, ok := fa.lp.info.Defs[id].(*types.Var); ok {
+						v = d
+					} else if u, ok := fa.lp.info.Uses[id].(*types.Var); ok {
+						v = u
+					}
+					if v != nil && isPointerOrRef(v.Type()) {
+						fa.trackAssign(v, x.X)
+						if rangeType != nil {
+							if _, isSig := rangeType.Underlying().(*types.Signature); isSig {
+								fa.trackRangeFuncOrigin(v, x.X)
+							}
 						}
 					}
 				}
 			}
+			fa.visitBlock(x.Body)
+			if fa.loopStateFingerprint() == before {
+				break
+			}
 		}
-		fa.visitBlock(x.Body)
 	case *ast.GoStmt:
 		fa.degrade(Impure, "launches goroutine")
 	case *ast.SendStmt:
@@ -787,4 +799,42 @@ func (fa *funcAnalyzer) visitRangeFunc(expr ast.Expr) {
 	}
 	fa.visitExpr(expr)
 	fa.degrade(Inconclusive, "range over dynamic function iterator")
+}
+
+type loopStateSig struct {
+	paramAliases int
+	globAliases  int
+	addrEdges    int
+	mutParams    int
+	retOrigins   int
+	status       Status
+	mutGlob      bool
+	escGlob      bool
+	readGlob     bool
+}
+
+func (fa *funcAnalyzer) loopStateFingerprint() loopStateSig {
+	pa := 0
+	for _, m := range fa.varAliasParam {
+		pa += len(m)
+	}
+	ga := 0
+	for _, m := range fa.varAliasGlob {
+		ga += len(m)
+	}
+	ae := 0
+	for _, m := range fa.varAddrOf {
+		ae += len(m)
+	}
+	return loopStateSig{
+		paramAliases: pa,
+		globAliases:  ga,
+		addrEdges:    ae,
+		mutParams:    len(fa.mutatedParams),
+		retOrigins:   len(fa.returnedParamOrigins),
+		status:       fa.status,
+		mutGlob:      fa.mutatesGlobals,
+		escGlob:      fa.escapesGlobals,
+		readGlob:     fa.readsNonSentinelGlob,
+	}
 }
