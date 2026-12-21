@@ -32,6 +32,10 @@ func (v *verifier) verifyCaps(cp *checkedPkg) {
 	validateSchemaFuncs := make(map[string]*ast.FuncDecl)
 	var schemasFuncBody *ast.BlockStmt
 	foundSchemas := false
+	var invariantsFuncBody *ast.BlockStmt
+	foundInvariants := false
+	var runMainBody *ast.BlockStmt
+	foundRunMain := false
 	coveredSchemas := make(map[string]bool)
 
 	for _, f := range cp.files {
@@ -96,6 +100,12 @@ func (v *verifier) verifyCaps(cp *checkedPkg) {
 					if d.Name.Name == "schemas" {
 						foundSchemas = true
 						schemasFuncBody = d.Body
+					} else if d.Name.Name == "invariants" {
+						foundInvariants = true
+						invariantsFuncBody = d.Body
+					} else if d.Name.Name == "RunMain" {
+						foundRunMain = true
+						runMainBody = d.Body
 					} else if strings.HasPrefix(d.Name.Name, "validateSchema_") {
 						validateSchemaFuncs[d.Name.Name] = d
 					}
@@ -139,6 +149,200 @@ func (v *verifier) verifyCaps(cp *checkedPkg) {
 				}
 			}
 		}
+	}
+	v.verifyInvariantsWiring(cp, rtImport, foundInvariants, invariantsFuncBody, foundRunMain, runMainBody, flows)
+}
+
+func (v *verifier) verifyInvariantsWiring(cp *checkedPkg, rtImport string, foundInvariants bool, invariantsFuncBody *ast.BlockStmt, foundRunMain bool, runMainBody *ast.BlockStmt, flows map[string]manifestFunc) {
+	if len(v.manifest.Invariants) == 0 {
+		return
+	}
+	if !foundInvariants || invariantsFuncBody == nil {
+		v.addFail("INVARIANT_MISMATCH", cp.relDir, "package caps is missing required invariants() function for %d manifest invariant(s)", len(v.manifest.Invariants))
+	} else {
+		v.verifyInvariantsFunc(cp, invariantsFuncBody, rtImport)
+	}
+	_, hasMainFlow := flows["main"]
+	if !foundRunMain && !hasMainFlow {
+		return
+	}
+	if !foundRunMain || runMainBody == nil {
+		v.addFail("INVARIANT_MISMATCH", cp.relDir, "package caps is missing RunMain required to register manifest invariants")
+		return
+	}
+	v.verifyRunMainSetInvariants(cp, runMainBody, rtImport)
+}
+
+func (v *verifier) verifyInvariantsFunc(cp *checkedPkg, body *ast.BlockStmt, rtImport string) {
+	if len(body.List) != 1 {
+		v.addFail("INVARIANT_MISMATCH", v.locOf(body.Pos()), "caps.invariants() must consist of a single return statement")
+		return
+	}
+	ret, ok := body.List[0].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 {
+		v.addFail("INVARIANT_MISMATCH", v.locOf(body.Pos()), "caps.invariants() must return []rt.InvariantRule literal")
+		return
+	}
+	sliceLit, ok := unwrapParens(ret.Results[0]).(*ast.CompositeLit)
+	if !ok {
+		v.addFail("INVARIANT_MISMATCH", v.locOf(ret.Results[0].Pos()), "caps.invariants() must return a composite literal slice")
+		return
+	}
+	gotByName := make(map[string]manifestInvariant, len(sliceLit.Elts))
+	for _, elt := range sliceLit.Elts {
+		cl, ok := unwrapParens(elt).(*ast.CompositeLit)
+		if !ok {
+			v.addFail("INVARIANT_MISMATCH", v.locOf(elt.Pos()), "caps.invariants() element must be an rt.InvariantRule literal")
+			continue
+		}
+		if tv, ok := cp.info.Types[cl]; !ok || !isNamedOrPtrType(tv.Type, rtImport, "InvariantRule") {
+			v.addFail("INVARIANT_MISMATCH", v.locOf(cl.Pos()), "caps.invariants() element must have type rt.InvariantRule")
+			continue
+		}
+		var inv manifestInvariant
+		var hasName, hasExpr bool
+		for _, field := range cl.Elts {
+			kv, ok := field.(*ast.KeyValueExpr)
+			if !ok {
+				v.addFail("INVARIANT_MISMATCH", v.locOf(field.Pos()), "rt.InvariantRule literal must use keyed fields")
+				continue
+			}
+			k, ok := kv.Key.(*ast.Ident)
+			if !ok {
+				continue
+			}
+			switch k.Name {
+			case "Name":
+				s, ok := stringLit(kv.Value)
+				if !ok {
+					v.addFail("INVARIANT_MISMATCH", v.locOf(kv.Value.Pos()), "InvariantRule.Name must be a string literal")
+					continue
+				}
+				inv.Name = s
+				hasName = true
+			case "Expr":
+				s, ok := stringLit(kv.Value)
+				if !ok {
+					v.addFail("INVARIANT_MISMATCH", v.locOf(kv.Value.Pos()), "InvariantRule.Expr must be a string literal")
+					continue
+				}
+				inv.Expr = s
+				hasExpr = true
+			case "Schemas":
+				ss, ok := stringSliceLit(kv.Value)
+				if !ok {
+					v.addFail("INVARIANT_MISMATCH", v.locOf(kv.Value.Pos()), "InvariantRule.Schemas must be a []string literal")
+					continue
+				}
+				inv.Schemas = ss
+			default:
+				v.addFail("INVARIANT_MISMATCH", v.locOf(kv.Pos()), "unexpected InvariantRule field %q", k.Name)
+			}
+		}
+		if !hasName || !hasExpr {
+			v.addFail("INVARIANT_MISMATCH", v.locOf(cl.Pos()), "rt.InvariantRule literal must specify Name and Expr")
+			continue
+		}
+		if _, dup := gotByName[inv.Name]; dup {
+			v.addFail("INVARIANT_MISMATCH", v.locOf(cl.Pos()), "caps.invariants() declares duplicate invariant %q", inv.Name)
+			continue
+		}
+		gotByName[inv.Name] = inv
+	}
+	wantByName := make(map[string]manifestInvariant, len(v.manifest.Invariants))
+	for _, want := range v.manifest.Invariants {
+		wantByName[want.Name] = want
+		got, ok := gotByName[want.Name]
+		if !ok {
+			v.addFail("INVARIANT_MISMATCH", v.locOf(body.Pos()), "caps.invariants() omits manifest invariant %q", want.Name)
+			continue
+		}
+		if got.Expr != want.Expr {
+			v.addFail("INVARIANT_MISMATCH", v.locOf(body.Pos()), "caps.invariants() invariant %q expr mismatch: generated %q vs manifest %q", want.Name, got.Expr, want.Expr)
+		}
+		if !stringMultisetEqual(got.Schemas, want.Schemas) {
+			v.addFail("INVARIANT_MISMATCH", v.locOf(body.Pos()), "caps.invariants() invariant %q schemas mismatch: generated %v vs manifest %v", want.Name, got.Schemas, want.Schemas)
+		}
+	}
+	for name := range gotByName {
+		if _, ok := wantByName[name]; !ok {
+			v.addFail("INVARIANT_MISMATCH", v.locOf(body.Pos()), "caps.invariants() declares undeclared invariant %q", name)
+		}
+	}
+}
+
+func (v *verifier) verifyRunMainSetInvariants(cp *checkedPkg, body *ast.BlockStmt, rtImport string) {
+	isTxMethodCall := func(call *ast.CallExpr, methodName string) bool {
+		sel := unwrapCallFunSelector(call.Fun)
+		if sel == nil {
+			return false
+		}
+		fnObj, ok := cp.info.Uses[sel.Sel].(*types.Func)
+		if !ok || fnObj.Pkg() == nil || fnObj.Pkg().Path() != rtImport || fnObj.Name() != methodName {
+			return false
+		}
+		recv := fnObj.Type().(*types.Signature).Recv()
+		return recv != nil && isNamedOrPtrType(recv.Type(), rtImport, "Tx")
+	}
+	isCapsInvariantsCall := func(expr ast.Expr) bool {
+		call, ok := unwrapParens(expr).(*ast.CallExpr)
+		if !ok || len(call.Args) != 0 || call.Ellipsis.IsValid() {
+			return false
+		}
+		id, ok := unwrapParens(call.Fun).(*ast.Ident)
+		if !ok {
+			return false
+		}
+		fnObj, ok := cp.info.Uses[id].(*types.Func)
+		return ok && fnObj.Pkg() == cp.pkg && fnObj.Name() == "invariants"
+	}
+
+	// Count all SetInvariants calls anywhere in RunMain to block conditional/post-commit overrides.
+	totalSetInvCalls := 0
+	ast.Inspect(body, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok && isTxMethodCall(call, "SetInvariants") {
+			totalSetInvCalls++
+		}
+		return true
+	})
+	if totalSetInvCalls == 0 {
+		v.addFail("INVARIANT_MISMATCH", v.locOf(body.Pos()), "caps.RunMain must call wtx.SetInvariants(invariants()) before Commit()")
+		return
+	}
+	if totalSetInvCalls > 1 {
+		v.addFail("INVARIANT_MISMATCH", v.locOf(body.Pos()), "caps.RunMain must call wtx.SetInvariants exactly once (found %d calls)", totalSetInvCalls)
+		return
+	}
+
+	// Require the sole SetInvariants(invariants()) call to be an unconditional top-level statement before Commit().
+	setIdx := -1
+	commitIdx := -1
+	for i, st := range body.List {
+		if es, ok := st.(*ast.ExprStmt); ok {
+			if call, ok := unwrapParens(es.X).(*ast.CallExpr); ok && isTxMethodCall(call, "SetInvariants") {
+				if len(call.Args) != 1 || call.Ellipsis.IsValid() || !isCapsInvariantsCall(call.Args[0]) {
+					v.addFail("INVARIANT_MISMATCH", v.locOf(call.Pos()), "caps.RunMain must pass invariants() directly to wtx.SetInvariants(...)")
+					return
+				}
+				setIdx = i
+			}
+		}
+		if commitIdx < 0 {
+			ast.Inspect(st, func(n ast.Node) bool {
+				if call, ok := n.(*ast.CallExpr); ok && isTxMethodCall(call, "Commit") {
+					commitIdx = i
+					return false
+				}
+				return true
+			})
+		}
+	}
+	if setIdx < 0 {
+		v.addFail("INVARIANT_MISMATCH", v.locOf(body.Pos()), "caps.RunMain must invoke wtx.SetInvariants(invariants()) unconditionally at top level")
+		return
+	}
+	if commitIdx >= 0 && setIdx >= commitIdx {
+		v.addFail("INVARIANT_MISMATCH", v.locOf(body.List[setIdx].Pos()), "caps.RunMain must invoke wtx.SetInvariants(invariants()) before wtx.Commit()")
 	}
 }
 

@@ -434,8 +434,8 @@ func (v *verifier) verifySealed(cp *checkedPkg) {
 		}
 		if ot.IsPointer && !isCloneableOpaquePtr(ot.GoPkg, ot.GoType) {
 			v.addFail("UNSAFE_OPAQUE_PTR", cp.relDir, "pointer opaque type %s (*%s.%s) lacks verified deep-copy clone semantics", ot.Name, ot.GoPkg, ot.GoType)
-		} else if !ot.IsPointer && isForbiddenMutableOpaqueValue(ot.GoPkg, ot.GoType) {
-			v.addFail("UNSAFE_OPAQUE_MUTABLE", cp.relDir, "non-pointer opaque type %s (%s.%s) holds mutable internal state", ot.Name, ot.GoPkg, ot.GoType)
+		} else if !ot.IsPointer && !isAllowedImmutableOpaqueValue(ot.GoPkg, ot.GoType) {
+			v.addFail("UNSAFE_OPAQUE_MUTABLE", cp.relDir, "non-pointer opaque type %s (%s.%s) is outside verified immutable value allowlist", ot.Name, ot.GoPkg, ot.GoType)
 		}
 		tn, ok := cp.pkg.Scope().Lookup("Probatio_" + ot.Name).(*types.TypeName)
 		if !ok {

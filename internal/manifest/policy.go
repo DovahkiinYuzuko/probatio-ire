@@ -89,7 +89,8 @@ func BuildSchemaRule(sc *checker.SchemaInfo) rt.SchemaRule {
 					IsFloat: c.IsFloat,
 					Arg:     c.Arg,
 				}
-				if c.Kind == "range" || c.Kind == "len" {
+				switch c.Kind {
+				case "range", "len":
 					if c.IsFloat {
 						vMin, vMax := c.MinFlt, c.MaxFlt
 						cr.MinFlt = &vMin
@@ -99,6 +100,12 @@ func BuildSchemaRule(sc *checker.SchemaInfo) rt.SchemaRule {
 						cr.MinInt = &vMin
 						cr.MaxInt = &vMax
 					}
+				case "min_len":
+					vMin := c.MinInt
+					cr.MinInt = &vMin
+				case "max_len":
+					vMax := c.MaxInt
+					cr.MaxInt = &vMax
 				}
 				fr.Constraints = append(fr.Constraints, cr)
 			}

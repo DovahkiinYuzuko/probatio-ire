@@ -570,14 +570,19 @@ func (fa *funcAnalyzer) visitStmt(st ast.Stmt) {
 		}
 	case *ast.ForStmt:
 		fa.visitStmt(x.Init)
+		converged := false
 		for iter := 0; iter < 8; iter++ {
 			before := fa.loopStateFingerprint()
 			fa.visitExpr(x.Cond)
 			fa.visitBlock(x.Body)
 			fa.visitStmt(x.Post)
 			if fa.loopStateFingerprint() == before {
+				converged = true
 				break
 			}
+		}
+		if !converged {
+			fa.degradeWithBlocker(Inconclusive, "for-loop alias/mutation analysis did not converge within iteration bound", "loop-fixpoint")
 		}
 	case *ast.RangeStmt:
 		var rangeType types.Type
@@ -610,6 +615,7 @@ func (fa *funcAnalyzer) visitStmt(st ast.Stmt) {
 		} else {
 			fa.visitExpr(x.X)
 		}
+		converged := false
 		for iter := 0; iter < 8; iter++ {
 			before := fa.loopStateFingerprint()
 			for _, target := range []ast.Expr{x.Key, x.Value} {
@@ -640,8 +646,12 @@ func (fa *funcAnalyzer) visitStmt(st ast.Stmt) {
 			}
 			fa.visitBlock(x.Body)
 			if fa.loopStateFingerprint() == before {
+				converged = true
 				break
 			}
+		}
+		if !converged {
+			fa.degradeWithBlocker(Inconclusive, "range-loop alias/mutation analysis did not converge within iteration bound", "loop-fixpoint")
 		}
 	case *ast.GoStmt:
 		fa.degrade(Impure, "launches goroutine")

@@ -160,7 +160,7 @@ func (v *verifier) inspectExprOrBody(cp *checkedPkg, root ast.Node, fspec manife
 				}
 				return true
 			}
-			if alwaysForbiddenImports[pp] {
+			if isForbiddenFFIPkg(pp) {
 				v.addFail("FORBIDDEN_IMPORT", v.locOf(node.Pos()), "%s references forbidden symbol %s.%s", fspec.Name, pp, name)
 				return true
 			}

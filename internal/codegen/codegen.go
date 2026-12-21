@@ -310,6 +310,12 @@ func emitNamedType(w *bufWriter, t *types.Type) {
 			case "len":
 				w.linef("if n := rt.RuneLen(v); n < %d || n > %d { return rt.Err[%s](fmt.Sprintf(%q, n)) }",
 					c.MinInt, c.MaxInt, gn, fmt.Sprintf("%s length %%d outside %d..%d", t.Name, c.MinInt, c.MaxInt))
+			case "min_len":
+				w.linef("if n := rt.RuneLen(v); n < %d { return rt.Err[%s](fmt.Sprintf(%q, n)) }",
+					c.MinInt, gn, fmt.Sprintf("%s length %%d below %d", t.Name, c.MinInt))
+			case "max_len":
+				w.linef("if n := rt.RuneLen(v); n > %d { return rt.Err[%s](fmt.Sprintf(%q, n)) }",
+					c.MaxInt, gn, fmt.Sprintf("%s length %%d above %d", t.Name, c.MaxInt))
 			case "range":
 				if c.IsFloat {
 					w.linef("if math.IsNaN(v) || v < %s || v > %s { return rt.Err[%s](fmt.Sprintf(%q, v)) }",
@@ -2720,7 +2726,8 @@ func goSchemaRuleLiteral(sc *checker.SchemaInfo) string {
 				var cs []string
 				for _, c := range inner.Constraints {
 					cp := []string{fmt.Sprintf("Kind: %q", c.Kind)}
-					if c.Kind == "range" || c.Kind == "len" {
+					switch c.Kind {
+					case "range", "len":
 						if c.IsFloat {
 							cp = append(cp, "IsFloat: true",
 								fmt.Sprintf("MinFlt: rt.Float64Ptr(%s)", strconv.FormatFloat(c.MinFlt, 'g', 17, 64)),
@@ -2730,6 +2737,10 @@ func goSchemaRuleLiteral(sc *checker.SchemaInfo) string {
 								fmt.Sprintf("MinInt: rt.Int64Ptr(%d)", c.MinInt),
 								fmt.Sprintf("MaxInt: rt.Int64Ptr(%d)", c.MaxInt))
 						}
+					case "min_len":
+						cp = append(cp, fmt.Sprintf("MinInt: rt.Int64Ptr(%d)", c.MinInt))
+					case "max_len":
+						cp = append(cp, fmt.Sprintf("MaxInt: rt.Int64Ptr(%d)", c.MaxInt))
 					}
 					if c.Arg != "" {
 						cp = append(cp, fmt.Sprintf("Arg: %q", c.Arg))

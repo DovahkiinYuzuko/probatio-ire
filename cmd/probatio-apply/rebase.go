@@ -1375,9 +1375,9 @@ func applyRebasePlansWithOptions(planPaths []string, opts applyOptions) (applyRe
 	res.Applied = totalOps
 	res.PlansApplied = len(plans)
 	res.Rebased = true
-	res.OK = true
 
 	if checkOnly {
+		res.OK = true
 		return res, nil
 	}
 
@@ -1456,11 +1456,13 @@ func applyRebasePlansWithOptions(planPaths []string, opts applyOptions) (applyRe
 
 		rbManifestSHA := commonManifestSHA(priorLoaded, plans)
 		if err := writeRollbackPlanWithBaseInRoot(rollbackTarget, rbManifestSHA, postFiles, baseFiles, postSchemas, revOps); err != nil {
+			res.OK = false
 			return res, fmt.Errorf("applied target files, but failed writing unified rollback plan %s: %w", opts.RollbackOut, err)
 		}
 		res.RollbackFile = opts.RollbackOut
 	}
 
+	res.OK = true
 	return res, nil
 }
 

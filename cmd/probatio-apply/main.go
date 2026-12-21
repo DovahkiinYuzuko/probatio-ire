@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 	"os"
 	"os/exec"
 	"path"
@@ -876,7 +877,7 @@ func applyPlanWithOptions(planPath string, opts applyOptions) (applyResult, erro
 			if !existed {
 				return res, fmt.Errorf("plan[%d]: specifies \"old\" (%s) for key %q, which does not exist", i, op.OldJSON, op.Key)
 			}
-			if op.OldJSON != prevRaw {
+			if rt.CanonicalJSONKey([]byte(op.OldJSON)) != rt.CanonicalJSONKey([]byte(prevRaw)) {
 				return res, fmt.Errorf("plan[%d]: \"old\" value mismatch for key %q (plan=%s, actual=%s)", i, op.Key, op.OldJSON, prevRaw)
 			}
 		}
@@ -1020,7 +1021,6 @@ func applyPlanWithOptions(planPath string, opts applyOptions) (applyResult, erro
 	}
 
 	res.Applied = len(doc.Plan)
-	res.OK = true
 	if checkOnly {
 		if mermaidTarget != nil {
 			if err := writeAtomicInRoot(mermaidTarget.root, mermaidTarget.canonDir, mermaidTarget.baseName, mermaidTarget.display, renderWitnessMermaid(doc), 0600); err != nil {
@@ -1029,6 +1029,7 @@ func applyPlanWithOptions(planPath string, opts applyOptions) (applyResult, erro
 			}
 			res.WitnessMermaidFile = opts.WitnessMermaidOut
 		}
+		res.OK = true
 		return res, nil
 	}
 
@@ -1102,16 +1103,19 @@ func applyPlanWithOptions(planPath string, opts applyOptions) (applyResult, erro
 			revOps[i] = inverseForward[len(inverseForward)-1-i]
 		}
 		if err := writeRollbackPlanWithBaseInRoot(rollbackTarget, doc.ManifestSHA256, postFiles, preFiles, postSchemas, revOps); err != nil {
+			res.OK = false
 			return res, fmt.Errorf("applied target files, but failed writing rollback plan %s: %w", opts.RollbackOut, err)
 		}
 		res.RollbackFile = opts.RollbackOut
 	}
 	if mermaidTarget != nil {
 		if err := writeAtomicInRoot(mermaidTarget.root, mermaidTarget.canonDir, mermaidTarget.baseName, mermaidTarget.display, renderWitnessMermaid(doc), 0600); err != nil {
+			res.OK = false
 			return res, fmt.Errorf("applied target files, but failed writing witness mermaid graph %s: %w", opts.WitnessMermaidOut, err)
 		}
 		res.WitnessMermaidFile = opts.WitnessMermaidOut
 	}
+	res.OK = true
 	return res, nil
 }
 
@@ -1428,6 +1432,22 @@ func checkStringConstraint(path, v string, c constraintRule) string {
 		n := rt.RuneLen(v)
 		if n < *c.MinInt || n > *c.MaxInt {
 			return fmt.Sprintf("%s: length %d outside %d..%d", path, n, *c.MinInt, *c.MaxInt)
+		}
+	case "min_len":
+		if c.MinInt == nil {
+			return path + ": incomplete min_len rule"
+		}
+		n := rt.RuneLen(v)
+		if n < *c.MinInt {
+			return fmt.Sprintf("%s: length %d below min_len %d", path, n, *c.MinInt)
+		}
+	case "max_len":
+		if c.MaxInt == nil {
+			return path + ": incomplete max_len rule"
+		}
+		n := rt.RuneLen(v)
+		if n > *c.MaxInt {
+			return fmt.Sprintf("%s: length %d above max_len %d", path, n, *c.MaxInt)
 		}
 	case "pattern":
 		re, err := regexp.Compile(c.Arg)
@@ -1812,17 +1832,20 @@ func diffPolicyConstraints(label string, baseC, curC []constraintRule) []string 
 		curSet[canonConstraint(c)] = true
 	}
 	handled := map[string]bool{}
-	numVal := func(pInt *int64, pFlt *float64, isFlt bool) float64 {
+	boundBig := func(pInt *int64, pFlt *float64, isFlt bool) (*big.Float, bool) {
 		if isFlt || pFlt != nil {
 			if pFlt != nil {
-				return *pFlt
+				if math.IsNaN(*pFlt) || math.IsInf(*pFlt, 0) {
+					return nil, false
+				}
+				return new(big.Float).SetPrec(128).SetFloat64(*pFlt), true
 			}
-			return 0
+			return nil, false
 		}
 		if pInt != nil {
-			return float64(*pInt)
+			return new(big.Float).SetPrec(128).SetInt64(*pInt), true
 		}
-		return 0
+		return nil, false
 	}
 	for _, kind := range []string{"range", "len", "min_len", "max_len"} {
 		bs := baseByKind[kind]
@@ -1833,15 +1856,23 @@ func diffPolicyConstraints(label string, baseC, curC []constraintRule) []string 
 			widened := false
 			switch kind {
 			case "range", "len":
-				bLo := numVal(b.MinInt, b.MinFlt, b.IsFloat)
-				bHi := numVal(b.MaxInt, b.MaxFlt, b.IsFloat)
-				cLo := numVal(c.MinInt, c.MinFlt, c.IsFloat)
-				cHi := numVal(c.MaxInt, c.MaxFlt, c.IsFloat)
-				widened = cLo < bLo || cHi > bHi
+				bLo, okBLo := boundBig(b.MinInt, b.MinFlt, b.IsFloat)
+				bHi, okBHi := boundBig(b.MaxInt, b.MaxFlt, b.IsFloat)
+				cLo, okCLo := boundBig(c.MinInt, c.MinFlt, c.IsFloat)
+				cHi, okCHi := boundBig(c.MaxInt, c.MaxFlt, c.IsFloat)
+				if !okBLo || !okBHi || !okCLo || !okCHi {
+					widened = true
+				} else {
+					widened = cLo.Cmp(bLo) < 0 || cHi.Cmp(bHi) > 0
+				}
 			case "min_len":
-				widened = numVal(c.MinInt, c.MinFlt, c.IsFloat) < numVal(b.MinInt, b.MinFlt, b.IsFloat)
+				bLo, okBLo := boundBig(b.MinInt, b.MinFlt, b.IsFloat)
+				cLo, okCLo := boundBig(c.MinInt, c.MinFlt, c.IsFloat)
+				widened = !okBLo || !okCLo || cLo.Cmp(bLo) < 0
 			case "max_len":
-				widened = numVal(c.MaxInt, c.MaxFlt, c.IsFloat) > numVal(b.MaxInt, b.MaxFlt, b.IsFloat)
+				bHi, okBHi := boundBig(b.MaxInt, b.MaxFlt, b.IsFloat)
+				cHi, okCHi := boundBig(c.MaxInt, c.MaxFlt, c.IsFloat)
+				widened = !okBHi || !okCHi || cHi.Cmp(bHi) > 0
 			}
 			if widened {
 				out = append(out, fmt.Sprintf("schemas.%s constraint %s widened", label, kind))
@@ -3613,10 +3644,12 @@ func verifyReplayPlanWithOptions(binPath, workDir, expectedBinSHA string, expect
 	}
 	for i := range expected.Plan {
 		eo, ao := expected.Plan[i], actual.Plan[i]
+		oldMismatch := eo.HasOld != ao.HasOld || (eo.HasOld && rt.CanonicalJSONKey([]byte(eo.OldJSON)) != rt.CanonicalJSONKey([]byte(ao.OldJSON)))
+		newMismatch := eo.HasNew != ao.HasNew || (eo.HasNew && rt.CanonicalJSONKey([]byte(eo.NewJSON)) != rt.CanonicalJSONKey([]byte(ao.NewJSON)))
 		if eo.Flow != ao.Flow || eo.Schema != ao.Schema || normRelPath(eo.File) != normRelPath(ao.File) ||
 			eo.Op != ao.Op || eo.Key != ao.Key || eo.Dynamic != ao.Dynamic ||
 			!sortedStringsEqual(eo.Allow, ao.Allow) || !stringSlicesEqual(eo.WitnessRefs, ao.WitnessRefs) ||
-			eo.OldJSON != ao.OldJSON || eo.HasNew != ao.HasNew || eo.NewJSON != ao.NewJSON || eo.Origin != ao.Origin {
+			oldMismatch || newMismatch || eo.Origin != ao.Origin {
 			return fmt.Errorf("plan[%d] diverged from deterministic replay", i)
 		}
 	}
