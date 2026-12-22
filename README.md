@@ -53,18 +53,17 @@ entry flow main() -> Result<Unit, Error>
 
 GitHub Releases の最新バイナリ（`probatio-ire`・`probatio-apply`・`probatio-verify`）を SHA-256 検証付きで `$HOME/.probatio/probatio-ire/bin/` に配置し、`PATH` へ重複なしで追加します。
 
+bash:
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/DovahkiinYuzuko/probatio-ire/HEAD/install.sh | sh
 ```
 
-<details>
-<summary>PowerShell</summary>
+PowerShell:
 
 ```powershell
 irm https://raw.githubusercontent.com/DovahkiinYuzuko/probatio-ire/HEAD/install.ps1 | iex
 ```
-
-</details>
 
 <details>
 <summary>オプションとアンインストール</summary>
@@ -85,37 +84,35 @@ irm https://raw.githubusercontent.com/DovahkiinYuzuko/probatio-ire/HEAD/install.
 
 `probatio-ire` をビルドします。補助バイナリ `probatio-apply` と `probatio-verify` を含めたビルド手順やテスト方法は [`docs/DEVELOPMENT.md`](./docs/DEVELOPMENT.md) にまとめています。
 
+bash:
+
 ```bash
 go build -o probatio-ire ./cmd/probatio-ire
 ```
 
-<details>
-<summary>PowerShell</summary>
+PowerShell:
 
 ```powershell
 go build -o probatio-ire.exe ./cmd/probatio-ire
 ```
 
-</details>
-
 ### 3. `.ire` を Go コードへ変換して実行する
 
 設定ファイルなしの [`examples/formal_stdlib/main.ire`](./examples/formal_stdlib/main.ire) をコンパイルして実行（`run`）し、生成される Go コードを `emit-go` で確認します（`emit-go` は出力先を省略すると標準出力へ全文を出すため、ファイルに保存する場合は `-o` を付けます）。
+
+bash:
 
 ```bash
 ./probatio-ire run examples/formal_stdlib
 ./probatio-ire emit-go -o /tmp/formal_stdlib.go examples/formal_stdlib
 ```
 
-<details>
-<summary>PowerShell</summary>
+PowerShell:
 
 ```powershell
 .\probatio-ire.exe run examples/formal_stdlib
 .\probatio-ire.exe emit-go -o "$env:TEMP\formal_stdlib.go" examples/formal_stdlib
 ```
-
-</details>
 
 `run` の出力:
 
@@ -135,14 +132,15 @@ total=100 bigSq=81000000000000000000000000000000000000 fmt=100
 
 3 ファイル構成の [`examples/theme_app/`](./examples/theme_app) に対して静的検査（`check`）と変更計画のドライラン（`plan`）を実行します。あわせて契約違反を集めた [`examples/bad_cases/`](./examples/bad_cases) も試せます。
 
+bash:
+
 ```bash
 ./probatio-ire check examples/theme_app
 (cd examples/theme_app && ../../probatio-ire plan . -- dark)
 ./probatio-ire check --json examples/bad_cases
 ```
 
-<details>
-<summary>PowerShell</summary>
+PowerShell:
 
 ```powershell
 .\probatio-ire.exe check examples/theme_app
@@ -151,8 +149,6 @@ Push-Location examples/theme_app
 Pop-Location
 .\probatio-ire.exe check --json examples/bad_cases
 ```
-
-</details>
 
 - `check examples/theme_app` は `ok` を返して終了コード `0` で終了します。
 - `plan` は対象ファイルを書き換えず、変更差分と検証用スキーマ・証人記録を含む JSON（実出力見本: [`sample/theme_app_plan.json`](./sample/theme_app_plan.json)）を出力します。

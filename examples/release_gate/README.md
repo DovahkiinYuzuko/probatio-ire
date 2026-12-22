@@ -25,14 +25,15 @@
 
 リポジトリルートで `probatio-ire` をビルドしたあと、ネイティブ CLI `release_gate` を作れます。
 
+bash:
+
 ```bash
 go build -o probatio-ire ./cmd/probatio-ire
 ./probatio-ire check examples/release_gate
 ./probatio-ire build -o /tmp/release_gate examples/release_gate
 ```
 
-<details>
-<summary>PowerShell</summary>
+PowerShell:
 
 ```powershell
 go build -o probatio-ire.exe ./cmd/probatio-ire
@@ -40,9 +41,9 @@ go build -o probatio-ire.exe ./cmd/probatio-ire
 .\probatio-ire.exe build -o "$env:TEMP\release_gate.exe" examples/release_gate
 ```
 
-</details>
-
 `examples/release_gate` に移動して実行します（`--dry-run` を付けるとファイルを触らず JSON の `Plan` だけを表示します）。
+
+bash:
 
 ```bash
 cd examples/release_gate
@@ -83,8 +84,7 @@ cd examples/release_gate
 ../../probatio-ire trace-check /tmp/rg-trace.json .
 ```
 
-<details>
-<summary>PowerShell</summary>
+PowerShell:
 
 ```powershell
 Push-Location examples/release_gate
@@ -117,23 +117,20 @@ Push-Location examples/release_gate
 Pop-Location
 ```
 
-</details>
-
 ## 契約の可視化
 
 リポジトリルートから実行します。
+
+bash:
 
 ```bash
 ./probatio-ire manifest --format text examples/release_gate
 ./probatio-ire manifest --format mermaid examples/release_gate
 ```
 
-<details>
-<summary>PowerShell</summary>
+PowerShell:
 
 ```powershell
 .\probatio-ire.exe manifest --format text examples/release_gate
 .\probatio-ire.exe manifest --format mermaid examples/release_gate
 ```
-
-</details>

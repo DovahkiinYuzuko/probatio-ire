@@ -53,18 +53,17 @@ entry flow main() -> Result<Unit, Error>
 
 Downloads the latest GitHub Releases archive (`probatio-ire`, `probatio-apply`, and `probatio-verify`), verifies its SHA-256 checksum against `checksums.txt`, installs binaries under `$HOME/.probatio/probatio-ire/bin/` (with `LICENSE.MIT` and `README*` in the parent directory), and adds `bin/` to `PATH` without duplicating entries.
 
+bash:
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/DovahkiinYuzuko/probatio-ire/HEAD/install.sh | sh
 ```
 
-<details>
-<summary>PowerShell</summary>
+PowerShell:
 
 ```powershell
 irm https://raw.githubusercontent.com/DovahkiinYuzuko/probatio-ire/HEAD/install.ps1 | iex
 ```
-
-</details>
 
 <details>
 <summary>Options and Uninstall</summary>
@@ -85,37 +84,35 @@ irm https://raw.githubusercontent.com/DovahkiinYuzuko/probatio-ire/HEAD/install.
 
 Build the `probatio-ire` compiler. For building the companion `probatio-apply` and `probatio-verify` binaries and running tests, see [`docs/DEVELOPMENT.en.md`](./docs/DEVELOPMENT.en.md).
 
+bash:
+
 ```bash
 go build -o probatio-ire ./cmd/probatio-ire
 ```
 
-<details>
-<summary>PowerShell</summary>
+PowerShell:
 
 ```powershell
 go build -o probatio-ire.exe ./cmd/probatio-ire
 ```
 
-</details>
-
 ### 3. Compile `.ire` to Go and Run It
 
 Compile-and-run [`examples/formal_stdlib/main.ire`](./examples/formal_stdlib/main.ire) (which needs no config file) with `run`, and inspect emitted Go source with `emit-go` (`emit-go` writes the full output to stdout when `-o` is omitted).
+
+bash:
 
 ```bash
 ./probatio-ire run examples/formal_stdlib
 ./probatio-ire emit-go -o /tmp/formal_stdlib.go examples/formal_stdlib
 ```
 
-<details>
-<summary>PowerShell</summary>
+PowerShell:
 
 ```powershell
 .\probatio-ire.exe run examples/formal_stdlib
 .\probatio-ire.exe emit-go -o "$env:TEMP\formal_stdlib.go" examples/formal_stdlib
 ```
-
-</details>
 
 Output of `run`:
 
@@ -135,14 +132,15 @@ total=100 bigSq=81000000000000000000000000000000000000 fmt=100
 
 Run static checks (`check`) and dry-run plan generation (`plan`) on the 3-file [`examples/theme_app/`](./examples/theme_app) example, or inspect contract violations on [`examples/bad_cases/`](./examples/bad_cases).
 
+bash:
+
 ```bash
 ./probatio-ire check examples/theme_app
 (cd examples/theme_app && ../../probatio-ire plan . -- dark)
 ./probatio-ire check --json examples/bad_cases
 ```
 
-<details>
-<summary>PowerShell</summary>
+PowerShell:
 
 ```powershell
 .\probatio-ire.exe check examples/theme_app
@@ -151,8 +149,6 @@ Push-Location examples/theme_app
 Pop-Location
 .\probatio-ire.exe check --json examples/bad_cases
 ```
-
-</details>
 
 - `check examples/theme_app` prints `ok` and exits with `0`.
 - `plan` leaves target files untouched and outputs a JSON change plan with validation schemas and witness records (sample output: [`sample/theme_app_plan.json`](./sample/theme_app_plan.json)).

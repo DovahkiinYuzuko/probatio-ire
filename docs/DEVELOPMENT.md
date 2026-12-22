@@ -18,14 +18,15 @@
 - **Go 1.27 以上**（ルート `go.mod` の外部 Go 依存はゼロ）
 - **任意: Python 3.11 以上**（独立オラクル検証スイート [`tools/oracle/`](../tools/oracle/README.md) またはネイティブ `z3` なしの検証シム [`tools/pyz3shim/`](../tools/pyz3shim/README.md) を利用する場合）
 
+bash:
+
 ```bash
 go build -o probatio-ire ./cmd/probatio-ire
 go build -o probatio-apply ./cmd/probatio-apply
 go build -o probatio-verify ./cmd/probatio-verify
 ```
 
-<details>
-<summary>PowerShell</summary>
+PowerShell:
 
 ```powershell
 go build -o probatio-ire.exe ./cmd/probatio-ire
@@ -33,11 +34,11 @@ go build -o probatio-apply.exe ./cmd/probatio-apply
 go build -o probatio-verify.exe ./cmd/probatio-verify
 ```
 
-</details>
-
 ## ローカルテストと追試
 
 Go 1.27 環境では、標準 `encoding/json/jsontext` との差分テスト [`runtime/rt/jsonraw_diff_go127_test.go`](../runtime/rt/jsonraw_diff_go127_test.go)（`//go:build go1.27`）も含めて全テストが実行されます。
+
+bash:
 
 ```bash
 go vet ./...
@@ -47,8 +48,7 @@ go run ./cmd/probatio-ire scan-purity --out purity.lock.json
 go run ./cmd/probatio-ire prove examples/release_gate
 ```
 
-<details>
-<summary>PowerShell</summary>
+PowerShell:
 
 ```powershell
 go vet ./...
@@ -59,13 +59,13 @@ go run ./cmd/probatio-ire scan-purity --out purity.lock.json
 go run ./cmd/probatio-ire prove examples/release_gate
 ```
 
-</details>
-
 Python 側（`z3-solver` + `hypothesis` + `pytest`）の独立オラクル検証手順は [`tools/oracle/README.md`](../tools/oracle/README.md) に、ネイティブ `z3` なしの検証ラッパーは [`tools/pyz3shim/README.md`](../tools/pyz3shim/README.md) に記載しています。
 
 ## 本番想定エンドツーエンド・ワークフロー
 
 [`examples/release_gate/`](../examples/release_gate) を対象に、`emit-go` → `manifest` / `policy` → `probatio-verify` → `plan` → `trace-check` → `probatio-apply --check-only` → `diff --fail-on-expand --fail-on-relax` を一連で確認する手順です。
+
+bash:
 
 ```bash
 # 1. 隔離 Go モジュールと契約を書き出し、独立検証器で監査（0=PASS, 1=FAIL, 2=INCONCLUSIVE）
@@ -87,8 +87,7 @@ Python 側（`z3-solver` + `hypothesis` + `pytest`）の独立オラクル検証
 ./probatio-ire diff --fail-on-expand --fail-on-relax --json /tmp/rg_manifest.json examples/release_gate
 ```
 
-<details>
-<summary>PowerShell</summary>
+PowerShell:
 
 ```powershell
 # 1. 隔離 Go モジュールと契約を書き出し、独立検証器で監査（0=PASS, 1=FAIL, 2=INCONCLUSIVE）
@@ -111,8 +110,6 @@ Pop-Location
 # 5. 契約マニフェスト差分（差分なし: 終了コード 0 / HIGH 拡張・非緩和ロック違反: 終了コード 1）
 .\probatio-ire.exe diff --fail-on-expand --fail-on-relax --json "$env:TEMP\rg_manifest.json" examples/release_gate
 ```
-
-</details>
 
 `examples/release_gate` の各サブコマンド（`status` / `release` / `rollback` / `rollout` / `killswitch` / `freeze` / `maintenance` / `tune` / `meta`）の試用手順は [`examples/release_gate/README.md`](../examples/release_gate/README.md) にまとめています。
 

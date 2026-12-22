@@ -18,14 +18,15 @@ This guide covers cloning the repository, building all three binaries, running l
 - **Go 1.27 or later** (zero external Go module dependencies in the root `go.mod`)
 - **Optional: Python 3.11 or later** (for the independent oracle suite in [`tools/oracle/`](../tools/oracle/README.en.md) or the Python-backed Z3 shim in [`tools/pyz3shim/`](../tools/pyz3shim/README.en.md))
 
+bash:
+
 ```bash
 go build -o probatio-ire ./cmd/probatio-ire
 go build -o probatio-apply ./cmd/probatio-apply
 go build -o probatio-verify ./cmd/probatio-verify
 ```
 
-<details>
-<summary>PowerShell</summary>
+PowerShell:
 
 ```powershell
 go build -o probatio-ire.exe ./cmd/probatio-ire
@@ -33,11 +34,11 @@ go build -o probatio-apply.exe ./cmd/probatio-apply
 go build -o probatio-verify.exe ./cmd/probatio-verify
 ```
 
-</details>
-
 ## Local Tests and Verification
 
 On Go 1.27+, the test suite also runs [`runtime/rt/jsonraw_diff_go127_test.go`](../runtime/rt/jsonraw_diff_go127_test.go) (`//go:build go1.27`), which differentially tests `rt.ParseStrictJSON` against `encoding/json/jsontext`.
+
+bash:
 
 ```bash
 go vet ./...
@@ -47,8 +48,7 @@ go run ./cmd/probatio-ire scan-purity --out purity.lock.json
 go run ./cmd/probatio-ire prove examples/release_gate
 ```
 
-<details>
-<summary>PowerShell</summary>
+PowerShell:
 
 ```powershell
 go vet ./...
@@ -59,13 +59,13 @@ go run ./cmd/probatio-ire scan-purity --out purity.lock.json
 go run ./cmd/probatio-ire prove examples/release_gate
 ```
 
-</details>
-
 For the independent Python (`z3-solver` + `hypothesis` + `pytest`) oracle suite, see [`tools/oracle/README.en.md`](../tools/oracle/README.en.md); for the wrapper shim without a native `z3` binary, see [`tools/pyz3shim/README.en.md`](../tools/pyz3shim/README.en.md).
 
 ## End-to-End Production Workflow
 
 Run the full chain `emit-go` -> `manifest` / `policy` -> `probatio-verify` -> `plan` -> `trace-check` -> `probatio-apply --check-only` -> `diff --fail-on-expand --fail-on-relax` against [`examples/release_gate/`](../examples/release_gate).
+
+bash:
 
 ```bash
 # 1. Emit isolated Go module and contracts, then audit (0=PASS, 1=FAIL, 2=INCONCLUSIVE)
@@ -87,8 +87,7 @@ Run the full chain `emit-go` -> `manifest` / `policy` -> `probatio-verify` -> `p
 ./probatio-ire diff --fail-on-expand --fail-on-relax --json /tmp/rg_manifest.json examples/release_gate
 ```
 
-<details>
-<summary>PowerShell</summary>
+PowerShell:
 
 ```powershell
 # 1. Emit isolated Go module and contracts, then audit (0=PASS, 1=FAIL, 2=INCONCLUSIVE)
@@ -111,8 +110,6 @@ Pop-Location
 # 5. Diff contract manifests (no expansion: exit 0 / HIGH expansion or lock violation: exit 1)
 .\probatio-ire.exe diff --fail-on-expand --fail-on-relax --json "$env:TEMP\rg_manifest.json" examples/release_gate
 ```
-
-</details>
 
 For trying individual `examples/release_gate` subcommands (`status`, `release`, `rollback`, `rollout`, `killswitch`, `freeze`, `maintenance`, `tune`, `meta`), see [`examples/release_gate/README.md`](../examples/release_gate/README.md) (Japanese).
 
