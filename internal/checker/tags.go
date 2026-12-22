@@ -203,29 +203,63 @@ func intersectTagFacts(lists [][]tagFact) []tagFact {
 	if len(lists) == 0 || len(lists[0]) == 0 {
 		return nil
 	}
+	if len(lists) == 1 {
+		out := make([]tagFact, len(lists[0]))
+		for i, item := range lists[0] {
+			out[i] = item.clone()
+		}
+		return out
+	}
+	type mergeAcc struct {
+		seenAt     int
+		readDeps   []string
+		originDeps []string
+		borrowed   bool
+	}
+	byKey := make(map[string]*mergeAcc, len(lists[0]))
+	for _, item := range lists[0] {
+		if _, dup := byKey[item.factKey]; !dup {
+			byKey[item.factKey] = &mergeAcc{seenAt: 0}
+		}
+	}
+	for i := 1; i < len(lists); i++ {
+		prev := i - 1
+		matched := 0
+		for _, cand := range lists[i] {
+			if acc, ok := byKey[cand.factKey]; ok && acc.seenAt == prev {
+				acc.seenAt = i
+				if len(cand.readDeps) > 0 {
+					acc.readDeps = append(acc.readDeps, cand.readDeps...)
+				}
+				if len(cand.originDeps) > 0 {
+					acc.originDeps = append(acc.originDeps, cand.originDeps...)
+				}
+				if cand.borrowed {
+					acc.borrowed = true
+				}
+				matched++
+			}
+		}
+		if matched == 0 {
+			return nil
+		}
+	}
+	want := len(lists) - 1
 	var out []tagFact
 	for _, item := range lists[0] {
+		acc := byKey[item.factKey]
+		if acc == nil || acc.seenAt != want {
+			continue
+		}
 		merged := item.clone()
-		all := true
-		for _, l := range lists[1:] {
-			found := false
-			for _, cand := range l {
-				if cand.factKey == item.factKey {
-					merged.readDeps = unionStrings(merged.readDeps, cand.readDeps)
-					merged.originDeps = unionStrings(merged.originDeps, cand.originDeps)
-					merged.borrowed = merged.borrowed || cand.borrowed
-					found = true
-					break
-				}
-			}
-			if !found {
-				all = false
-				break
-			}
+		if len(acc.readDeps) > 0 {
+			merged.readDeps = unionStrings(merged.readDeps, acc.readDeps)
 		}
-		if all {
-			out = append(out, merged)
+		if len(acc.originDeps) > 0 {
+			merged.originDeps = unionStrings(merged.originDeps, acc.originDeps)
 		}
+		merged.borrowed = merged.borrowed || acc.borrowed
+		out = append(out, merged)
 	}
 	return out
 }

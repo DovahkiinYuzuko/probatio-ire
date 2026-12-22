@@ -271,7 +271,7 @@ func (s *scanner) loadPackage(importPath string) *loadedPkg {
 		return lp
 	}
 	lp.dir = dir
-	files, hasSyso, err := HashPackageDirContext(dir, s.bctx)
+	files, rawGo, hasSyso, cbctx, err := scanAndHashPackageDir(dir, s.bctx, true)
 	if err != nil {
 		lp.loadErr = fmt.Sprintf("hash package dir: %v", err)
 		s.pkgs[importPath] = lp
@@ -280,8 +280,8 @@ func (s *scanner) loadPackage(importPath string) *loadedPkg {
 	lp.files = files
 	lp.hasSyso = hasSyso
 
-	// Raw scan for import "C" and forbidden directives across matching build files.
-	bp, berr := s.bctx.ImportDir(dir, 0)
+	// Raw scan for import "C" and forbidden directives across matching build files using cached bytes.
+	bp, berr := cbctx.ImportDir(dir, 0)
 	var goFileNames []string
 	if berr == nil {
 		goFileNames = append(goFileNames, bp.GoFiles...)
@@ -304,7 +304,11 @@ func (s *scanner) loadPackage(importPath string) *loadedPkg {
 
 	for _, name := range goFileNames {
 		fp := filepath.Join(dir, name)
-		af, perr := parser.ParseFile(s.fset, fp, nil, parser.ParseComments)
+		var src any
+		if raw, ok := rawGo[name]; ok {
+			src = raw
+		}
+		af, perr := parser.ParseFile(s.fset, fp, src, parser.ParseComments)
 		if perr != nil {
 			lp.loadErr = fmt.Sprintf("parse %s: %v", name, perr)
 			continue
@@ -395,7 +399,6 @@ func (s *scanner) loadPackage(importPath string) *loadedPkg {
 			}
 		}
 	}
-	lp.computeMutatedGlobals()
 	s.pkgs[importPath] = lp
 	return lp
 }

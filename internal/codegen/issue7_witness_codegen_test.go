@@ -10,10 +10,12 @@ import (
 	"testing"
 
 	"probatio-ire/internal/driver"
+	"probatio-ire/internal/manifest"
 	"probatio-ire/runtime/rt"
 )
 
 func TestIssue7CodegenEmitsWitnessesRefsAndInvariantsAndPassesVerify(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	ireSrc := `
 const MAX_STEP = 25
@@ -157,11 +159,13 @@ flow main() -> Result<Unit, Error>
 		t.Fatal(err)
 	}
 	manifestPath := filepath.Join(dir, "manifest.json")
-	mCmd := exec.Command("go", "run", "./cmd/probatio-ire", "manifest", "--format", "json", irePath)
-	mCmd.Dir = root
-	mOut, err := mCmd.CombinedOutput()
+	cp, mds := driver.Check(irePath)
+	if len(mds) > 0 || cp == nil {
+		t.Fatalf("driver.Check for manifest failed: %+v", mds)
+	}
+	mOut, err := manifest.FormatJSON(manifest.Build(cp))
 	if err != nil {
-		t.Fatalf("manifest json failed: %v\n%s", err, string(mOut))
+		t.Fatalf("manifest FormatJSON failed: %v", err)
 	}
 	if err := os.WriteFile(manifestPath, mOut, 0o600); err != nil {
 		t.Fatal(err)

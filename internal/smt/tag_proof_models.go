@@ -109,18 +109,79 @@ func CheckPredicateVacuity(ctx context.Context, cp *checker.CheckedProgram, tagN
 			logic = "QF_SLIA"
 		}
 	}
-	runCheck := func(id, formula string) string {
-		u := &FuncUnit{
+	detail := strings.Join(fe.unsupportedNotes, "; ")
+	kind, specFlags, _, incremental := solverSpec(solverBin)
+	var runCheck func(id, formula string) string
+	if incremental {
+		baseUnit := &FuncUnit{
 			Name:        "audit::" + tagName,
 			Supported:   true,
 			Decls:       fe.decls,
 			Assumptions: fe.assumptions,
-			VCs:         []VC{{ID: id, Kind: "tag_vacuity", Formula: formula}},
 			Logic:       logic,
 		}
-		return CheckUnit(ctx, solverBin, u).Status
+		header := renderUnitHeader(baseUnit, kind)
+		pool := poolFromContext(ctx, solverBin)
+		var sess *incrementalSession
+		defer func() {
+			if sess != nil {
+				if pool != nil {
+					pool.Release(sess, false)
+				} else {
+					sess.closeGraceful()
+				}
+			}
+		}()
+		runCheck = func(id, formula string) string {
+			if ctx.Err() != nil {
+				return "UNVERIFIED"
+			}
+			if sess == nil {
+				var err error
+				if pool != nil {
+					sess, err = pool.Acquire(ctx, header)
+				} else {
+					sess, err = startIncrementalSession(solverBin, specFlags, header)
+				}
+				if err != nil {
+					return "UNVERIFIED"
+				}
+			}
+			qctx, cancel := context.WithTimeout(ctx, defaultVCTimeout)
+			r := sess.queryVC(qctx, VC{ID: id, Kind: "tag_vacuity", Formula: formula}, nil)
+			cancel()
+			stderrStr := strings.TrimSpace(sess.stderr.String())
+			hadErr := r.err != nil || isSMTErrorSexp(r.atom) || isSMTErrorSexp(r.val) || containsSMTError(r.val) || containsSMTError(stderrStr)
+			if r.broken || hadErr {
+				if pool != nil {
+					pool.Release(sess, true)
+				} else {
+					sess.killAndWait()
+				}
+				sess = nil
+			}
+			switch {
+			case r.atom == "unsat" && !hadErr && !r.broken:
+				return "PROVED"
+			case r.atom == "sat" && !hadErr && !r.broken:
+				return "COUNTEREXAMPLE"
+			default:
+				return "UNVERIFIED"
+			}
+		}
+	} else {
+		runCheck = func(id, formula string) string {
+			u := &FuncUnit{
+				Name:        "audit::" + tagName,
+				Supported:   true,
+				Decls:       fe.decls,
+				Assumptions: fe.assumptions,
+				VCs:         []VC{{ID: id, Kind: "tag_vacuity", Formula: formula}},
+				Logic:       logic,
+			}
+			return CheckUnit(ctx, solverBin, u).Status
+		}
 	}
-	detail := strings.Join(fe.unsupportedNotes, "; ")
 	// Check domain satisfiability first so uninhabited field/param types are not misreported as tautologies.
 	if runCheck(tagName+"_domain_sat", "false") == "PROVED" {
 		if len(fe.unsupportedNotes) == 0 {
@@ -215,6 +276,125 @@ func SampleTypeModels(ctx context.Context, solverBin string, t *types.Type, maxM
 		}
 	default:
 		return "UNVERIFIED", nil, fmt.Sprintf("unsupported base type %s", t.String())
+	}
+
+	_, specFlags, _, incremental := solverSpec(solverBin)
+	if incremental {
+		var hb strings.Builder
+		hb.WriteString("(set-option :produce-models true)\n")
+		if logic == "QF_SLIA" {
+			hb.WriteString("(set-logic QF_SLIA)\n")
+		} else {
+			hb.WriteString(prelude)
+		}
+		fmt.Fprintf(&hb, "(declare-const v %s)\n", sortName)
+		if constraint != "" && constraint != "true" {
+			fmt.Fprintf(&hb, "(assert %s)\n", constraint)
+		}
+		header := hb.String()
+		pool := poolFromContext(ctx, solverBin)
+		var sess *incrementalSession
+		var err error
+		if pool != nil {
+			sess, err = pool.Acquire(ctx, header)
+		} else {
+			sess, err = startIncrementalSession(solverBin, specFlags, header)
+		}
+		if err != nil {
+			return "UNVERIFIED", nil, err.Error()
+		}
+		sessBroken := false
+		defer func() {
+			if sess == nil {
+				return
+			}
+			if pool != nil {
+				pool.Release(sess, sessBroken)
+			} else if sessBroken {
+				sess.killAndWait()
+			} else {
+				sess.closeGraceful()
+			}
+		}()
+
+		wantFirstVal := ""
+		if maxModels > 0 && len(unsup) == 0 {
+			wantFirstVal = "v"
+		}
+		qctx, cancel := context.WithTimeout(ctx, defaultVCTimeout)
+		first := sess.queryModelStep(qctx, "", wantFirstVal)
+		cancel()
+		stderrStr := strings.TrimSpace(sess.stderr.String())
+		firstHadErr := first.err != nil || isSMTErrorSexp(first.atom) || isSMTErrorSexp(first.val) || containsSMTError(first.val) || containsSMTError(stderrStr)
+		if first.broken || firstHadErr {
+			sessBroken = true
+		}
+		if !first.broken && !firstHadErr && first.atom == "unsat" {
+			return "UNSAT", nil, ""
+		}
+		if len(unsup) > 0 {
+			return "UNVERIFIED", nil, strings.Join(unsup, "; ")
+		}
+		if first.broken || firstHadErr || first.atom != "sat" {
+			var parts []string
+			if first.atom != "" && first.atom != "sat" {
+				parts = append(parts, first.atom)
+			}
+			if first.err != nil {
+				parts = append(parts, first.err.Error())
+			}
+			if stderrStr != "" {
+				parts = append(parts, stderrStr)
+			}
+			return "UNVERIFIED", nil, strings.TrimSpace(strings.Join(parts, " "))
+		}
+		if maxModels <= 0 {
+			return "SAT", nil, ""
+		}
+
+		seenFmt := make(map[string]bool)
+		maxAttempts := maxModels * 4
+		if maxAttempts < 8 {
+			maxAttempts = 8
+		}
+		var lastRaw string
+		if raw, ok := extractSMTSingleValue(first.val); ok {
+			lastRaw = raw
+			if formatted, ok := formatRawSMTValue(raw, sortName); ok && !seenFmt[formatted] {
+				seenFmt[formatted] = true
+				models = append(models, formatted)
+			}
+		} else {
+			return "SAT", models, ""
+		}
+		for attempts := 1; len(models) < maxModels && attempts < maxAttempts; attempts++ {
+			if ctx.Err() != nil {
+				break
+			}
+			blockAssert := fmt.Sprintf("(assert (not (= v %s)))\n", lastRaw)
+			stepCtx, stepCancel := context.WithTimeout(ctx, defaultVCTimeout)
+			r := sess.queryModelStep(stepCtx, blockAssert, "v")
+			stepCancel()
+			stepErr := strings.TrimSpace(sess.stderr.String())
+			hadErr := r.err != nil || isSMTErrorSexp(r.atom) || isSMTErrorSexp(r.val) || containsSMTError(r.val) || containsSMTError(stepErr)
+			if r.broken || hadErr {
+				sessBroken = true
+				break
+			}
+			if r.atom != "sat" {
+				break
+			}
+			raw, ok := extractSMTSingleValue(r.val)
+			if !ok {
+				break
+			}
+			lastRaw = raw
+			if formatted, ok := formatRawSMTValue(raw, sortName); ok && !seenFmt[formatted] {
+				seenFmt[formatted] = true
+				models = append(models, formatted)
+			}
+		}
+		return "SAT", models, ""
 	}
 
 	args := solverArgs(solverBin)

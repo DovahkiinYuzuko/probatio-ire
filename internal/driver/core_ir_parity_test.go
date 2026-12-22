@@ -92,6 +92,7 @@ func runCoreIRParityCase(t *testing.T, name string, ireSrc string, extraFiles ma
 }
 
 func TestCoreIRParityAcrossCheckerProveSMTCodegenAndVerify(t *testing.T) {
+	t.Parallel()
 	t.Run("short_circuit_guarded_div_and_tag", func(t *testing.T) {
 		src := `
 tag Ready

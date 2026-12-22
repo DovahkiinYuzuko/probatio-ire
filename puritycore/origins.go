@@ -452,13 +452,17 @@ func typeContainsUnsafe(t types.Type, seen map[types.Type]bool) bool {
 		return false
 	}
 	t = types.Unalias(t)
+	if b, ok := t.(*types.Basic); ok {
+		return b.Kind() == types.UnsafePointer
+	}
+	if seen == nil {
+		seen = make(map[types.Type]bool)
+	}
 	if seen[t] {
 		return false
 	}
 	seen[t] = true
 	switch u := t.(type) {
-	case *types.Basic:
-		return u.Kind() == types.UnsafePointer
 	case *types.Named:
 		if u.Obj() != nil && u.Obj().Pkg() != nil && u.Obj().Pkg().Path() == "unsafe" {
 			return true
@@ -572,7 +576,48 @@ func IsPointerOrRef(t types.Type) bool {
 }
 
 func isPointerOrRef(t types.Type) bool {
-	return isPointerOrRefSeen(t, make(map[types.Type]bool))
+	if t == nil {
+		return false
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Basic, *types.Signature:
+		return false
+	case *types.Pointer, *types.Slice, *types.Map, *types.Chan, *types.Interface:
+		return true
+	case *types.Array:
+		switch u.Elem().Underlying().(type) {
+		case *types.Basic, *types.Signature:
+			return false
+		case *types.Pointer, *types.Slice, *types.Map, *types.Chan, *types.Interface:
+			return true
+		}
+		return isPointerOrRefSeen(u.Elem(), map[types.Type]bool{t: true, u: true})
+	case *types.Struct:
+		n := u.NumFields()
+		if n == 0 {
+			return false
+		}
+		var seen map[types.Type]bool
+		for i := 0; i < n; i++ {
+			ft := u.Field(i).Type()
+			switch ft.Underlying().(type) {
+			case *types.Basic, *types.Signature:
+				continue
+			case *types.Pointer, *types.Slice, *types.Map, *types.Chan, *types.Interface:
+				return true
+			default:
+				if seen == nil {
+					seen = map[types.Type]bool{t: true, u: true}
+				}
+				if isPointerOrRefSeen(ft, seen) {
+					return true
+				}
+			}
+		}
+		return false
+	default:
+		return false
+	}
 }
 
 func isPointerOrRefSeen(t types.Type, seen map[types.Type]bool) bool {

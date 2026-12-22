@@ -13,6 +13,7 @@ import (
 )
 
 func TestDogfoodBaselineEndToEnd(t *testing.T) {
+	t.Parallel()
 	root := filepath.Clean(filepath.Join("..", ".."))
 	exampleDir := filepath.Join(root, "examples", "dogfood_baseline")
 	tmp := t.TempDir()

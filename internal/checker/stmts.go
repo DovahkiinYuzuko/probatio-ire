@@ -13,56 +13,63 @@ import (
 
 func (ec *envChecker) checkFuncBodies(prog *ast.Program) {
 	for _, name := range ec.cp.FuncOrder {
-		fi := ec.cp.Funcs[name]
-		ec.curFn = fi
-		sc := newScope()
-		for i := range fi.Decl.Params {
-			p := &fi.Decl.Params[i]
-			sid := ec.nextSymID()
-			ec.cp.DeclSymID[p] = sid
-			sc.vars[p.Name] = sym{id: sid, valKey: ec.nextValKey(), typ: fi.Params[i], mutable: false}
-		}
-		insertEntryTag := func(ref string, borrowed bool) {
-			base := TagBaseName(ref)
-			fk := base
-			if args := TagArgNames(ref); len(args) > 0 {
-				vks := make([]string, 0, len(args))
-				allOK := true
-				for _, arg := range args {
-					if ps, ok := sc.vars[arg]; ok {
-						vks = append(vks, ps.valKey)
-					} else {
-						allOK = false
-						break
-					}
-				}
-				if allOK {
-					fk = makeTagFactKey(base, vks)
-				}
-			}
-			entryReads := ec.allProducerReads(base)
-			sc.tags[fk] = tagFact{
-				factKey:    fk,
-				base:       base,
-				readDeps:   entryReads,
-				originDeps: []string{CanonicalReadDeps(entryReads)},
-				borrowed:   borrowed,
-			}
-		}
-		for _, req := range fi.Requires {
-			insertEntryTag(req, true)
-		}
-		for _, cons := range fi.Consumes {
-			insertEntryTag(cons, false)
-		}
-		terminated := ec.checkBlock(fi.Decl.Body, sc)
-		if !terminated && fi.Return.Kind != types.KUnit && fi.Return.Kind != types.KInvalid {
-			ec.err(fi.Decl.Pos, "E_MISSING_RETURN", "control-flow", diag.CatCodeFix, fi.Decl.Name,
-				fmt.Sprintf("Ensure every path returns a value of type %s", fi.Return.String()),
-				"missing return statement in %q", fi.Decl.Name)
-		}
+		ec.checkSingleFuncBody(ec.cp.Funcs[name])
 	}
 	ec.curFn = nil
+}
+
+func (ec *envChecker) checkSingleFuncBody(fi *FuncInfo) {
+	if fi == nil || fi.Decl == nil {
+		return
+	}
+	ec.curFn = fi
+	defer func() { ec.curFn = nil }()
+	sc := newScope()
+	for i := range fi.Decl.Params {
+		p := &fi.Decl.Params[i]
+		sid := ec.nextSymID()
+		ec.cp.DeclSymID[p] = sid
+		sc.vars[p.Name] = sym{id: sid, valKey: ec.nextValKey(), typ: fi.Params[i], mutable: false}
+	}
+	insertEntryTag := func(ref string, borrowed bool) {
+		base := TagBaseName(ref)
+		fk := base
+		if args := TagArgNames(ref); len(args) > 0 {
+			vks := make([]string, 0, len(args))
+			allOK := true
+			for _, arg := range args {
+				if ps, ok := sc.vars[arg]; ok {
+					vks = append(vks, ps.valKey)
+				} else {
+					allOK = false
+					break
+				}
+			}
+			if allOK {
+				fk = makeTagFactKey(base, vks)
+			}
+		}
+		entryReads := ec.allProducerReads(base)
+		sc.tags[fk] = tagFact{
+			factKey:    fk,
+			base:       base,
+			readDeps:   entryReads,
+			originDeps: []string{CanonicalReadDeps(entryReads)},
+			borrowed:   borrowed,
+		}
+	}
+	for _, req := range fi.Requires {
+		insertEntryTag(req, true)
+	}
+	for _, cons := range fi.Consumes {
+		insertEntryTag(cons, false)
+	}
+	terminated := ec.checkBlock(fi.Decl.Body, sc)
+	if !terminated && fi.Return.Kind != types.KUnit && fi.Return.Kind != types.KInvalid {
+		ec.err(fi.Decl.Pos, "E_MISSING_RETURN", "control-flow", diag.CatCodeFix, fi.Decl.Name,
+			fmt.Sprintf("Ensure every path returns a value of type %s", fi.Return.String()),
+			"missing return statement in %q", fi.Decl.Name)
+	}
 }
 
 func (ec *envChecker) checkBlock(blk *ast.BlockStmt, sc *scope) bool {

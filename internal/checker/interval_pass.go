@@ -2,6 +2,7 @@ package checker
 
 import (
 	"fmt"
+	"math"
 	"math/big"
 	"path/filepath"
 	"sort"
@@ -10,6 +11,14 @@ import (
 	"probatio-ire/internal/diag"
 	"probatio-ire/internal/interval"
 	"probatio-ire/internal/types"
+)
+
+var (
+	ivBigZero     = big.NewInt(0)
+	ivBigOne      = big.NewInt(1)
+	ivMinI64Big   = interval.MinInt64Big()
+	ivMaxI64Big   = interval.MaxInt64Big()
+	nonNegInt64IV = interval.Range(0, math.MaxInt64)
 )
 
 // ArithCheckRecord summarizes the static interval safety verdict of an int64 operation.
@@ -77,14 +86,7 @@ func newIVEnv() *ivEnv {
 }
 
 func botIVEnv() *ivEnv {
-	return &ivEnv{
-		vals:        make(map[int]interval.Interval),
-		diffs:       make(map[diffKey]*big.Int),
-		tempVals:    make(map[string]interval.Interval),
-		tempOffsets: make(map[string]symOffset),
-		tempConds:   make(map[string]coreIVCond),
-		unreachable: true,
-	}
+	return &ivEnv{unreachable: true}
 }
 
 func (e *ivEnv) killSym(sid int) {
@@ -111,7 +113,7 @@ func (e *ivEnv) shiftSym(sid int, offset *big.Int) {
 			// x_new = x_old + offset => z - x_new <= c - offset
 			updated[k] = new(big.Int).Sub(c, offset)
 		default:
-			updated[k] = new(big.Int).Set(c)
+			updated[k] = c
 		}
 	}
 	e.diffs = updated
@@ -137,7 +139,7 @@ func (e *ivEnv) addDiff(x, y int, c *big.Int) {
 			return
 		}
 	}
-	e.diffs[k] = new(big.Int).Set(c)
+	e.diffs[k] = c
 }
 
 func (e *ivEnv) addDiffWithClosure(x, y int, c *big.Int) {
@@ -163,10 +165,10 @@ func (e *ivEnv) addDiffWithClosure(x, y int, c *big.Int) {
 	var outEdges []edge
 	for k, kc := range e.diffs {
 		if k.y == x && k.x != x {
-			inEdges = append(inEdges, edge{sym: k.x, c: new(big.Int).Set(kc)})
+			inEdges = append(inEdges, edge{sym: k.x, c: kc})
 		}
 		if k.x == y && k.y != y {
-			outEdges = append(outEdges, edge{sym: k.y, c: new(big.Int).Set(kc)})
+			outEdges = append(outEdges, edge{sym: k.y, c: kc})
 		}
 	}
 	sort.Slice(inEdges, func(i, j int) bool { return inEdges[i].sym < inEdges[j].sym })
@@ -246,18 +248,24 @@ func (e *ivEnv) clone() *ivEnv {
 	if e.unreachable {
 		return botIVEnv()
 	}
-	c := newIVEnv()
+	c := &ivEnv{
+		vals:        make(map[int]interval.Interval, len(e.vals)),
+		diffs:       make(map[diffKey]*big.Int, len(e.diffs)),
+		tempVals:    make(map[string]interval.Interval, len(e.tempVals)),
+		tempOffsets: make(map[string]symOffset, len(e.tempOffsets)),
+		tempConds:   make(map[string]coreIVCond, len(e.tempConds)),
+	}
 	for k, v := range e.vals {
-		c.vals[k] = v.Clone()
+		c.vals[k] = v
 	}
 	for k, v := range e.diffs {
-		c.diffs[k] = new(big.Int).Set(v)
+		c.diffs[k] = v
 	}
 	for k, v := range e.tempVals {
-		c.tempVals[k] = v.Clone()
+		c.tempVals[k] = v
 	}
 	for k, v := range e.tempOffsets {
-		c.tempOffsets[k] = symOffset{sym: v.sym, offset: new(big.Int).Set(v.offset)}
+		c.tempOffsets[k] = v
 	}
 	for k, v := range e.tempConds {
 		c.tempConds[k] = v
@@ -339,9 +347,9 @@ func joinIVEnv(a, b *ivEnv) *ivEnv {
 	for k, va := range a.diffs {
 		if vb, ok := b.diffs[k]; ok {
 			if va.Cmp(vb) >= 0 {
-				out.diffs[k] = new(big.Int).Set(va)
+				out.diffs[k] = va
 			} else {
-				out.diffs[k] = new(big.Int).Set(vb)
+				out.diffs[k] = vb
 			}
 		}
 	}
@@ -369,7 +377,7 @@ func widenIVEnv(prev, next *ivEnv, thresholds []*big.Int, declBounds map[int]int
 	}
 	for k, vp := range prev.diffs {
 		if vn, ok := next.diffs[k]; ok && vn.Cmp(vp) <= 0 {
-			out.diffs[k] = new(big.Int).Set(vp)
+			out.diffs[k] = vp
 		}
 	}
 	return out
@@ -379,12 +387,12 @@ func (a *ivAnalyzer) extractAtomOffset(atom CoreAtom, env *ivEnv) (int, *big.Int
 	switch atom.Kind {
 	case CoreAtomSym:
 		if atom.SymID > 0 && a.isIntType(atom.Type) {
-			return atom.SymID, big.NewInt(0), true
+			return atom.SymID, ivBigZero, true
 		}
 	case CoreAtomTemp:
 		if env != nil {
 			if so, ok := env.tempOffsets[atom.Name]; ok && so.sym > 0 && so.offset != nil {
-				return so.sym, new(big.Int).Set(so.offset), true
+				return so.sym, so.offset, true
 			}
 		}
 	}
@@ -427,17 +435,20 @@ type loopCtx struct {
 }
 
 type ivAnalyzer struct {
-	cp          *CheckedProgram
-	diags       *[]diag.Diagnostic
-	existingAt  map[diagLocKey]bool
-	curFn       *FuncInfo
-	thresholds  []*big.Int
-	declBounds  map[int]interval.Interval
-	recording   bool
-	opStatus    map[ast.Expr]interval.OpStatus
-	opMeta      map[ast.Expr]ArithCheckRecord
-	coreOpStmts map[ast.Expr][]*CoreStmt
-	loops       []*loopCtx
+	cp              *CheckedProgram
+	diags           *[]diag.Diagnostic
+	existingAt      map[diagLocKey]bool
+	curFn           *FuncInfo
+	curCF           *CoreFunc
+	baseThresholds  []int64
+	thresholds      []*big.Int
+	thresholdsReady bool
+	declBounds      map[int]interval.Interval
+	recording       bool
+	opStatus        map[ast.Expr]interval.OpStatus
+	opMeta          map[ast.Expr]ArithCheckRecord
+	coreOpStmts     map[ast.Expr][]*CoreStmt
+	loops           []*loopCtx
 }
 
 type diagLocKey struct {
@@ -464,6 +475,7 @@ func runIntervalAnalysis(cp *CheckedProgram, diags *[]diag.Diagnostic) {
 		opMeta:      make(map[ast.Expr]ArithCheckRecord),
 		coreOpStmts: make(map[ast.Expr][]*CoreStmt),
 	}
+	a.baseThresholds = a.collectBaseThresholds()
 	for _, name := range cp.Core.FuncOrder {
 		cf := cp.Core.Funcs[name]
 		fi := cp.Funcs[name]
@@ -471,24 +483,29 @@ func runIntervalAnalysis(cp *CheckedProgram, diags *[]diag.Diagnostic) {
 			continue
 		}
 		a.curFn = fi
-		a.thresholds = a.collectThresholds(cf)
+		a.curCF = cf
+		a.thresholds = nil
+		a.thresholdsReady = false
 		env := newIVEnv()
 		for _, p := range cf.Params {
 			if p.SymID <= 0 {
 				continue
 			}
 			if iv, isInt := interval.FromType(p.Type); isInt {
-				env.vals[p.SymID] = iv.Clone()
-				a.declBounds[p.SymID] = iv.Clone()
+				env.vals[p.SymID] = iv
+				a.declBounds[p.SymID] = iv
 			}
 		}
 		a.recording = true
 		a.loops = nil
 		_ = a.execCoreBlock(cf.Body, env)
 	}
-	var records []ArithCheckRecord
+	records := make([]ArithCheckRecord, 0, len(a.opStatus))
 	for expr, st := range a.opStatus {
 		rec := a.opMeta[expr]
+		if iv, ok := cp.ExprIntervals[expr]; ok {
+			rec.Range = iv.String()
+		}
 		switch st {
 		case interval.StatusProved:
 			cp.ProvedSafeOps[expr] = true
@@ -518,35 +535,68 @@ func runIntervalAnalysis(cp *CheckedProgram, diags *[]diag.Diagnostic) {
 	cp.CheckedOps = records
 }
 
-func (a *ivAnalyzer) collectThresholds(cf *CoreFunc) []*big.Int {
-	var raw []*big.Int
-	addNeighbors := func(v int64) {
-		b := big.NewInt(v)
-		raw = append(raw, b)
-		raw = append(raw, new(big.Int).Sub(b, big.NewInt(1)))
-		raw = append(raw, new(big.Int).Add(b, big.NewInt(1)))
+func addThresholdNeighborsI64(dst *[]int64, v int64) {
+	*dst = append(*dst, v)
+	if v > math.MinInt64 {
+		*dst = append(*dst, v-1)
 	}
-	addNeighbors(0)
-	addNeighbors(1)
-	addNeighbors(-1)
+	if v < math.MaxInt64 {
+		*dst = append(*dst, v+1)
+	}
+}
+
+func sortUniqueInt64(xs []int64) []int64 {
+	if len(xs) == 0 {
+		return nil
+	}
+	sort.Slice(xs, func(i, j int) bool { return xs[i] < xs[j] })
+	out := xs[:0]
+	for _, v := range xs {
+		if len(out) == 0 || out[len(out)-1] != v {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func (a *ivAnalyzer) collectBaseThresholds() []int64 {
+	raw := make([]int64, 0, 9+len(a.cp.Types)*6+len(a.cp.Consts)*3)
+	addThresholdNeighborsI64(&raw, 0)
+	addThresholdNeighborsI64(&raw, 1)
+	addThresholdNeighborsI64(&raw, -1)
 	for _, t := range a.cp.Types {
 		if iv, ok := interval.FromType(t); ok && !iv.Bottom {
 			if iv.Lo.IsInt64() {
-				addNeighbors(iv.Lo.Int64())
+				addThresholdNeighborsI64(&raw, iv.Lo.Int64())
 			}
 			if iv.Hi.IsInt64() {
-				addNeighbors(iv.Hi.Int64())
+				addThresholdNeighborsI64(&raw, iv.Hi.Int64())
 			}
 		}
 	}
 	for _, ci := range a.cp.Consts {
 		if ci.Value != nil && ci.Value.Kind == ast.LitInt {
-			addNeighbors(ci.Value.Int)
+			addThresholdNeighborsI64(&raw, ci.Value.Int)
 		}
 	}
+	return sortUniqueInt64(raw)
+}
+
+func (a *ivAnalyzer) getThresholds() []*big.Int {
+	if a.thresholdsReady {
+		return a.thresholds
+	}
+	a.thresholdsReady = true
+	a.thresholds = a.collectThresholds(a.curCF)
+	return a.thresholds
+}
+
+func (a *ivAnalyzer) collectThresholds(cf *CoreFunc) []*big.Int {
+	raw := make([]int64, len(a.baseThresholds), len(a.baseThresholds)+16)
+	copy(raw, a.baseThresholds)
 	addAtom := func(atom CoreAtom) {
 		if atom.Kind == CoreAtomLit && atom.Lit.Kind == ast.LitInt {
-			addNeighbors(atom.Lit.Int)
+			addThresholdNeighborsI64(&raw, atom.Lit.Int)
 		}
 	}
 	var walkStmts func([]CoreStmt)
@@ -568,7 +618,7 @@ func (a *ivAnalyzer) collectThresholds(cf *CoreFunc) []*big.Int {
 			for j := range st.Arms {
 				for _, l := range st.Arms[j].Pattern.Literals {
 					if l.Kind == ast.LitInt {
-						addNeighbors(l.Int)
+						addThresholdNeighborsI64(&raw, l.Int)
 					}
 				}
 				walkStmts(st.Arms[j].Body)
@@ -578,8 +628,15 @@ func (a *ivAnalyzer) collectThresholds(cf *CoreFunc) []*big.Int {
 			}
 		}
 	}
-	walkStmts(cf.Body)
-	return interval.SortUniqueThresholds(raw)
+	if cf != nil {
+		walkStmts(cf.Body)
+	}
+	uniq := sortUniqueInt64(raw)
+	out := make([]*big.Int, len(uniq))
+	for i, v := range uniq {
+		out[i] = big.NewInt(v)
+	}
+	return out
 }
 
 func (a *ivAnalyzer) recordCoreOp(cst *CoreStmt, op string, st interval.OpStatus, res interval.Interval) {
@@ -600,12 +657,11 @@ func (a *ivAnalyzer) recordCoreOp(cst *CoreStmt, op string, st interval.OpStatus
 		a.cp.ExprIntervals[expr] = res.Clone()
 	}
 	a.opMeta[expr] = ArithCheckRecord{
-		Func:  a.curFn.Decl.Name,
-		File:  filepath.Base(pos.File),
-		Line:  pos.Line,
-		Col:   pos.Col,
-		Op:    op,
-		Range: a.cp.ExprIntervals[expr].String(),
+		Func: a.curFn.Decl.Name,
+		File: filepath.Base(pos.File),
+		Line: pos.Line,
+		Col:  pos.Col,
+		Op:   op,
 	}
 	if st == interval.StatusAlwaysOverflow {
 		a.emitOnce(pos, "E_OVERFLOW", "arithmetic",
@@ -699,11 +755,11 @@ func (a *ivAnalyzer) execCoreStmt(st *CoreStmt, env *ivEnv) *ivEnv {
 			}
 			if dt != nil {
 				if bound, isInt := interval.FromType(dt); isInt {
-					a.declBounds[sid] = bound.Clone()
+					a.declBounds[sid] = bound
 					if ok {
 						val = interval.Meet(val, bound)
 					} else {
-						val = bound.Clone()
+						val = bound
 						ok = true
 					}
 				}
@@ -739,7 +795,7 @@ func (a *ivAnalyzer) execCoreStmt(st *CoreStmt, env *ivEnv) *ivEnv {
 				if ok {
 					val = interval.Meet(val, bound)
 				} else {
-					val = bound.Clone()
+					val = bound
 					ok = true
 				}
 			}
@@ -892,7 +948,7 @@ func (a *ivAnalyzer) execCoreStmt(st *CoreStmt, env *ivEnv) *ivEnv {
 		}
 		if st.Dest != "" {
 			if st.CallKind == CoreCallBuiltin && st.Text == "len" {
-				env.tempVals[st.Dest] = interval.BigRange(big.NewInt(0), interval.MaxInt64Big())
+				env.tempVals[st.Dest] = nonNegInt64IV
 			} else if iv, ok := interval.FromType(st.Type); ok {
 				env.tempVals[st.Dest] = iv
 			}
@@ -938,12 +994,12 @@ func (a *ivAnalyzer) execCoreStmt(st *CoreStmt, env *ivEnv) *ivEnv {
 				env.vals[k] = v
 			}
 		}
-		nextDiffs := make(map[diffKey]*big.Int)
+		nextDiffs := make(map[diffKey]*big.Int, len(out.diffs))
 		for dk, dv := range out.diffs {
 			_, okX := env.vals[dk.x]
 			_, okY := env.vals[dk.y]
 			if okX && okY {
-				nextDiffs[dk] = new(big.Int).Set(dv)
+				nextDiffs[dk] = dv
 			}
 		}
 		env.diffs = nextDiffs
@@ -1041,7 +1097,7 @@ func (a *ivAnalyzer) execCoreWhile(w *CoreStmt, entry *ivEnv) *ivEnv {
 			break
 		}
 		if iter >= widenAfter {
-			head = widenIVEnv(head, next, a.thresholds, a.declBounds)
+			head = widenIVEnv(head, next, a.getThresholds(), a.declBounds)
 		} else {
 			head = next
 		}
@@ -1088,7 +1144,7 @@ func (a *ivAnalyzer) execCoreForIn(f *CoreStmt, entry *ivEnv) *ivEnv {
 		if iv, isInt := interval.FromType(f.TargetType); isInt {
 			elemIV = iv
 			hasElemInt = true
-			a.declBounds[elemSID] = iv.Clone()
+			a.declBounds[elemSID] = iv
 		}
 	}
 
@@ -1097,7 +1153,7 @@ func (a *ivAnalyzer) execCoreForIn(f *CoreStmt, entry *ivEnv) *ivEnv {
 	for iter := 0; iter < maxIter; iter++ {
 		bodyIn := head.clone()
 		if hasElemInt {
-			bodyIn.vals[elemSID] = elemIV.Clone()
+			bodyIn.vals[elemSID] = elemIV
 			bodyIn.killSym(elemSID)
 		}
 		lc := &loopCtx{}
@@ -1114,7 +1170,7 @@ func (a *ivAnalyzer) execCoreForIn(f *CoreStmt, entry *ivEnv) *ivEnv {
 			break
 		}
 		if iter >= widenAfter {
-			head = widenIVEnv(head, next, a.thresholds, a.declBounds)
+			head = widenIVEnv(head, next, a.getThresholds(), a.declBounds)
 		} else {
 			head = next
 		}
@@ -1126,7 +1182,7 @@ func (a *ivAnalyzer) execCoreForIn(f *CoreStmt, entry *ivEnv) *ivEnv {
 	a.recording = savedRec
 	bodyIn := head.clone()
 	if hasElemInt {
-		bodyIn.vals[elemSID] = elemIV.Clone()
+		bodyIn.vals[elemSID] = elemIV
 		bodyIn.killSym(elemSID)
 	}
 	lc := &loopCtx{}
@@ -1145,7 +1201,7 @@ func (a *ivAnalyzer) invalidateSym(env *ivEnv, sid int) {
 		return
 	}
 	if bound, hasB := a.declBounds[sid]; hasB {
-		env.vals[sid] = bound.Clone()
+		env.vals[sid] = bound
 	} else {
 		env.vals[sid] = interval.TopInt64()
 	}
@@ -1189,13 +1245,13 @@ func (a *ivAnalyzer) evalCoreAtom(at CoreAtom, env *ivEnv) (interval.Interval, b
 	case CoreAtomSym:
 		if at.SymID > 0 {
 			if iv, has := env.vals[at.SymID]; has {
-				return iv.Clone(), true
+				return iv, true
 			}
 		}
 		return interval.FromType(at.Type)
 	case CoreAtomTemp:
 		if iv, has := env.tempVals[at.Name]; has {
-			return iv.Clone(), true
+			return iv, true
 		}
 		return interval.FromType(at.Type)
 	}
@@ -1239,8 +1295,8 @@ func (a *ivAnalyzer) evalCoreMatch(st *CoreStmt, env *ivEnv) (interval.Interval,
 			aEnv.killSym(arm.BindSym)
 			if arm.BindType != nil {
 				if iv, isInt := interval.FromType(arm.BindType); isInt {
-					aEnv.vals[arm.BindSym] = iv.Clone()
-					a.declBounds[arm.BindSym] = iv.Clone()
+					aEnv.vals[arm.BindSym] = iv
+					a.declBounds[arm.BindSym] = iv
 				}
 			}
 		}
@@ -1364,7 +1420,7 @@ func (a *ivAnalyzer) refineDiffCompareAtoms(op string, lhs, rhs CoreAtom, tEnv, 
 	// lhs - rhs = (lx - ry) + (c1 - c2), so lhs <= rhs  <=>  lx - ry <= c2 - c1.
 	diffXY := new(big.Int).Sub(c2, c1)
 	diffYX := new(big.Int).Sub(c1, c2)
-	one := big.NewInt(1)
+	one := ivBigOne
 	switch op {
 	case "==":
 		tEnv.addDiffWithClosure(lx, ry, diffXY)
@@ -1400,14 +1456,19 @@ func (a *ivAnalyzer) evalCoreSubWithDiffs(lhs, rhs CoreAtom, lv, rv interval.Int
 	if sx == sy {
 		return interval.Const(0), interval.StatusProved
 	}
+	ub, hasUB := env.diffs[diffKey{x: sx, y: sy}]
+	rev, hasRev := env.diffs[diffKey{x: sy, y: sx}]
+	if !hasUB && !hasRev {
+		return res, st
+	}
 	mathLo := new(big.Int).Sub(lv.Lo, rv.Hi)
 	mathHi := new(big.Int).Sub(lv.Hi, rv.Lo)
 	tightened := false
-	if ub, ok := env.diffs[diffKey{x: sx, y: sy}]; ok && ub.Cmp(mathHi) < 0 {
-		mathHi = new(big.Int).Set(ub)
+	if hasUB && ub.Cmp(mathHi) < 0 {
+		mathHi = ub
 		tightened = true
 	}
-	if rev, ok := env.diffs[diffKey{x: sy, y: sx}]; ok {
+	if hasRev {
 		lb := new(big.Int).Neg(rev)
 		if lb.Cmp(mathLo) > 0 {
 			mathLo = lb
@@ -1417,21 +1478,19 @@ func (a *ivAnalyzer) evalCoreSubWithDiffs(lhs, rhs CoreAtom, lv, rv interval.Int
 	if !tightened || mathLo.Cmp(mathHi) > 0 {
 		return res, st
 	}
-	minI := interval.MinInt64Big()
-	maxI := interval.MaxInt64Big()
-	if mathLo.Cmp(minI) >= 0 && mathHi.Cmp(maxI) <= 0 {
+	if mathLo.Cmp(ivMinI64Big) >= 0 && mathHi.Cmp(ivMaxI64Big) <= 0 {
 		return interval.BigRange(mathLo, mathHi), interval.StatusProved
 	}
-	if mathHi.Cmp(minI) < 0 || mathLo.Cmp(maxI) > 0 {
+	if mathHi.Cmp(ivMinI64Big) < 0 || mathLo.Cmp(ivMaxI64Big) > 0 {
 		return interval.Bot(), interval.StatusAlwaysOverflow
 	}
 	clampedLo := mathLo
-	if clampedLo.Cmp(minI) < 0 {
-		clampedLo = minI
+	if clampedLo.Cmp(ivMinI64Big) < 0 {
+		clampedLo = ivMinI64Big
 	}
 	clampedHi := mathHi
-	if clampedHi.Cmp(maxI) > 0 {
-		clampedHi = maxI
+	if clampedHi.Cmp(ivMaxI64Big) > 0 {
+		clampedHi = ivMaxI64Big
 	}
 	return interval.BigRange(clampedLo, clampedHi), interval.StatusRuntimeChecked
 }

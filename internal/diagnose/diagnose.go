@@ -141,6 +141,13 @@ func Run(ctx context.Context, target string, opts Options) (Report, error) {
 	rep.Check.OK = len(suppressed) == 0
 	rep.Check.Diagnostics = append([]diag.Diagnostic(nil), suppressed...)
 
+	// Share a single scoped solver pool across Stage 2 (prove) and Stage 3 (audit-gaps).
+	if opts.Solver != "" && !smt.HasSolverPool(ctx, opts.Solver) {
+		pool := smt.NewSolverPool(opts.Solver, 0)
+		defer pool.Close()
+		ctx = smt.WithSolverPool(ctx, pool)
+	}
+
 	// Stage 2: prove (model check + interval + tag proofs + optional SMT)
 	proveRep := prove.Run(ctx, target, cp, prove.Options{
 		MaxSteps:  opts.MaxSteps,
@@ -221,9 +228,10 @@ func Run(ctx context.Context, target string, opts Options) (Report, error) {
 
 	// Stage 3: audit-gaps (contract mutation + dummy gates + unprotected externs)
 	gapRep := prove.RunAuditGaps(ctx, target, cp, prove.AuditGapsOptions{
-		Solver:             opts.Solver,
-		Timeout:            opts.Timeout,
-		MaxBoundaryPerType: opts.MaxBoundaryPerType,
+		Solver:               opts.Solver,
+		Timeout:              opts.Timeout,
+		MaxBoundaryPerType:   opts.MaxBoundaryPerType,
+		PrecomputedTagProofs: proveRep.TagProofs,
 	})
 	rep.AuditGaps = &gapRep
 	if opts.FailOnHighGaps && gapRep.Summary.High > 0 {

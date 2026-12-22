@@ -44,6 +44,7 @@ func assertDiagCode(t *testing.T, ds []diag.Diagnostic, code string, cat diag.Ca
 }
 
 func TestEndToEndThemeAppStandaloneBinary(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	themeDir := filepath.Join(root, "examples", "theme_app")
 	work := t.TempDir()
@@ -128,6 +129,7 @@ func TestEndToEndThemeAppStandaloneBinary(t *testing.T) {
 }
 
 func TestEndToEndReleaseGate(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	rgDir := filepath.Join(root, "examples", "release_gate")
 	work := t.TempDir()
@@ -223,6 +225,7 @@ func TestEndToEndReleaseGate(t *testing.T) {
 }
 
 func TestExamplesBadCases(t *testing.T) {
+	t.Parallel()
 	badDir := filepath.Join(repoRoot(t), "examples", "bad_cases")
 	_, ds := driver.Check(badDir)
 	want := []struct {
@@ -251,6 +254,7 @@ func TestExamplesBadCases(t *testing.T) {
 }
 
 func TestDriverEmitGoAndRun(t *testing.T) {
+	t.Parallel()
 	work := t.TempDir()
 	srcPath := filepath.Join(work, "hello.ire")
 	_ = os.WriteFile(srcPath, []byte(`
@@ -276,6 +280,7 @@ entry flow main() {
 }
 
 func TestDynamicRollbackAndPanicRecovery(t *testing.T) {
+	t.Parallel()
 	work := t.TempDir()
 	srcPath := filepath.Join(work, "app.ire")
 	cfgPath := filepath.Join(work, "data.json")
@@ -362,6 +367,7 @@ entry flow main() -> Result<Unit, Error>
 }
 
 func TestValidateDataAndManifestDiff(t *testing.T) {
+	t.Parallel()
 	work := t.TempDir()
 	v1 := filepath.Join(work, "v1.ire")
 	v2 := filepath.Join(work, "v2.ire")

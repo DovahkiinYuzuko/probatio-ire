@@ -34,32 +34,51 @@ type namedFileInfo struct {
 	info os.FileInfo
 }
 
+type refFileLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
 var (
 	fileLocksMu sync.Mutex
-	fileLocks   = make(map[string]*sync.Mutex)
+	fileLocks   = make(map[string]*refFileLock)
 
 	// Package-internal test hook for injecting atomic write failures during Commit.
 	txWriteAtomicInRootFn = writeAtomicInRoot
 )
 
-func lockForFile(canon string) *sync.Mutex {
+func acquireInProcessLock(canon string) (string, *refFileLock) {
 	key := canonMapKey(canon)
 	fileLocksMu.Lock()
-	defer fileLocksMu.Unlock()
-	m, ok := fileLocks[key]
+	entry, ok := fileLocks[key]
 	if !ok {
-		m = &sync.Mutex{}
-		fileLocks[key] = m
+		entry = &refFileLock{}
+		fileLocks[key] = entry
 	}
-	return m
+	entry.refs++
+	fileLocksMu.Unlock()
+	entry.mu.Lock()
+	return key, entry
+}
+
+func releaseInProcessLock(key string, entry *refFileLock) {
+	entry.mu.Unlock()
+	fileLocksMu.Lock()
+	entry.refs--
+	if entry.refs == 0 {
+		delete(fileLocks, key)
+	}
+	fileLocksMu.Unlock()
 }
 
 // Tx buffers all reads (snapshot + SHA-256) and staged `emit` Plan operations
 // for a Probatio Ire execution. Nothing reaches disk until Commit succeeds completely.
 type Tx struct {
-	schemas      map[string]*SchemaSpec
-	snaps        map[string]*fileSnap // canonPath -> snapshot
-	reads        map[string]PlanRead  // schema + "\x00" + key -> initial external read
+	schemas         map[string]*SchemaSpec
+	snaps           map[string]*fileSnap // canonPath -> snapshot
+	snapsByCanonKey map[string]*fileSnap // canonMapKey(canonPath) -> snapshot
+	snapsBySchema   map[string]*fileSnap // schemaName -> snapshot
+	reads           map[string]PlanRead  // schema + "\x00" + key -> initial external read
 	ops          []PlanOp
 	witnesses    []PlanWitness
 	witnessSeq   uint64
@@ -100,12 +119,14 @@ func NewTx(schemas []*SchemaSpec, dryRun bool, traceEnabled bool) (*Tx, error) {
 		sm[sc.Name] = sc
 	}
 	return &Tx{
-		schemas:      sm,
-		snaps:        make(map[string]*fileSnap),
-		dryRun:       dryRun,
-		dryRunOut:    os.Stdout,
-		traceEnabled: traceEnabled,
-		traceEvents:  []TraceEvent{},
+		schemas:         sm,
+		snaps:           make(map[string]*fileSnap),
+		snapsByCanonKey: make(map[string]*fileSnap),
+		snapsBySchema:   make(map[string]*fileSnap),
+		dryRun:          dryRun,
+		dryRunOut:       os.Stdout,
+		traceEnabled:    traceEnabled,
+		traceEvents:     []TraceEvent{},
 	}, nil
 }
 
@@ -260,16 +281,16 @@ func (tx *Tx) findSnapByCanon(canon string) (*fileSnap, bool) {
 	if s, ok := tx.snaps[canon]; ok {
 		return s, true
 	}
-	wantKey := canonMapKey(canon)
-	for k, s := range tx.snaps {
-		if canonMapKey(k) == wantKey {
-			return s, true
-		}
+	if s, ok := tx.snapsByCanonKey[canonMapKey(canon)]; ok {
+		return s, true
 	}
 	return nil, false
 }
 
 func (tx *Tx) snapshot(sc *SchemaSpec) (*fileSnap, error) {
+	if s, ok := tx.snapsBySchema[sc.Name]; ok {
+		return s, nil
+	}
 	parentRoot, baseName, canon, err := openSchemaFileRoot(sc.File)
 	if err != nil {
 		return nil, fmt.Errorf("read %s (%s): %w", sc.Name, sc.File, err)
@@ -280,6 +301,7 @@ func (tx *Tx) snapshot(sc *SchemaSpec) (*fileSnap, error) {
 		if s.schemaName != sc.Name {
 			return nil, fmt.Errorf("schemas %s and %s alias the same physical file %s", s.schemaName, sc.Name, canon)
 		}
+		tx.snapsBySchema[sc.Name] = s
 		return s, nil
 	}
 	raw, info, err := readFileNoSymlink(parentRoot, baseName, sc.File)
@@ -323,6 +345,8 @@ func (tx *Tx) snapshot(sc *SchemaSpec) (*fileSnap, error) {
 		tree:        tree,
 	}
 	tx.snaps[canon] = s
+	tx.snapsByCanonKey[canonMapKey(canon)] = s
+	tx.snapsBySchema[sc.Name] = s
 	return s, nil
 }
 
@@ -455,10 +479,14 @@ func (tx *Tx) effectiveTree(sc *SchemaSpec, snap *fileSnap) (*JsonNode, error) {
 			snap.cachedOpCount = len(tx.ops)
 			return snap.tree, nil
 		}
-		var err error
-		overlay, err = ParseStrictJSON(snap.raw)
-		if err != nil {
-			return nil, fmt.Errorf("clone snapshot %s: %w", sc.File, err)
+		if snap.tree != nil {
+			overlay = snap.tree.Clone()
+		} else {
+			var err error
+			overlay, err = ParseStrictJSON(snap.raw)
+			if err != nil {
+				return nil, fmt.Errorf("clone snapshot %s: %w", sc.File, err)
+			}
 		}
 	}
 	for _, op := range tx.ops[startIdx:] {
@@ -561,10 +589,7 @@ func (tx *Tx) ViewKeys(flowName, schemaName, origin string, allow ...string) Res
 		raw := node.Bytes()
 		tx.recordExternalRead(schemaName, sc.File, k, raw, false)
 		tx.recordEvent(flowName, "read", schemaName, sc.File, k, origin, "success")
-		cloned, err := ParseStrictJSON(raw)
-		if err != nil {
-			return Err[JsonView](fmt.Sprintf("%s: clone %s: %v", origin, k, err))
-		}
+		cloned := node.Clone()
 		if err := out.SetPath(k, cloned); err != nil {
 			return Err[JsonView](fmt.Sprintf("%s: project %s: %v", origin, k, err))
 		}

@@ -16,6 +16,7 @@ import (
 )
 
 func TestPolicyPinsSchemasAndFlowWrites(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.json")
 	orig := "{\n  \"theme\": \"light\",\n  \"note\": \"hi\"\n}\n"
@@ -183,6 +184,7 @@ func TestPolicyPinsSchemasAndFlowWrites(t *testing.T) {
 }
 
 func TestReplayBinVerificationEndToEnd(t *testing.T) {
+	t.Parallel()
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
@@ -192,10 +194,7 @@ func TestReplayBinVerificationEndToEnd(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		ext = ".exe"
 	}
-	compiler := filepath.Join(tmp, "probatio-ire"+ext)
-	if out, err := exec.Command("go", "build", "-o", compiler, filepath.Join(root, "cmd", "probatio-ire")).CombinedOutput(); err != nil {
-		t.Fatalf("build compiler: %v\n%s", err, out)
-	}
+	compiler := sharedCompilerBin(t)
 	themeBin := filepath.Join(tmp, "theme_app"+ext)
 	if out, err := exec.Command(compiler, "build", filepath.Join(root, "examples", "theme_app"), "-o", themeBin).CombinedOutput(); err != nil {
 		t.Fatalf("build theme_app: %v\n%s", err, out)
@@ -284,6 +283,7 @@ func TestReplayBinVerificationEndToEnd(t *testing.T) {
 }
 
 func TestApplyRejectsNonCanonicalPathsAndUndeclaredKeys(t *testing.T) {
+	t.Parallel()
 	work := t.TempDir()
 	sub := filepath.Join(work, "sub")
 	if err := os.MkdirAll(sub, 0755); err != nil {

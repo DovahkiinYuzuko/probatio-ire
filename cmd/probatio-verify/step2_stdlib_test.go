@@ -9,6 +9,7 @@ import (
 )
 
 func TestStep2StdlibOpaqueAndLiftingEndToEnd(t *testing.T) {
+	t.Parallel()
 	compiler := buildCompiler(t)
 	srcDir := t.TempDir()
 	src := `
@@ -150,6 +151,7 @@ entry flow main() -> Result<Unit, Error> {
 }
 
 func TestStep2RejectsUncloneableOpaquePointer(t *testing.T) {
+	t.Parallel()
 	compiler := buildCompiler(t)
 	srcDir := t.TempDir()
 	src := `
@@ -168,6 +170,7 @@ entry flow main() -> Result<Unit, Error> {
 }
 
 func TestStep2PurityLockVerifyAndTamperFailClosed(t *testing.T) {
+	t.Parallel()
 	compiler := buildCompiler(t)
 	srcDir := t.TempDir()
 	// unicode/utf8.FullRuneInString is transitively init-pure and deliberately outside curated knownPureStdlib.

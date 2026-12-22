@@ -20,6 +20,9 @@ func (v *verifier) isLockVerifiedPure(goPkg, goSym string) (okPure bool, mismatc
 		v.rechecker = newStdlibRechecker(v.goRoot, v.goVersion, v.goos, v.goarch, v.purityWaivers)
 	}
 	derivedInitPure, derivedInitReason, derivedSym, touchedDeps := v.rechecker.verifySymbol(goPkg, goSym)
+	if !v.verifyLockClosureForPkg(goPkg, touchedDeps) {
+		return false, true, fmt.Sprintf("purity lock digest mismatch in import closure of %s", goPkg)
+	}
 	for _, dep := range touchedDeps {
 		_, inPkgs := v.purityLock.Packages[dep]
 		_, inDeps := v.purityLock.DepFiles[dep]

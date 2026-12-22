@@ -223,8 +223,12 @@ func auditNamedType(ctx context.Context, name string, t *types.Type, solverBin s
 				addSample(strconv.Quote(cand))
 			}
 		}
-		if solverBin != "" {
-			status, models, detail := smt.SampleTypeModels(ctx, solverBin, t, 2)
+		if solverBin != "" && len(prev.Samples) < maxB {
+			need := maxB - len(prev.Samples)
+			if need > 2 {
+				need = 2
+			}
+			status, models, detail := smt.SampleTypeModels(ctx, solverBin, t, need)
 			switch status {
 			case "UNSAT":
 				prev.Inhabited = "NO"

@@ -464,6 +464,78 @@ def _check_vc_formulas(
     return z3.unknown, None, "QF_BV", f"QF_BV: {bv_reason}; QF_NIA: {nia_reason}"
 
 
+def _split_decl_and_assert_sexps(lines: list[str]) -> tuple[list[str], bool]:
+    """Extract non-assert top-level SMT-LIB2 commands (declarations/definitions) from lines.
+
+    Returns (decl_commands, has_asserts). If parsing encounters unbalanced parens,
+    returns (lines, False) so callers fall back safely to full script parsing.
+    """
+    text = "\n".join(lines)
+    decls: list[str] = []
+    has_asserts = False
+    n = len(text)
+    i = 0
+    while i < n:
+        while i < n and text[i] in " \t\r\n":
+            i += 1
+        if i >= n:
+            break
+        if text[i] == ";":
+            nl = text.find("\n", i)
+            i = n if nl < 0 else nl + 1
+            continue
+        if text[i] != "(":
+            return lines, False
+        start = i
+        depth = 0
+        in_str = False
+        in_sym = False
+        while i < n:
+            ch = text[i]
+            if in_str:
+                if ch == '"':
+                    if i + 1 < n and text[i + 1] == '"':
+                        i += 2
+                        continue
+                    in_str = False
+                i += 1
+                continue
+            if in_sym:
+                if ch == "|":
+                    in_sym = False
+                i += 1
+                continue
+            if ch == ";":
+                nl = text.find("\n", i)
+                i = n if nl < 0 else nl + 1
+                continue
+            if ch == '"':
+                in_str = True
+                i += 1
+                continue
+            if ch == "|":
+                in_sym = True
+                i += 1
+                continue
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    i += 1
+                    break
+            i += 1
+        if depth != 0:
+            return lines, False
+        cmd = text[start:i]
+        head = cmd[1:].lstrip()
+        if head.startswith("assert") and (len(head) == 6 or head[6] in " \t\r\n("):
+            has_asserts = True
+        else:
+            decls.append(cmd)
+    return decls, has_asserts
+
+
 def solve_smt2_text(text: str, timeout_ms: int = 15000, source: str = "<string>") -> dict[str, Any]:
     """Check every VC in an SMT-LIB2 document produced by `probatio-ire emit-smt`."""
     prelude_logic = extract_declared_logic(text)
@@ -490,10 +562,28 @@ def solve_smt2_text(text: str, timeout_ms: int = 15000, source: str = "<string>"
         fn_status = "PROVED"
         base_script = "\n".join([prelude, *fn.body_lines])
 
+        # When a function has multiple VCs and base assertions, parse the shared
+        # base assertions once and re-parse only declarations + each VC's assertions.
+        cached_base_formulas: list[z3.ExprRef] | None = None
+        decl_only_script: str | None = None
+        if len(fn.vcs) > 1 and fn.body_lines:
+            decl_cmds, has_asserts = _split_decl_and_assert_sexps(fn.body_lines)
+            if has_asserts:
+                try:
+                    cached_base_formulas = list(z3.parse_smt2_string(base_script))
+                    decl_only_script = "\n".join([prelude, *decl_cmds])
+                except z3.Z3Exception:
+                    cached_base_formulas = None
+                    decl_only_script = None
+
         for vc in fn.vcs:
-            query = "\n".join([base_script, *vc.assertions])
             try:
-                formulas = list(z3.parse_smt2_string(query))
+                if cached_base_formulas is not None and decl_only_script is not None:
+                    vc_query = "\n".join([decl_only_script, *vc.assertions])
+                    formulas = [*cached_base_formulas, *z3.parse_smt2_string(vc_query)]
+                else:
+                    query = "\n".join([base_script, *vc.assertions])
+                    formulas = list(z3.parse_smt2_string(query))
                 declared_logic = fn.logic or prelude_logic
                 check_res, counterexample, logic, detail = _check_vc_formulas(
                     formulas, timeout_ms, declared_logic=declared_logic

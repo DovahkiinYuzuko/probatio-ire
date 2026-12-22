@@ -13,6 +13,7 @@ import (
 )
 
 func TestRegressionsSoundnessAndCodegen(t *testing.T) {
+	t.Parallel()
 	t.Run("quoted_union_literal_no_injection", func(t *testing.T) {
 		work := t.TempDir()
 		rceSrc := `
@@ -253,6 +254,7 @@ entry flow main() read C.a {
 }
 
 func TestRegressionsCheckerRejections(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		src  string
 		code string

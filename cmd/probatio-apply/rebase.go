@@ -1255,10 +1255,8 @@ func applyRebasePlansWithOptions(planPaths []string, opts applyOptions) (applyRe
 		if !hasExactS0Bytes {
 			return res, fmt.Errorf("replay verification with --rebase-after requires exact byte-level S0 reconstruction (reconstructed bytes differed from ancestor sha256; use batch --rebase for --replay-bin)")
 		}
-		for idx, lp := range plans {
-			if err := verifyReplayPlanWithOptions(opts.ReplayBin, canonBase, wantReplaySHA, lp.doc, stagedS0Files); err != nil {
-				return res, fmt.Errorf("plan[%d](%s) replay verification failed: %w", idx, lp.path, err)
-			}
+		if err := verifyReplayPlansParallel(opts.ReplayBin, canonBase, wantReplaySHA, plans, stagedS0Files); err != nil {
+			return res, err
 		}
 		res.Replayed = true
 	}
@@ -1277,6 +1275,7 @@ func applyRebasePlansWithOptions(planPaths []string, opts applyOptions) (applyRe
 	}
 
 	// Execute plans sequentially on live in-memory bidirectional lenses.
+	disjointIdx := rt.NewPlanDisjointIndex(priorWrites)
 	var allInverseForward []rt.PlanOp
 	totalOps := 0
 	for idx, lp := range plans {
@@ -1290,7 +1289,7 @@ func applyRebasePlansWithOptions(planPaths []string, opts applyOptions) (applyRe
 				return res, fmt.Errorf("%s: %w", label, rerr)
 			}
 			subWrites := extractPlanWriteRefs(lp.doc)
-			if conflicts := rt.CheckPlanDisjoint(priorWrites, subReads, subWrites); len(conflicts) > 0 {
+			if conflicts := disjointIdx.Check(subReads, subWrites); len(conflicts) > 0 {
 				msgs := make([]string, len(conflicts))
 				for ci, c := range conflicts {
 					msgs[ci] = c.String()
@@ -1356,7 +1355,9 @@ func applyRebasePlansWithOptions(planPaths []string, opts applyOptions) (applyRe
 			}
 		}
 
-		priorWrites = append(priorWrites, extractPlanWriteRefs(lp.doc)...)
+		stepWrites := extractPlanWriteRefs(lp.doc)
+		priorWrites = append(priorWrites, stepWrites...)
+		disjointIdx.AddPriorWrites(stepWrites)
 	}
 
 	// Encode all touched files via their bidirectional lenses before writing a single byte.

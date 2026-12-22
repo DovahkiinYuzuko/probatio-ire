@@ -48,6 +48,7 @@ func patchFile(t *testing.T, path, old, repl string) {
 }
 
 func TestOracleVerifyWitnessAndAffineHardening(t *testing.T) {
+	t.Parallel()
 	compiler := buildCompiler(t)
 	srcDir := t.TempDir()
 	src := `
@@ -327,6 +328,7 @@ entry flow main() -> Result<Unit, Error> {
 }
 
 func TestOracleB8ExternFuncValueRejected(t *testing.T) {
+	t.Parallel()
 	compiler := buildCompiler(t)
 	srcDir := t.TempDir()
 	src := `

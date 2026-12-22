@@ -13,6 +13,7 @@ import (
 )
 
 func TestIssue10ValidateDataNamedBoolAndMinMaxLen(t *testing.T) {
+	t.Parallel()
 	// Verify validateNode handles KNamed with KBool base (previously fell into "unsupported base type").
 	onlyTrue := &types.Type{
 		Kind:     types.KNamed,

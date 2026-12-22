@@ -38,6 +38,7 @@ func replaceInFile(t *testing.T, path, oldStr, newStr string) {
 }
 
 func TestPhase13VerifierHardening(t *testing.T) {
+	t.Parallel()
 	compilerBin := buildCompiler(t)
 
 	const sampleIRE = `
@@ -333,6 +334,7 @@ entry flow main() -> Result<Unit, Error>
 }
 
 func TestIsRTCopyCallStrictAllowlist(t *testing.T) {
+	t.Parallel()
 	fset := token.NewFileSet()
 	rtSrc := `package rt
 func CopyBytes(b []byte) []byte { return b }

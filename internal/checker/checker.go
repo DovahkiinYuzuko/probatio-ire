@@ -294,23 +294,30 @@ func intersectStrings(lists [][]string) []string {
 	if len(lists) == 0 || len(lists[0]) == 0 {
 		return nil
 	}
-	var out []string
+	if len(lists) == 1 {
+		return append([]string(nil), lists[0]...)
+	}
+	seenAt := make(map[string]int, len(lists[0]))
 	for _, item := range lists[0] {
-		all := true
-		for _, l := range lists[1:] {
-			found := false
-			for _, x := range l {
-				if x == item {
-					found = true
-					break
-				}
-			}
-			if !found {
-				all = false
-				break
+		seenAt[item] = 0
+	}
+	for i := 1; i < len(lists); i++ {
+		prev := i - 1
+		matched := 0
+		for _, x := range lists[i] {
+			if st, ok := seenAt[x]; ok && st == prev {
+				seenAt[x] = i
+				matched++
 			}
 		}
-		if all {
+		if matched == 0 {
+			return nil
+		}
+	}
+	want := len(lists) - 1
+	var out []string
+	for _, item := range lists[0] {
+		if seenAt[item] == want {
 			out = append(out, item)
 		}
 	}

@@ -60,6 +60,10 @@ func solverSpec(solverBin string) (kind string, flags []string, seed *int, incre
 	}
 }
 
+func solverSupportsReset(kind string) bool {
+	return kind == "z3" || kind == "cvc5"
+}
+
 func cloneIntPtr(p *int) *int {
 	if p == nil {
 		return nil
@@ -109,7 +113,12 @@ func resolveSolverMetadata(solverBin string) (version string, flags []string, se
 	}
 	stdout := &lockedCapBuffer{max: 64 * 1024}
 	cmd.Stdout = stdout
-	runErr := cmd.Run()
+	runErr := cmd.Start()
+	if runErr == nil {
+		cleanupJob := attachSolverJob(cmd)
+		runErr = cmd.Wait()
+		cleanupJob()
+	}
 	if runErr == nil {
 		for _, line := range strings.Split(stdout.String(), "\n") {
 			trimmed := strings.TrimSpace(line)
@@ -182,6 +191,7 @@ type incrementalSession struct {
 	stderr          *lockedCapBuffer
 	header          string
 	headerSent      bool
+	cleanupJob      func()
 	closeStdinOnce  sync.Once
 	closeStdoutOnce sync.Once
 	waitOnce        sync.Once
@@ -207,6 +217,7 @@ func startIncrementalSession(solverBin string, flags []string, header string) (*
 		_ = stdoutPipe.Close()
 		return nil, err
 	}
+	cleanupJob := attachSolverJob(cmd)
 	return &incrementalSession{
 		cmd:        cmd,
 		stdinPipe:  stdinPipe,
@@ -215,7 +226,24 @@ func startIncrementalSession(solverBin string, flags []string, header string) (*
 		stdout:     bufio.NewReader(stdoutPipe),
 		stderr:     stderr,
 		header:     header,
+		cleanupJob: cleanupJob,
 	}, nil
+}
+
+func (s *incrementalSession) resetForReuse() bool {
+	if s == nil {
+		return false
+	}
+	if _, err := s.stdin.WriteString("(reset)\n"); err != nil {
+		return false
+	}
+	if err := s.stdin.Flush(); err != nil {
+		return false
+	}
+	s.header = ""
+	s.headerSent = false
+	s.stderr.Reset()
+	return true
 }
 
 func (s *incrementalSession) closeStdin() {
@@ -227,7 +255,12 @@ func (s *incrementalSession) closeStdout() {
 }
 
 func (s *incrementalSession) wait() {
-	s.waitOnce.Do(func() { _ = s.cmd.Wait() })
+	s.waitOnce.Do(func() {
+		_ = s.cmd.Wait()
+		if s.cleanupJob != nil {
+			s.cleanupJob()
+		}
+	})
 }
 
 const solverJoinTimeout = 2 * time.Second
@@ -378,6 +411,105 @@ func (s *incrementalSession) queryVC(qctx context.Context, vc VC, paramSMT []str
 	}
 }
 
+// queryModelStep executes an incremental check-sat (after optionally asserting extraAssert)
+// and, if atom == "sat" and getValSym != "", immediately fetches `(get-value (<getValSym>))`.
+func (s *incrementalSession) queryModelStep(qctx context.Context, extraAssert, getValSym string) vcQueryResp {
+	s.stderr.Reset()
+	ch := make(chan vcQueryResp, 1)
+	go func() {
+		if !s.headerSent {
+			if _, err := s.stdin.WriteString(s.header); err != nil {
+				ch <- vcQueryResp{err: err, broken: true}
+				return
+			}
+			s.headerSent = true
+		}
+		if extraAssert != "" {
+			if _, err := s.stdin.WriteString(extraAssert); err != nil {
+				ch <- vcQueryResp{err: err, broken: true}
+				return
+			}
+		}
+		if _, err := s.stdin.WriteString("(check-sat)\n"); err != nil {
+			ch <- vcQueryResp{err: err, broken: true}
+			return
+		}
+		if err := s.stdin.Flush(); err != nil {
+			ch <- vcQueryResp{err: err, broken: true}
+			return
+		}
+		atom, err := readSexp(s.stdout)
+		if err != nil {
+			ch <- vcQueryResp{err: err, broken: true}
+			return
+		}
+		if atom == "unsat" {
+			if buffered := s.stdout.Buffered(); buffered > 0 {
+				if peeked, perr := s.stdout.Peek(buffered); perr == nil && containsSMTError(string(peeked)) {
+					ch <- vcQueryResp{atom: atom, err: errors.New(strings.TrimSpace(string(peeked))), broken: true}
+					return
+				}
+			}
+			ch <- vcQueryResp{atom: atom}
+			return
+		}
+		if atom != "sat" {
+			ch <- vcQueryResp{atom: atom, broken: true}
+			return
+		}
+		var val string
+		if getValSym != "" {
+			if _, err := s.stdin.WriteString("(get-value (" + getValSym + "))\n"); err != nil {
+				ch <- vcQueryResp{atom: atom, err: err, broken: true}
+				return
+			}
+			if err := s.stdin.Flush(); err != nil {
+				ch <- vcQueryResp{atom: atom, err: err, broken: true}
+				return
+			}
+			val, err = readSexp(s.stdout)
+			if err != nil || isSMTErrorSexp(val) || containsSMTError(val) {
+				if err == nil {
+					err = errors.New(val)
+				}
+				ch <- vcQueryResp{atom: atom, err: err, broken: true}
+				return
+			}
+		}
+		if buffered := s.stdout.Buffered(); buffered > 0 {
+			if peeked, perr := s.stdout.Peek(buffered); perr == nil && containsSMTError(string(peeked)) {
+				ch <- vcQueryResp{atom: atom, err: errors.New(strings.TrimSpace(string(peeked))), broken: true}
+				return
+			}
+		}
+		ch <- vcQueryResp{atom: atom, val: val}
+	}()
+
+	select {
+	case r := <-ch:
+		return r
+	case <-qctx.Done():
+		killProcessTree(s.cmd)
+		s.closeStdin()
+		timer := time.NewTimer(150 * time.Millisecond)
+		select {
+		case <-ch:
+			timer.Stop()
+		case <-timer.C:
+			s.closeStdout()
+			joinTimer := time.NewTimer(solverJoinTimeout)
+			select {
+			case <-ch:
+			case <-joinTimer.C:
+			}
+			joinTimer.Stop()
+		}
+		s.closeStdout()
+		s.waitBounded(solverJoinTimeout)
+		return vcQueryResp{err: qctx.Err(), broken: true}
+	}
+}
+
 // CheckUnit runs an external SMT-LIB2 solver (such as z3 or cvc5) on every VC of u.
 // Known incremental solvers reuse a single persistent process across VCs in u and
 // cleanly kill and restart on timeout, crash, or protocol error.
@@ -424,6 +556,11 @@ func CheckUnits(ctx context.Context, solverBin string, units []*FuncUnit) []Func
 	if len(units) < workers {
 		workers = len(units)
 	}
+	if len(units) > 1 && !HasSolverPool(ctx, solverBin) {
+		pool := NewSolverPool(solverBin, workers)
+		defer pool.Close()
+		ctx = WithSolverPool(ctx, pool)
+	}
 	if workers == 1 {
 		for i, u := range units {
 			results[i] = CheckUnit(ctx, solverBin, u)
@@ -453,10 +590,15 @@ func checkUnitIncremental(ctx context.Context, solverBin, kind string, flags []s
 	header := renderUnitHeader(u, kind)
 	results := make([]VCResult, 0, len(u.VCs))
 	overall := "PROVED"
+	pool := poolFromContext(ctx, solverBin)
 	var sess *incrementalSession
 	defer func() {
 		if sess != nil {
-			sess.closeGraceful()
+			if pool != nil {
+				pool.Release(sess, false)
+			} else {
+				sess.closeGraceful()
+			}
 		}
 	}()
 
@@ -479,7 +621,11 @@ func checkUnitIncremental(ctx context.Context, solverBin, kind string, flags []s
 		}
 		if sess == nil {
 			var err error
-			sess, err = startIncrementalSession(solverBin, flags, header)
+			if pool != nil {
+				sess, err = pool.Acquire(ctx, header)
+			} else {
+				sess, err = startIncrementalSession(solverBin, flags, header)
+			}
 			if err != nil {
 				vcr.Status = "UNVERIFIED"
 				vcr.Detail = err.Error()
@@ -496,7 +642,11 @@ func checkUnitIncremental(ctx context.Context, solverBin, kind string, flags []s
 		stderrStr := strings.TrimSpace(sess.stderr.String())
 		hadErr := r.err != nil || isSMTErrorSexp(r.atom) || isSMTErrorSexp(r.val) || containsSMTError(r.val) || containsSMTError(stderrStr)
 		if r.broken || hadErr {
-			sess.killAndWait()
+			if pool != nil {
+				pool.Release(sess, true)
+			} else {
+				sess.killAndWait()
+			}
 			sess = nil
 		}
 		switch {
@@ -574,7 +724,12 @@ func runOneShotQuery(ctx context.Context, solverBin string, args []string, query
 	stderr := &lockedCapBuffer{max: 256 * 1024}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	err := cmd.Run()
+	err := cmd.Start()
+	if err == nil {
+		cleanupJob := attachSolverJob(cmd)
+		err = cmd.Wait()
+		cleanupJob()
+	}
 	if err == nil && stdout.Truncated() {
 		err = errors.New("solver output exceeded capture limit")
 	}

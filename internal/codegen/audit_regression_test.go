@@ -32,13 +32,13 @@ func emitAuditModule(t *testing.T, filename, src string) map[string][]byte {
 	return files
 }
 
+var codegenGoRunSem = make(chan struct{}, 3)
+
 func buildAndRunModule(t *testing.T, files map[string][]byte, extraFiles map[string]string, args ...string) string {
 	t.Helper()
-	tmpDir, err := os.MkdirTemp("/tmp", "probatio-audit-*")
-	if err != nil {
-		t.Fatalf("MkdirTemp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(tmpDir) })
+	codegenGoRunSem <- struct{}{}
+	defer func() { <-codegenGoRunSem }()
+	tmpDir := t.TempDir()
 
 	for rel, data := range files {
 		dst := filepath.Join(tmpDir, rel)
@@ -82,7 +82,7 @@ func buildAndRunModule(t *testing.T, files map[string][]byte, extraFiles map[str
 			t.Fatalf("write %s: %v", dst, err)
 		}
 	}
-	goMod := "module example.com/auditapp\n\ngo 1.22\n"
+	goMod := "module example.com/auditapp\n\ngo 1.27\n"
 	if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte(goMod), 0644); err != nil {
 		t.Fatalf("write go.mod: %v", err)
 	}
@@ -97,6 +97,7 @@ func buildAndRunModule(t *testing.T, files map[string][]byte, extraFiles map[str
 }
 
 func TestAuditG1HoistingHelpersAndSites(t *testing.T) {
+	t.Parallel()
 	if got := coreTempName("_t12"); got != "_wt_c_12" {
 		t.Fatalf("coreTempName(_t12) = %q, want _wt_c_12", got)
 	}
@@ -192,6 +193,7 @@ flow main() -> Result<Unit, Error> {
 }
 
 func TestAuditG1ExternCallHoistsBeforeMarshalNarrow(t *testing.T) {
+	t.Parallel()
 	files := emitAuditModule(t, "ext_hoist.ire", `
 extern pure fn strings.Repeat(s: string, count: int32) -> string as rep32
 
@@ -212,6 +214,7 @@ flow f(n: int) -> string {
 }
 
 func TestAuditG2DeferredSlotsAndSelectivePruning(t *testing.T) {
+	t.Parallel()
 	files := emitAuditModule(t, "deferred.ire", `
 schema Cfg @ "cfg.json" {
   a: string
@@ -349,6 +352,7 @@ flow run(id: string) -> Result<Unit, Error> read Cfg.a write Cfg.a {
 }
 
 func TestAuditG6ScannerImportDetection(t *testing.T) {
+	t.Parallel()
 	files := emitAuditModule(t, "sealed.caps.rt.ire", `
 fn pureMsg() -> string {
   return "sealed.Foo caps.Bar rt.Baz"
@@ -384,6 +388,7 @@ var y = okPkg.Call()
 }
 
 func TestAuditP6FloatParseFinitenessGuard(t *testing.T) {
+	t.Parallel()
 	files := emitAuditModule(t, "float_finite.ire", `
 type Metric = float64
 
@@ -426,6 +431,7 @@ flow main() -> Result<Unit, Error> {
 }
 
 func TestIssue4OptionalNoneEnvTomlDeleteAndToSlash(t *testing.T) {
+	t.Parallel()
 	files := emitAuditModule(t, "opt_none_env_toml.ire", `
 schema EnvCfg @ "cfg\\.env.local" {
   HOST: string
@@ -480,6 +486,7 @@ flow main() -> Result<Unit, Error>
 }
 
 func TestIssue4OpaqueTagKeyNoPointerLeak(t *testing.T) {
+	t.Parallel()
 	files := emitAuditModule(t, "opaque_tagkey.ire", `
 opaque type Re = *"regexp".Regexp
 opaque type BF = *"math/big".Float
@@ -540,6 +547,7 @@ import (
 	"example.com/auditapp/internal/sealed"
 )
 func TestTagKeyValues(t *testing.T) {
+	t.Parallel()
 	re1 := sealed.Wrap_Re(regexp.MustCompile("^abc$"))
 	re2 := sealed.Wrap_Re(regexp.MustCompile("^abc$"))
 	re3 := sealed.Wrap_Re(regexp.MustCompile("^xyz$"))

@@ -8,6 +8,7 @@ import (
 )
 
 func TestIssue7ManifestInvariantsDecode(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	baseHead := `{
   "version": 1,

@@ -140,6 +140,11 @@ func Run(ctx context.Context, target string, cp *checker.CheckedProgram, opts Op
 	runIntraproceduralBFS(cp, opts, &rep)
 
 	// 3b. Predicate-carrying proof tags (`tag Name(...) proves (<expr>)`)
+	if opts.Solver != "" && !smt.HasSolverPool(ctx, opts.Solver) {
+		pool := smt.NewSolverPool(opts.Solver, 0)
+		defer pool.Close()
+		ctx = smt.WithSolverPool(ctx, pool)
+	}
 	rep.TagProofs = smt.CheckTagProofs(ctx, cp, opts.Solver)
 	for _, tp := range rep.TagProofs {
 		switch tp.Status {
@@ -182,9 +187,9 @@ func Run(ctx context.Context, target string, cp *checker.CheckedProgram, opts Op
 	if opts.Solver != "" {
 		units := smt.EmitProgram(cp)
 		rep.SMTUnits = units
-		for _, u := range units {
-			fr := smt.CheckUnit(ctx, opts.Solver, u)
-			rep.SMT = append(rep.SMT, fr)
+		results := smt.CheckUnits(ctx, opts.Solver, units)
+		rep.SMT = append(rep.SMT, results...)
+		for _, fr := range results {
 			if fr.Status == "COUNTEREXAMPLE" {
 				for _, vr := range fr.Results {
 					if vr.Status == "COUNTEREXAMPLE" {

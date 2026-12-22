@@ -8,6 +8,7 @@ import (
 )
 
 func TestIssue10FFIPolicyDriftBlocked(t *testing.T) {
+	t.Parallel()
 	forbiddenPkgs := []string{
 		"C", "unsafe", "reflect", "syscall", "syscall/js", "plugin", "os/exec",
 		"runtime", "runtime/debug", "runtime/pprof",
@@ -112,6 +113,7 @@ entry flow main() -> Result<Unit, Error> {
 }
 
 func TestIssue10InvariantsTamperDetection(t *testing.T) {
+	t.Parallel()
 	compiler := buildCompiler(t)
 	baseSrc := `
 type Pct = int where 0..100
@@ -210,6 +212,7 @@ entry flow main() -> Result<Unit, Error>
 }
 
 func TestIssue10ExternGoHintAndTypeAliasNormalization(t *testing.T) {
+	t.Parallel()
 	if !goTypeStringEqual("[]byte", "[]uint8") {
 		t.Fatalf("expected []byte == []uint8")
 	}

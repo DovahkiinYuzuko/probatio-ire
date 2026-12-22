@@ -211,6 +211,14 @@ func (vi *verifyImporter) registerLocal(path string, pkg *types.Package) {
 	vi.local[path] = pkg
 }
 
+func (vi *verifyImporter) seedLoaded(pkgs map[string]*types.Package) {
+	for p, pkg := range pkgs {
+		if _, exists := vi.loaded[p]; !exists {
+			vi.loaded[p] = pkg
+		}
+	}
+}
+
 func (vi *verifyImporter) preload(paths []string) {
 	if len(paths) == 0 {
 		return

@@ -16,6 +16,7 @@ import (
 // compiled binary schema decoding, and standalone cmd/probatio-apply agree on
 // accept/reject decisions across boundary JSON values.
 func TestDecodeParityAcrossValidateCodegenAndApply(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	work := t.TempDir()
 

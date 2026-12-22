@@ -7,7 +7,39 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 )
+
+const maxRegexCacheEntries = 512
+
+var (
+	regexCacheMu sync.RWMutex
+	regexCache   = make(map[string]*regexp.Regexp)
+)
+
+func compileCachedRegexp(pattern string) (*regexp.Regexp, error) {
+	regexCacheMu.RLock()
+	re, ok := regexCache[pattern]
+	regexCacheMu.RUnlock()
+	if ok {
+		return re, nil
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, err
+	}
+	regexCacheMu.Lock()
+	if existing, exists := regexCache[pattern]; exists {
+		regexCacheMu.Unlock()
+		return existing, nil
+	}
+	if len(regexCache) >= maxRegexCacheEntries {
+		clear(regexCache)
+	}
+	regexCache[pattern] = re
+	regexCacheMu.Unlock()
+	return re, nil
+}
 
 func validateSchema(root pathGetter, rule schemaRule) error {
 	var errs []string
@@ -176,7 +208,7 @@ func checkStringConstraint(path, v string, c constraintRule) string {
 			return fmt.Sprintf("%s: length %d above max_len %d", path, n, *c.MaxInt)
 		}
 	case "pattern":
-		re, err := regexp.Compile(c.Arg)
+		re, err := compileCachedRegexp(c.Arg)
 		if err != nil {
 			return fmt.Sprintf("%s: invalid regex pattern %q: %v", path, c.Arg, err)
 		}

@@ -6,6 +6,48 @@ import (
 	"strconv"
 )
 
+func parseInt64Bytes(raw []byte) (int64, bool) {
+	if len(raw) == 0 {
+		return 0, false
+	}
+	neg := false
+	i := 0
+	if raw[0] == '-' {
+		neg = true
+		i = 1
+	} else if raw[0] == '+' {
+		i = 1
+	}
+	if i >= len(raw) {
+		return 0, false
+	}
+	const maxPos = uint64(math.MaxInt64)
+	const maxNeg = uint64(1) << 63
+	limit := maxPos
+	if neg {
+		limit = maxNeg
+	}
+	var acc uint64
+	for ; i < len(raw); i++ {
+		c := raw[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		d := uint64(c - '0')
+		if acc > (limit-d)/10 {
+			return 0, false
+		}
+		acc = acc*10 + d
+	}
+	if neg {
+		if acc == maxNeg {
+			return math.MinInt64, true
+		}
+		return -int64(acc), true
+	}
+	return int64(acc), true
+}
+
 // DecodeString decodes a strict JSON string node.
 func DecodeString(n *JsonNode, ctx string) (string, error) {
 	if n == nil || n.Kind != JSONString {
@@ -27,8 +69,8 @@ func DecodeInt(n *JsonNode, ctx string) (int64, error) {
 	if n == nil || n.Kind != JSONNumber {
 		return 0, fmt.Errorf("%s must be an integer", ctx)
 	}
-	v, err := strconv.ParseInt(string(n.Raw), 10, 64)
-	if err != nil {
+	v, ok := parseInt64Bytes(n.Raw)
+	if !ok {
 		return 0, fmt.Errorf("%s must be an int64", ctx)
 	}
 	return v, nil
@@ -51,13 +93,12 @@ func DecodeStrings(n *JsonNode, ctx string) ([]string, error) {
 	if n == nil || n.Kind != JSONArray {
 		return nil, fmt.Errorf("%s must be an array", ctx)
 	}
-	out := make([]string, 0, len(n.Elems))
+	out := make([]string, len(n.Elems))
 	for i, el := range n.Elems {
-		s, err := DecodeString(el, fmt.Sprintf("%s[%d]", ctx, i))
-		if err != nil {
-			return nil, err
+		if el == nil || el.Kind != JSONString {
+			return nil, fmt.Errorf("%s[%d] must be a string", ctx, i)
 		}
-		out = append(out, s)
+		out[i] = el.Str
 	}
 	return out, nil
 }
@@ -67,13 +108,16 @@ func DecodeInts(n *JsonNode, ctx string) ([]int64, error) {
 	if n == nil || n.Kind != JSONArray {
 		return nil, fmt.Errorf("%s must be an array", ctx)
 	}
-	out := make([]int64, 0, len(n.Elems))
+	out := make([]int64, len(n.Elems))
 	for i, el := range n.Elems {
-		v, err := DecodeInt(el, fmt.Sprintf("%s[%d]", ctx, i))
-		if err != nil {
-			return nil, err
+		if el == nil || el.Kind != JSONNumber {
+			return nil, fmt.Errorf("%s[%d] must be an integer", ctx, i)
 		}
-		out = append(out, v)
+		v, ok := parseInt64Bytes(el.Raw)
+		if !ok {
+			return nil, fmt.Errorf("%s[%d] must be an int64", ctx, i)
+		}
+		out[i] = v
 	}
 	return out, nil
 }
@@ -83,13 +127,16 @@ func DecodeFloats(n *JsonNode, ctx string) ([]float64, error) {
 	if n == nil || n.Kind != JSONArray {
 		return nil, fmt.Errorf("%s must be an array", ctx)
 	}
-	out := make([]float64, 0, len(n.Elems))
+	out := make([]float64, len(n.Elems))
 	for i, el := range n.Elems {
-		v, err := DecodeFloat(el, fmt.Sprintf("%s[%d]", ctx, i))
-		if err != nil {
-			return nil, err
+		if el == nil || el.Kind != JSONNumber {
+			return nil, fmt.Errorf("%s[%d] must be a number", ctx, i)
 		}
-		out = append(out, v)
+		v, err := strconv.ParseFloat(string(el.Raw), 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+			return nil, fmt.Errorf("%s[%d] must be a finite float64", ctx, i)
+		}
+		out[i] = v
 	}
 	return out, nil
 }
@@ -99,13 +146,12 @@ func DecodeBools(n *JsonNode, ctx string) ([]bool, error) {
 	if n == nil || n.Kind != JSONArray {
 		return nil, fmt.Errorf("%s must be an array", ctx)
 	}
-	out := make([]bool, 0, len(n.Elems))
+	out := make([]bool, len(n.Elems))
 	for i, el := range n.Elems {
-		v, err := DecodeBool(el, fmt.Sprintf("%s[%d]", ctx, i))
-		if err != nil {
-			return nil, err
+		if el == nil || el.Kind != JSONBool {
+			return nil, fmt.Errorf("%s[%d] must be a boolean", ctx, i)
 		}
-		out = append(out, v)
+		out[i] = el.Bool
 	}
 	return out, nil
 }
@@ -117,11 +163,10 @@ func DecodeStringMap(n *JsonNode, ctx string) (map[string]string, error) {
 	}
 	out := make(map[string]string, len(n.Fields))
 	for _, f := range n.Fields {
-		s, err := DecodeString(f.Node, ctx+"."+f.Key)
-		if err != nil {
-			return nil, err
+		if f.Node == nil || f.Node.Kind != JSONString {
+			return nil, fmt.Errorf("%s.%s must be a string", ctx, f.Key)
 		}
-		out[f.Key] = s
+		out[f.Key] = f.Node.Str
 	}
 	return out, nil
 }

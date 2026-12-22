@@ -13,6 +13,7 @@ import (
 )
 
 func TestIssue7PolicyMandatoryVersionBinaryAndRequiredTags(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	flagsRaw := []byte("{\n  \"freeze\": false,\n  \"killswitch\": {\n    \"payments\": false\n  },\n  \"rollout\": {\n    \"new_checkout\": 10\n  }\n}\n")
 	flagsPath := filepath.Join(dir, "flags.json")
@@ -295,19 +296,13 @@ func TestIssue7PolicyMandatoryVersionBinaryAndRequiredTags(t *testing.T) {
 }
 
 func TestIssue7EndToEndCompilePolicyBinaryAndApply(t *testing.T) {
-	root, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
+	t.Parallel()
 	tmp := t.TempDir()
 	ext := ""
 	if runtime.GOOS == "windows" {
 		ext = ".exe"
 	}
-	compiler := filepath.Join(tmp, "probatio-ire"+ext)
-	if out, err := exec.Command("go", "build", "-o", compiler, filepath.Join(root, "cmd", "probatio-ire")).CombinedOutput(); err != nil {
-		t.Fatalf("build probatio-ire: %v\n%s", err, string(out))
-	}
+	compiler := sharedCompilerBin(t)
 	ireSrc := `
 const MAX_STEP = 25
 
@@ -413,6 +408,7 @@ flow main() -> Result<Unit, Error>
 }
 
 func TestIssue7IntraFlowSelfMutationWitnessFreshness(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	baseRaw := []byte("{\n  \"version\": \"1.0.0\",\n  \"hash\": \"oldhash\",\n  \"approved_by\": \"init\"\n}\n")
 	if err := os.WriteFile(filepath.Join(dir, "policy_state.json"), baseRaw, 0o600); err != nil {

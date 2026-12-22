@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math/bits"
 	"sort"
 	"strings"
 	"unicode"
@@ -367,7 +368,8 @@ func Synthesize(cp *checker.CheckedProgram, goal string, initTags []string, opts
 		return res
 	}
 
-	initSet := make(map[string]bool)
+	includeEntry := len(initTags) > 0
+	var initBases []string
 	for _, raw := range initTags {
 		t := strings.TrimSpace(raw)
 		if t == "" {
@@ -378,11 +380,63 @@ func Synthesize(cp *checker.CheckedProgram, goal string, initTags []string, opts
 			res.Error = fmt.Sprintf("unknown initial tag %q", t)
 			return res
 		}
-		initSet[pm.entrySlotID(base)] = true
+		initBases = append(initBases, base)
 	}
-	res.FromTags = pm.baseNamesOf(initSet)
+	res.FromTags = uniqueSorted(initBases)
+	if res.FromTags == nil {
+		res.FromTags = []string{}
+	}
 
-	var forbidTuples [][]string
+	slotNames := make([]string, 0, len(pm.slots)+len(initBases))
+	for _, sl := range pm.slots {
+		slotNames = append(slotNames, sl.id)
+	}
+	if includeEntry {
+		for _, b := range initBases {
+			slotNames = append(slotNames, pm.entrySlotID(b))
+		}
+	}
+	codec := newTagCodec(slotNames)
+	slotBase := make([]string, len(codec.names))
+	for i, sid := range codec.names {
+		slotBase[i] = pm.slotFor(sid).base
+	}
+
+	baseGroupMasks := make(map[string][]uint64, len(tagBaseSet))
+	groupMaskFor := func(base string) []uint64 {
+		if m, ok := baseGroupMasks[base]; ok {
+			return m
+		}
+		m := make([]uint64, codec.numWords)
+		for _, sid := range pm.slotsForBase(base, includeEntry) {
+			codec.setTag(m, sid)
+		}
+		baseGroupMasks[base] = m
+		return m
+	}
+	wordsToBases := func(words []uint64) []string {
+		if codec.numWords == 0 {
+			return []string{}
+		}
+		var bases []string
+		for wi, w := range words {
+			for w != 0 {
+				bit := bits.TrailingZeros64(w)
+				idx := wi*64 + bit
+				if idx < len(slotBase) {
+					bases = append(bases, slotBase[idx])
+				}
+				w &= w - 1
+			}
+		}
+		out := uniqueSorted(bases)
+		if out == nil {
+			return []string{}
+		}
+		return out
+	}
+
+	var forbidGroups [][][]uint64
 	for _, rawTuple := range opts.Forbid {
 		var norm []string
 		for _, rawTag := range rawTuple {
@@ -398,78 +452,199 @@ func Synthesize(cp *checker.CheckedProgram, goal string, initTags []string, opts
 			norm = append(norm, b)
 		}
 		if len(norm) > 0 {
-			forbidTuples = append(forbidTuples, uniqueSorted(norm))
+			sorted := uniqueSorted(norm)
+			groups := make([][]uint64, len(sorted))
+			for i, bt := range sorted {
+				groups[i] = groupMaskFor(bt)
+			}
+			forbidGroups = append(forbidGroups, groups)
 		}
 	}
-	isForbidden := func(set map[string]bool) bool {
-		for _, tuple := range forbidTuples {
-			all := true
-			for _, b := range tuple {
-				if !pm.hasBase(set, b) {
-					all = false
-					break
-				}
+
+	satisfiesAllGroups := func(words []uint64, groups [][]uint64) bool {
+		for _, g := range groups {
+			if !maskIntersects(words, g) {
+				return false
 			}
-			if all {
+		}
+		return true
+	}
+	isForbidden := func(words []uint64) bool {
+		for _, groups := range forbidGroups {
+			if satisfiesAllGroups(words, groups) {
 				return true
 			}
 		}
 		return false
 	}
-	matchesGoal := func(fi *checker.FuncInfo, nextSet map[string]bool) bool {
-		return (res.GoalKind == "flow" && fi.Decl.Name == goal) || (res.GoalKind == "tag" && pm.hasBase(nextSet, goalBase))
+
+	var goalGroupMask []uint64
+	if res.GoalKind == "tag" {
+		goalGroupMask = groupMaskFor(goalBase)
 	}
 
-	if isForbidden(initSet) {
+	initWords := make([]uint64, codec.numWords)
+	for _, b := range initBases {
+		codec.setTag(initWords, pm.entrySlotID(b))
+	}
+	if isForbidden(initWords) {
 		res.StatesExplored = 1
 		return res
 	}
-	if res.GoalKind == "tag" && pm.hasBase(initSet, goalBase) {
+	if res.GoalKind == "tag" && maskIntersects(initWords, goalGroupMask) {
 		res.Reachable = true
 		res.AlreadySatisfied = true
 		res.StatesExplored = 1
 		return res
 	}
 
+	type compiledSynthFlow struct {
+		fi               *checker.FuncInfo
+		needGroups       [][]uint64
+		consumeClearMask []uint64
+		writeClearMask   []uint64
+		totalClearMask   []uint64
+		addMask          []uint64
+	}
+	cflows := make([]compiledSynthFlow, len(flows))
+	for i, fi := range flows {
+		cf := compiledSynthFlow{
+			fi:               fi,
+			consumeClearMask: make([]uint64, codec.numWords),
+			writeClearMask:   make([]uint64, codec.numWords),
+			totalClearMask:   make([]uint64, codec.numWords),
+			addMask:          make([]uint64, codec.numWords),
+		}
+		var needBases []string
+		for _, r := range fi.Requires {
+			needBases = append(needBases, checker.TagBaseName(r))
+		}
+		for _, c := range fi.Consumes {
+			b := checker.TagBaseName(c)
+			needBases = append(needBases, b)
+			for _, sid := range pm.slotsForBase(b, includeEntry) {
+				codec.setTag(cf.consumeClearMask, sid)
+				codec.setTag(cf.totalClearMask, sid)
+			}
+		}
+		for _, nb := range uniqueSorted(needBases) {
+			cf.needGroups = append(cf.needGroups, groupMaskFor(nb))
+		}
+		for _, w := range fi.Writes {
+			for _, sid := range codec.names {
+				if capListOverlaps(w, pm.slotFor(sid).reads) {
+					codec.setTag(cf.writeClearMask, sid)
+					codec.setTag(cf.totalClearMask, sid)
+				}
+			}
+		}
+		for _, p := range fi.Produces {
+			b := checker.TagBaseName(p)
+			for _, sid := range pm.slotsForBase(b, includeEntry) {
+				codec.setTag(cf.totalClearMask, sid)
+			}
+			codec.setTag(cf.addMask, pm.slotIDForProducer(fi.Decl.Name, b))
+		}
+		cflows[i] = cf
+	}
+
+	matchesGoal := func(cf *compiledSynthFlow, nextWords []uint64) bool {
+		return (res.GoalKind == "flow" && cf.fi.Decl.Name == goal) ||
+			(res.GoalKind == "tag" && maskIntersects(nextWords, goalGroupMask))
+	}
+
 	type qnode struct {
 		state string
 		depth int
-		steps []SynthStep
 	}
-	initKey := encodeTagSet(initSet)
+	type synthParent struct {
+		prev    string
+		flowIdx int
+	}
+	initKey := codec.encodeWords(initWords)
 	visited := map[string]bool{initKey: true}
+	parent := make(map[string]synthParent)
 	queue := []qnode{{state: initKey, depth: 0}}
 	depthCapped := make(map[string]bool)
 	var depthFrontier []string
 	var stateFrontier []string
 
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		held := decodeTagSet(cur.state)
-		for _, fi := range flows {
-			if !pm.prereqsSatisfied(held, fi.Requires) || !pm.prereqsSatisfied(held, fi.Consumes) {
+	curWords := make([]uint64, codec.numWords)
+	nextWords := make([]uint64, codec.numWords)
+	keyBuf := make([]byte, codec.numWords*8)
+
+	reconstructSteps := func(lastState string, lastFlowIdx int) []SynthStep {
+		flowIdxs := []int{lastFlowIdx}
+		for k := lastState; k != initKey; {
+			p, ok := parent[k]
+			if !ok {
+				break
+			}
+			flowIdxs = append(flowIdxs, p.flowIdx)
+			k = p.prev
+		}
+		for i, j := 0, len(flowIdxs)-1; i < j; i, j = i+1, j-1 {
+			flowIdxs[i], flowIdxs[j] = flowIdxs[j], flowIdxs[i]
+		}
+		simWords := append([]uint64(nil), initWords...)
+		invWords := make([]uint64, codec.numWords)
+		steps := make([]SynthStep, 0, len(flowIdxs))
+		for _, fiIdx := range flowIdxs {
+			cf := &cflows[fiIdx]
+			hasInv := false
+			for w := 0; w < codec.numWords; w++ {
+				afterConsume := simWords[w] &^ cf.consumeClearMask[w]
+				invW := afterConsume & cf.writeClearMask[w]
+				invWords[w] = invW
+				if invW != 0 {
+					hasInv = true
+				}
+				simWords[w] = (simWords[w] &^ cf.totalClearMask[w]) | cf.addMask[w]
+			}
+			var inv []string
+			if hasInv {
+				inv = wordsToBases(invWords)
+			}
+			after := wordsToBases(simWords)
+			steps = append(steps, SynthStep{
+				Flow:        cf.fi.Decl.Name,
+				Params:      formatFlowParams(cf.fi),
+				Requires:    append([]string(nil), cf.fi.Requires...),
+				Consumes:    append([]string(nil), cf.fi.Consumes...),
+				Produces:    append([]string(nil), cf.fi.Produces...),
+				Invalidates: inv,
+				AfterTags:   after,
+			})
+		}
+		return steps
+	}
+
+	for head := 0; head < len(queue); head++ {
+		cur := queue[head]
+		curWords = codec.decodeWords(cur.state, curWords)
+		for fiIdx := range cflows {
+			cf := &cflows[fiIdx]
+			if !satisfiesAllGroups(curWords, cf.needGroups) {
 				continue
 			}
-			nextSet, inv := pm.applyFlowTransition(held, fi)
-			if isForbidden(nextSet) {
+			for w := 0; w < codec.numWords; w++ {
+				nextWords[w] = (curWords[w] &^ cf.totalClearMask[w]) | cf.addMask[w]
+			}
+			if isForbidden(nextWords) {
 				continue
 			}
-			if matchesGoal(fi, nextSet) {
+			if matchesGoal(cf, nextWords) {
 				if cur.depth+1 > opts.MaxSteps {
 					res.Bounded = true
 					continue
 				}
-				step := makeSynthStep(pm, fi, inv, nextSet)
-				plan := make([]SynthStep, len(cur.steps)+1)
-				copy(plan, cur.steps)
-				plan[len(cur.steps)] = step
 				res.Reachable = true
 				res.StatesExplored = len(visited)
-				res.Steps = plan
+				res.Steps = reconstructSteps(cur.state, fiIdx)
 				return res
 			}
-			nk := encodeTagSet(nextSet)
+			codec.encodeWordsInto(nextWords, keyBuf)
+			nk := string(keyBuf)
 			if visited[nk] {
 				continue
 			}
@@ -485,11 +660,8 @@ func Synthesize(cp *checker.CheckedProgram, goal string, initTags []string, opts
 				continue
 			}
 			visited[nk] = true
-			step := makeSynthStep(pm, fi, inv, nextSet)
-			plan := make([]SynthStep, len(cur.steps)+1)
-			copy(plan, cur.steps)
-			plan[len(cur.steps)] = step
-			queue = append(queue, qnode{state: nk, depth: cur.depth + 1, steps: plan})
+			parent[nk] = synthParent{prev: cur.state, flowIdx: fiIdx}
+			queue = append(queue, qnode{state: nk, depth: cur.depth + 1})
 		}
 	}
 
@@ -500,19 +672,23 @@ func Synthesize(cp *checker.CheckedProgram, goal string, initTags []string, opts
 				continue
 			}
 			seen[fk] = true
-			held := decodeTagSet(fk)
-			for _, fi := range flows {
-				if !pm.prereqsSatisfied(held, fi.Requires) || !pm.prereqsSatisfied(held, fi.Consumes) {
+			curWords = codec.decodeWords(fk, curWords)
+			for fiIdx := range cflows {
+				cf := &cflows[fiIdx]
+				if !satisfiesAllGroups(curWords, cf.needGroups) {
 					continue
 				}
-				nextSet, _ := pm.applyFlowTransition(held, fi)
-				if isForbidden(nextSet) {
+				for w := 0; w < codec.numWords; w++ {
+					nextWords[w] = (curWords[w] &^ cf.totalClearMask[w]) | cf.addMask[w]
+				}
+				if isForbidden(nextWords) {
 					continue
 				}
-				nk := encodeTagSet(nextSet)
-				if matchesGoal(fi, nextSet) {
+				if matchesGoal(cf, nextWords) {
 					return true
 				}
+				codec.encodeWordsInto(nextWords, keyBuf)
+				nk := string(keyBuf)
 				if !visited[nk] && (!skipDepthCapped || !depthCapped[nk]) {
 					return true
 				}

@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -83,15 +84,15 @@ func verifyReplayPlan(binPath, workDir string, expected *planDocument) error {
 	return verifyReplayPlanWithOptions(binPath, workDir, "", expected, nil)
 }
 
-func verifyReplayPlanWithOptions(binPath, workDir, expectedBinSHA string, expected *planDocument, stagedFiles map[string][]byte) error {
+func resolveReplayBinaryPath(binPath string) (string, error) {
 	if hasWindowsDrivePrefix(binPath) && (len(binPath) < 3 || (binPath[2] != '\\' && binPath[2] != '/')) {
-		return fmt.Errorf("drive-relative replay binary path %q is not permitted", binPath)
+		return "", fmt.Errorf("drive-relative replay binary path %q is not permitted", binPath)
 	}
 	resolvedBin := binPath
 	if strings.ContainsRune(binPath, filepath.Separator) || strings.ContainsRune(binPath, '/') || strings.ContainsRune(binPath, '\\') || hasWindowsDrivePrefix(binPath) {
 		abs, err := filepath.Abs(binPath)
 		if err != nil {
-			return fmt.Errorf("resolve replay binary %q: %w", binPath, err)
+			return "", fmt.Errorf("resolve replay binary %q: %w", binPath, err)
 		}
 		resolvedBin = abs
 		if runtime.GOOS == "windows" && filepath.Ext(resolvedBin) == "" {
@@ -104,12 +105,20 @@ func verifyReplayPlanWithOptions(binPath, workDir, expectedBinSHA string, expect
 	} else {
 		lp, err := exec.LookPath(binPath)
 		if err != nil {
-			return fmt.Errorf("locate replay binary %q: %w", binPath, err)
+			return "", fmt.Errorf("locate replay binary %q: %w", binPath, err)
 		}
 		resolvedBin = lp
 	}
 	if evalBin, err := filepath.EvalSymlinks(resolvedBin); err == nil {
 		resolvedBin = filepath.Clean(evalBin)
+	}
+	return resolvedBin, nil
+}
+
+func verifyReplayPlanWithOptions(binPath, workDir, expectedBinSHA string, expected *planDocument, stagedFiles map[string][]byte) error {
+	resolvedBin, err := resolveReplayBinaryPath(binPath)
+	if err != nil {
+		return err
 	}
 
 	tmpDir, err := os.MkdirTemp("", "probatio-apply-replay-*")
@@ -126,7 +135,123 @@ func verifyReplayPlanWithOptions(binPath, workDir, expectedBinSHA string, expect
 		}
 		execBin = stagedBin
 	}
+	return runReplayInTempDir(context.Background(), execBin, binPath, workDir, tmpDir, expected, stagedFiles)
+}
 
+func verifyReplayPlansParallel(binPath, workDir, expectedBinSHA string, plans []*loadedPlan, stagedFiles map[string][]byte) error {
+	if len(plans) == 0 {
+		return nil
+	}
+	if len(plans) == 1 {
+		if err := verifyReplayPlanWithOptions(binPath, workDir, expectedBinSHA, plans[0].doc, stagedFiles); err != nil {
+			return fmt.Errorf("plan[0](%s) replay verification failed: %w", plans[0].path, err)
+		}
+		return nil
+	}
+	resolvedBin, err := resolveReplayBinaryPath(binPath)
+	if err != nil {
+		return fmt.Errorf("plan[0](%s) replay verification failed: %w", plans[0].path, err)
+	}
+
+	execBin := resolvedBin
+	var binTmpDir string
+	if expectedBinSHA != "" {
+		binTmpDir, err = os.MkdirTemp("", "probatio-apply-replay-bin-*")
+		if err != nil {
+			return fmt.Errorf("plan[0](%s) replay verification failed: %w", plans[0].path, err)
+		}
+		// Remove binTmpDir only after all workers have exited (Windows locks running .exe).
+		defer func() {
+			for attempt := 0; attempt < 5; attempt++ {
+				if rerr := os.RemoveAll(binTmpDir); rerr == nil {
+					return
+				}
+				time.Sleep(time.Duration(attempt+1) * 20 * time.Millisecond)
+			}
+		}()
+		stagedBin, serr := stageVerifiedReplayBinary(resolvedBin, binPath, binTmpDir, expectedBinSHA)
+		if serr != nil {
+			return fmt.Errorf("plan[0](%s) replay verification failed: %w", plans[0].path, serr)
+		}
+		execBin = stagedBin
+	}
+
+	workers := runtime.GOMAXPROCS(0)
+	if workers < 1 {
+		workers = 1
+	}
+	if workers > len(plans) {
+		workers = len(plans)
+	}
+
+	planCtxs := make([]context.Context, len(plans))
+	planCancels := make([]context.CancelFunc, len(plans))
+	for i := range plans {
+		planCtxs[i], planCancels[i] = context.WithCancel(context.Background())
+	}
+	defer func() {
+		for _, c := range planCancels {
+			c()
+		}
+	}()
+
+	var mu sync.Mutex
+	minFailedIdx := len(plans)
+	errs := make([]error, len(plans))
+	sem := make(chan struct{}, workers)
+
+	var wg sync.WaitGroup
+	for idx, lp := range plans {
+		mu.Lock()
+		skip := idx >= minFailedIdx
+		mu.Unlock()
+		if skip {
+			break
+		}
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(i int, p *loadedPlan) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if planCtxs[i].Err() != nil {
+				return
+			}
+			tmpDir, terr := os.MkdirTemp("", "probatio-apply-replay-*")
+			if terr != nil {
+				mu.Lock()
+				errs[i] = terr
+				if i < minFailedIdx {
+					minFailedIdx = i
+					for j := i + 1; j < len(planCancels); j++ {
+						planCancels[j]()
+					}
+				}
+				mu.Unlock()
+				return
+			}
+			rerr := runReplayInTempDir(planCtxs[i], execBin, binPath, workDir, tmpDir, p.doc, stagedFiles)
+			_ = os.RemoveAll(tmpDir)
+			if rerr != nil {
+				mu.Lock()
+				errs[i] = rerr
+				if i < minFailedIdx {
+					minFailedIdx = i
+					for j := i + 1; j < len(planCancels); j++ {
+						planCancels[j]()
+					}
+				}
+				mu.Unlock()
+			}
+		}(idx, lp)
+	}
+	wg.Wait()
+	if minFailedIdx < len(plans) {
+		return fmt.Errorf("plan[%d](%s) replay verification failed: %w", minFailedIdx, plans[minFailedIdx].path, errs[minFailedIdx])
+	}
+	return nil
+}
+
+func runReplayInTempDir(parentCtx context.Context, execBin, binPath, workDir, tmpDir string, expected *planDocument, stagedFiles map[string][]byte) error {
 	replayWorkDir := filepath.Join(tmpDir, "work")
 	if err := os.Mkdir(replayWorkDir, 0700); err != nil {
 		return fmt.Errorf("create isolated replay work dir: %w", err)
@@ -165,7 +290,7 @@ func verifyReplayPlanWithOptions(binPath, workDir, expectedBinSHA string, expect
 		args = append(args, "--")
 		args = append(args, expected.Args...)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(parentCtx, 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, execBin, args...)
 	cmd.Dir = replayWorkDir

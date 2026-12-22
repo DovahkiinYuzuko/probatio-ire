@@ -61,20 +61,109 @@ type Token struct {
 	Pos  ast.Pos
 }
 
+var kindNames = [...]string{
+	EOF:          "EOF",
+	IDENT:        "identifier",
+	INT:          "int",
+	FLOAT:        "float",
+	STRING:       "string",
+	INTERP_START: "string interpolation start",
+	INTERP_MID:   "string interpolation middle",
+	INTERP_END:   "string interpolation end",
+	LPAREN:       "(",
+	RPAREN:       ")",
+	LBRACE:       "{",
+	RBRACE:       "}",
+	LBRACKET:     "[",
+	RBRACKET:     "]",
+	COMMA:        ",",
+	COLON:        ":",
+	SEMI:         ";",
+	DOT:          ".",
+	DOTDOT:       "..",
+	AT:           "@",
+	QUESTION:     "?",
+	ARROW:        "->",
+	FATARROW:     "=>",
+	PIPE:         "|",
+	OR:           "||",
+	AND:          "&&",
+	EQ:           "==",
+	NEQ:          "!=",
+	ASSIGN:       "=",
+	LT:           "<",
+	LTE:          "<=",
+	GT:           ">",
+	GTE:          ">=",
+	PLUS:         "+",
+	MINUS:        "-",
+	STAR:         "*",
+	SLASH:        "/",
+	PERCENT:      "%",
+	BANG:         "!",
+}
+
 func (k Kind) String() string {
-	names := map[Kind]string{
-		EOF: "EOF", IDENT: "identifier", INT: "int", FLOAT: "float", STRING: "string",
-		INTERP_START: "string interpolation start", INTERP_MID: "string interpolation middle", INTERP_END: "string interpolation end",
-		LPAREN: "(", RPAREN: ")", LBRACE: "{", RBRACE: "}", LBRACKET: "[", RBRACKET: "]",
-		COMMA: ",", COLON: ":", SEMI: ";", DOT: ".", DOTDOT: "..", AT: "@", QUESTION: "?",
-		ARROW: "->", FATARROW: "=>", PIPE: "|", OR: "||", AND: "&&", EQ: "==", NEQ: "!=",
-		ASSIGN: "=", LT: "<", LTE: "<=", GT: ">", GTE: ">=", PLUS: "+", MINUS: "-",
-		STAR: "*", SLASH: "/", PERCENT: "%", BANG: "!",
-	}
-	if s, ok := names[k]; ok {
-		return s
+	if int(k) >= 0 && int(k) < len(kindNames) {
+		if s := kindNames[k]; s != "" {
+			return s
+		}
 	}
 	return fmt.Sprintf("token(%d)", int(k))
+}
+
+const (
+	ccWS uint8 = 1 << iota
+	ccDigit
+	ccIdentStart
+	ccIdentCont
+)
+
+var (
+	charClass      [256]uint8
+	singleCharKind [128]Kind
+	singleCharText [128]string
+)
+
+func init() {
+	charClass[' '] |= ccWS
+	charClass['\t'] |= ccWS
+	charClass['\r'] |= ccWS
+	charClass['\n'] |= ccWS
+	for c := '0'; c <= '9'; c++ {
+		charClass[c] |= ccDigit | ccIdentCont
+	}
+	for c := 'a'; c <= 'z'; c++ {
+		charClass[c] |= ccIdentStart | ccIdentCont
+	}
+	for c := 'A'; c <= 'Z'; c++ {
+		charClass[c] |= ccIdentStart | ccIdentCont
+	}
+	charClass['_'] |= ccIdentStart | ccIdentCont
+
+	singles := []struct {
+		ch byte
+		k  Kind
+		s  string
+	}{
+		{'(', LPAREN, "("},
+		{')', RPAREN, ")"},
+		{'[', LBRACKET, "["},
+		{']', RBRACKET, "]"},
+		{',', COMMA, ","},
+		{':', COLON, ":"},
+		{';', SEMI, ";"},
+		{'@', AT, "@"},
+		{'?', QUESTION, "?"},
+		{'+', PLUS, "+"},
+		{'*', STAR, "*"},
+		{'/', SLASH, "/"},
+		{'%', PERCENT, "%"},
+	}
+	for _, s := range singles {
+		singleCharKind[s.ch] = s.k
+		singleCharText[s.ch] = s.s
+	}
 }
 
 type LexError struct {
@@ -98,58 +187,75 @@ type scanner struct {
 // Lex tokenizes a .ire source string with exact 1-based positions and ${...} interpolation.
 func Lex(file, src string) ([]Token, error) {
 	sc := &scanner{file: file, src: src, line: 1, col: 1}
-	var toks []Token
+	toks := make([]Token, 0, len(src)/4+1)
 	for {
 		if err := sc.skipWSAndComments(); err != nil {
 			return nil, err
 		}
-		if sc.eof() {
+		if sc.pos >= len(sc.src) {
 			toks = append(toks, Token{Kind: EOF, Pos: sc.here()})
 			return toks, nil
 		}
 		p := sc.here()
-		ch := sc.peek()
+		ch := sc.src[sc.pos]
 
-		if ch == '"' {
-			sc.advance()
-			tok, err := sc.scanString(p, true)
-			if err != nil {
-				return nil, err
+		if ch < utf8.RuneSelf {
+			if charClass[ch]&ccIdentStart != 0 {
+				toks = append(toks, sc.scanIdentASCII(p))
+				continue
 			}
-			toks = append(toks, tok)
-			continue
-		}
-
-		if ch == '{' {
-			sc.advance()
-			if len(sc.interpDepth) > 0 {
-				sc.interpDepth[len(sc.interpDepth)-1]++
+			if charClass[ch]&ccDigit != 0 {
+				tok, err := sc.scanNumber(p)
+				if err != nil {
+					return nil, err
+				}
+				toks = append(toks, tok)
+				continue
 			}
-			toks = append(toks, Token{Kind: LBRACE, Val: "{", Pos: p})
-			continue
-		}
-
-		if ch == '}' {
-			sc.advance()
-			if len(sc.interpDepth) > 0 {
-				top := len(sc.interpDepth) - 1
-				if sc.interpDepth[top] == 0 {
-					sc.interpDepth = sc.interpDepth[:top]
-					tok, err := sc.scanString(p, false)
-					if err != nil {
-						return nil, err
+			if k := singleCharKind[ch]; k != 0 {
+				sc.pos++
+				sc.col++
+				toks = append(toks, Token{Kind: k, Val: singleCharText[ch], Pos: p})
+				continue
+			}
+			switch ch {
+			case '"':
+				sc.pos++
+				sc.col++
+				tok, err := sc.scanString(p, true)
+				if err != nil {
+					return nil, err
+				}
+				toks = append(toks, tok)
+				continue
+			case '{':
+				sc.pos++
+				sc.col++
+				if len(sc.interpDepth) > 0 {
+					sc.interpDepth[len(sc.interpDepth)-1]++
+				}
+				toks = append(toks, Token{Kind: LBRACE, Val: "{", Pos: p})
+				continue
+			case '}':
+				sc.pos++
+				sc.col++
+				if len(sc.interpDepth) > 0 {
+					top := len(sc.interpDepth) - 1
+					if sc.interpDepth[top] == 0 {
+						sc.interpDepth = sc.interpDepth[:top]
+						tok, err := sc.scanString(p, false)
+						if err != nil {
+							return nil, err
+						}
+						toks = append(toks, tok)
+						continue
 					}
-					toks = append(toks, tok)
-					continue
+					sc.interpDepth[top]--
 				}
-				sc.interpDepth[top]--
+				toks = append(toks, Token{Kind: RBRACE, Val: "}", Pos: p})
+				continue
 			}
-			toks = append(toks, Token{Kind: RBRACE, Val: "}", Pos: p})
-			continue
-		}
-
-		if ch >= '0' && ch <= '9' {
-			tok, err := sc.scanNumber(p)
+			tok, err := sc.scanOp(p)
 			if err != nil {
 				return nil, err
 			}
@@ -157,17 +263,13 @@ func Lex(file, src string) ([]Token, error) {
 			continue
 		}
 
-		r, _ := utf8.DecodeRuneInString(sc.src[sc.pos:])
-		if unicode.IsLetter(r) || r == '_' {
+		// Non-ASCII start byte: decode once.
+		r, size := utf8.DecodeRuneInString(sc.src[sc.pos:])
+		if unicode.IsLetter(r) {
 			start := sc.pos
-			for !sc.eof() {
-				rr, _ := utf8.DecodeRuneInString(sc.src[sc.pos:])
-				if unicode.IsLetter(rr) || unicode.IsDigit(rr) || rr == '_' {
-					sc.advanceRune()
-				} else {
-					break
-				}
-			}
+			sc.pos += size
+			sc.col++
+			sc.scanIdentTail()
 			toks = append(toks, Token{Kind: IDENT, Val: sc.src[start:sc.pos], Pos: p})
 			continue
 		}
@@ -177,6 +279,43 @@ func Lex(file, src string) ([]Token, error) {
 			return nil, err
 		}
 		toks = append(toks, tok)
+	}
+}
+
+func (sc *scanner) scanIdentASCII(p ast.Pos) Token {
+	start := sc.pos
+	src := sc.src
+	pos := start + 1
+	for pos < len(src) && charClass[src[pos]]&ccIdentCont != 0 {
+		pos++
+	}
+	sc.col += pos - start
+	sc.pos = pos
+	if pos < len(src) && src[pos] >= utf8.RuneSelf {
+		sc.scanIdentTail()
+	}
+	return Token{Kind: IDENT, Val: src[start:sc.pos], Pos: p}
+}
+
+func (sc *scanner) scanIdentTail() {
+	src := sc.src
+	for sc.pos < len(src) {
+		b := src[sc.pos]
+		if b < utf8.RuneSelf {
+			if charClass[b]&ccIdentCont != 0 {
+				sc.pos++
+				sc.col++
+				continue
+			}
+			break
+		}
+		rr, size := utf8.DecodeRuneInString(src[sc.pos:])
+		if unicode.IsLetter(rr) || unicode.IsDigit(rr) || rr == '_' {
+			sc.pos += size
+			sc.col++
+		} else {
+			break
+		}
 	}
 }
 
@@ -204,49 +343,73 @@ func (sc *scanner) advance() byte {
 	return ch
 }
 
-func (sc *scanner) advanceRune() rune {
-	r, size := utf8.DecodeRuneInString(sc.src[sc.pos:])
-	sc.pos += size
-	if r == '\n' {
-		sc.line++
-		sc.col = 1
-	} else {
-		sc.col++
-	}
-	return r
-}
-
 func (sc *scanner) skipWSAndComments() error {
-	for !sc.eof() {
-		ch := sc.peek()
-		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
-			sc.advance()
-			continue
-		}
-		if ch == '/' && sc.peekAt(1) == '/' {
-			for !sc.eof() && sc.peek() != '\n' {
-				sc.advance()
-			}
-			continue
-		}
-		if ch == '/' && sc.peekAt(1) == '*' {
-			start := sc.here()
-			sc.advance()
-			sc.advance()
-			closed := false
-			for !sc.eof() {
-				if sc.peek() == '*' && sc.peekAt(1) == '/' {
-					sc.advance()
-					sc.advance()
-					closed = true
+	src := sc.src
+	n := len(src)
+	for sc.pos < n {
+		ch := src[sc.pos]
+		if charClass[ch]&ccWS != 0 {
+			for sc.pos < n {
+				c := src[sc.pos]
+				if c == '\n' {
+					sc.pos++
+					sc.line++
+					sc.col = 1
+				} else if charClass[c]&ccWS != 0 {
+					sc.pos++
+					sc.col++
+				} else {
 					break
 				}
-				sc.advanceRune()
-			}
-			if !closed {
-				return &LexError{Pos: start, Msg: "unterminated block comment"}
 			}
 			continue
+		}
+		if ch == '/' && sc.pos+1 < n {
+			next := src[sc.pos+1]
+			if next == '/' {
+				idx := strings.IndexByte(src[sc.pos:], '\n')
+				if idx < 0 {
+					sc.col += n - sc.pos
+					sc.pos = n
+				} else {
+					sc.pos += idx + 1
+					sc.line++
+					sc.col = 1
+				}
+				continue
+			}
+			if next == '*' {
+				start := sc.here()
+				sc.pos += 2
+				sc.col += 2
+				closed := false
+				for sc.pos < n {
+					b := src[sc.pos]
+					if b == '*' && sc.pos+1 < n && src[sc.pos+1] == '/' {
+						sc.pos += 2
+						sc.col += 2
+						closed = true
+						break
+					}
+					if b < utf8.RuneSelf {
+						sc.pos++
+						if b == '\n' {
+							sc.line++
+							sc.col = 1
+						} else {
+							sc.col++
+						}
+					} else {
+						_, size := utf8.DecodeRuneInString(src[sc.pos:])
+						sc.pos += size
+						sc.col++
+					}
+				}
+				if !closed {
+					return &LexError{Pos: start, Msg: "unterminated block comment"}
+				}
+				continue
+			}
 		}
 		break
 	}
@@ -254,31 +417,55 @@ func (sc *scanner) skipWSAndComments() error {
 }
 
 func (sc *scanner) scanString(start ast.Pos, opening bool) (Token, error) {
+	src := sc.src
+	n := len(src)
+	segStart := sc.pos
+	useBuilder := false
 	var b strings.Builder
-	for !sc.eof() {
-		ch := sc.peek()
+
+	emit := func(kindOpen, kindCont Kind) Token {
+		var val string
+		if useBuilder {
+			val = b.String()
+		} else {
+			val = src[segStart:sc.pos]
+		}
+		if opening {
+			return Token{Kind: kindOpen, Val: val, Pos: start}
+		}
+		return Token{Kind: kindCont, Val: val, Pos: start}
+	}
+
+	ensureBuilder := func() {
+		if !useBuilder {
+			useBuilder = true
+			b.WriteString(src[segStart:sc.pos])
+		}
+	}
+
+	for sc.pos < n {
+		ch := src[sc.pos]
 		if ch == '"' {
-			sc.advance()
-			if opening {
-				return Token{Kind: STRING, Val: b.String(), Pos: start}, nil
-			}
-			return Token{Kind: INTERP_END, Val: b.String(), Pos: start}, nil
+			tok := emit(STRING, INTERP_END)
+			sc.pos++
+			sc.col++
+			return tok, nil
 		}
 		if ch == '\n' {
 			return Token{}, &LexError{Pos: sc.here(), Msg: "unterminated string literal"}
 		}
-		if ch == '$' && sc.peekAt(1) == '{' {
-			sc.advance()
-			sc.advance()
+		if ch == '$' && sc.pos+1 < n && src[sc.pos+1] == '{' {
+			tok := emit(INTERP_START, INTERP_MID)
+			sc.pos += 2
+			sc.col += 2
 			sc.interpDepth = append(sc.interpDepth, 0)
-			if opening {
-				return Token{Kind: INTERP_START, Val: b.String(), Pos: start}, nil
-			}
-			return Token{Kind: INTERP_MID, Val: b.String(), Pos: start}, nil
+			return tok, nil
 		}
 		if ch == '\\' {
-			sc.advance()
-			if sc.eof() {
+			ensureBuilder()
+			sc.pos++
+			sc.col++
+			if sc.pos >= n {
 				return Token{}, &LexError{Pos: start, Msg: "unterminated escape sequence"}
 			}
 			esc := sc.advance()
@@ -302,29 +489,61 @@ func (sc *scanner) scanString(start ast.Pos, opening bool) (Token, error) {
 			}
 			continue
 		}
-		b.WriteRune(sc.advanceRune())
+		if ch < utf8.RuneSelf {
+			if useBuilder {
+				b.WriteByte(ch)
+			}
+			sc.pos++
+			sc.col++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(src[sc.pos:])
+		if r == utf8.RuneError && size == 1 {
+			ensureBuilder()
+			b.WriteRune(utf8.RuneError)
+			sc.pos++
+			sc.col++
+			continue
+		}
+		if useBuilder {
+			b.WriteString(src[sc.pos : sc.pos+size])
+		}
+		sc.pos += size
+		sc.col++
 	}
 	return Token{}, &LexError{Pos: start, Msg: "unterminated string literal"}
 }
 
 func (sc *scanner) scanNumber(start ast.Pos) (Token, error) {
+	src := sc.src
+	n := len(src)
 	begin := sc.pos
+	pos := begin
 	isFloat := false
-	for !sc.eof() && sc.peek() >= '0' && sc.peek() <= '9' {
-		sc.advance()
+	for pos < n && src[pos] >= '0' && src[pos] <= '9' {
+		pos++
 	}
-	if !sc.eof() && sc.peek() == '.' && sc.peekAt(1) >= '0' && sc.peekAt(1) <= '9' {
+	if pos+1 < n && src[pos] == '.' && src[pos+1] >= '0' && src[pos+1] <= '9' {
 		isFloat = true
-		sc.advance()
-		for !sc.eof() && sc.peek() >= '0' && sc.peek() <= '9' {
-			sc.advance()
+		pos++
+		for pos < n && src[pos] >= '0' && src[pos] <= '9' {
+			pos++
 		}
 	}
-	raw := sc.src[begin:sc.pos]
-	if !sc.eof() {
-		r, _ := utf8.DecodeRuneInString(sc.src[sc.pos:])
-		if unicode.IsLetter(r) || r == '_' {
-			return Token{}, &LexError{Pos: sc.here(), Msg: fmt.Sprintf("unexpected suffix on number %s", raw)}
+	sc.col += pos - begin
+	sc.pos = pos
+	raw := src[begin:pos]
+	if pos < n {
+		next := src[pos]
+		if next < utf8.RuneSelf {
+			if charClass[next]&ccIdentStart != 0 {
+				return Token{}, &LexError{Pos: sc.here(), Msg: fmt.Sprintf("unexpected suffix on number %s", raw)}
+			}
+		} else {
+			r, _ := utf8.DecodeRuneInString(src[pos:])
+			if unicode.IsLetter(r) || r == '_' {
+				return Token{}, &LexError{Pos: sc.here(), Msg: fmt.Sprintf("unexpected suffix on number %s", raw)}
+			}
 		}
 	}
 	if isFloat {
@@ -336,12 +555,8 @@ func (sc *scanner) scanNumber(start ast.Pos) (Token, error) {
 func (sc *scanner) scanOp(p ast.Pos) (Token, error) {
 	ch := sc.advance()
 	next := byte(0)
-	if !sc.eof() {
-		next = sc.peek()
-	}
-	two := func(k Kind, v string) Token {
-		sc.advance()
-		return Token{Kind: k, Val: v, Pos: p}
+	if sc.pos < len(sc.src) {
+		next = sc.src[sc.pos]
 	}
 	switch ch {
 	case '(':
@@ -372,45 +587,54 @@ func (sc *scanner) scanOp(p ast.Pos) (Token, error) {
 		return Token{PERCENT, "%", p}, nil
 	case '.':
 		if next == '.' {
-			return two(DOTDOT, ".."), nil
+			sc.advance()
+			return Token{DOTDOT, "..", p}, nil
 		}
 		return Token{DOT, ".", p}, nil
 	case '-':
 		if next == '>' {
-			return two(ARROW, "->"), nil
+			sc.advance()
+			return Token{ARROW, "->", p}, nil
 		}
 		return Token{MINUS, "-", p}, nil
 	case '=':
 		if next == '=' {
-			return two(EQ, "=="), nil
+			sc.advance()
+			return Token{EQ, "==", p}, nil
 		}
 		if next == '>' {
-			return two(FATARROW, "=>"), nil
+			sc.advance()
+			return Token{FATARROW, "=>", p}, nil
 		}
 		return Token{ASSIGN, "=", p}, nil
 	case '!':
 		if next == '=' {
-			return two(NEQ, "!="), nil
+			sc.advance()
+			return Token{NEQ, "!=", p}, nil
 		}
 		return Token{BANG, "!", p}, nil
 	case '<':
 		if next == '=' {
-			return two(LTE, "<="), nil
+			sc.advance()
+			return Token{LTE, "<=", p}, nil
 		}
 		return Token{LT, "<", p}, nil
 	case '>':
 		if next == '=' {
-			return two(GTE, ">="), nil
+			sc.advance()
+			return Token{GTE, ">=", p}, nil
 		}
 		return Token{GT, ">", p}, nil
 	case '|':
 		if next == '|' {
-			return two(OR, "||"), nil
+			sc.advance()
+			return Token{OR, "||", p}, nil
 		}
 		return Token{PIPE, "|", p}, nil
 	case '&':
 		if next == '&' {
-			return two(AND, "&&"), nil
+			sc.advance()
+			return Token{AND, "&&", p}, nil
 		}
 		return Token{}, &LexError{Pos: p, Msg: "single '&' is not supported; Probatio Ire has no raw pointers (use '&&' for logical AND)"}
 	default:

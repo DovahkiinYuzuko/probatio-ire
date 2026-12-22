@@ -96,4 +96,93 @@ func TestIntervalExactInt64Boundaries(t *testing.T) {
 	if !interval.SatisfiesType(interval.Const(3), gapUnion) {
 		t.Fatalf("singleton [3, 3] should satisfy union 1 | 3")
 	}
+	if interval.SatisfiesType(interval.TopInt64(), gapUnion) {
+		t.Fatalf("TopInt64 must not satisfy finite union")
+	}
+}
+
+func TestIntervalInt64FastPathAndFallbackBoundaries(t *testing.T) {
+	// Neg straddling MinInt64
+	r, st := interval.Neg(interval.Range(math.MinInt64, 5))
+	if st != interval.StatusRuntimeChecked || !r.Equal(interval.Range(-5, math.MaxInt64)) {
+		t.Fatalf("Neg([MinInt64, 5]) = (%s, %s)", r, st)
+	}
+	// Sub with y == MinInt64
+	_, st = interval.Sub(interval.Const(0), interval.Const(math.MinInt64))
+	if st != interval.StatusAlwaysOverflow {
+		t.Fatalf("Sub(0, MinInt64) expected ALWAYS_OVERFLOW, got %s", st)
+	}
+	r, st = interval.Sub(interval.Const(-1), interval.Const(math.MinInt64))
+	if st != interval.StatusProved || !r.Equal(interval.Const(math.MaxInt64)) {
+		t.Fatalf("Sub(-1, MinInt64) = (%s, %s)", r, st)
+	}
+	r, st = interval.Sub(interval.Const(math.MinInt64), interval.Const(math.MinInt64))
+	if st != interval.StatusProved || !r.Equal(interval.Const(0)) {
+		t.Fatalf("Sub(MinInt64, MinInt64) = (%s, %s)", r, st)
+	}
+	// Mul 128-bit overflow & straddling
+	_, st = interval.Mul(interval.Const(math.MinInt64), interval.Const(math.MinInt64))
+	if st != interval.StatusAlwaysOverflow {
+		t.Fatalf("Mul(MinInt64, MinInt64) expected ALWAYS_OVERFLOW, got %s", st)
+	}
+	r, st = interval.Mul(interval.Range(-1<<40, 1<<40), interval.Range(-1<<40, 1<<40))
+	if st != interval.StatusRuntimeChecked || !r.Equal(interval.TopInt64()) {
+		t.Fatalf("Mul straddling 2^80 = (%s, %s)", r, st)
+	}
+	// Div (MinInt64, -1) soundness corners
+	r, st = interval.Div(interval.Range(math.MinInt64, -2), interval.Range(-2, -1))
+	if st != interval.StatusRuntimeChecked || !r.Equal(interval.Range(1, math.MaxInt64)) {
+		t.Fatalf("Div([MinInt64, -2], [-2, -1]) = (%s, %s), want ([1, MaxInt64], RUNTIME_CHECKED)", r, st)
+	}
+	r, st = interval.Div(interval.Range(math.MinInt64, math.MinInt64), interval.Range(-1, 1))
+	if st != interval.StatusRuntimeChecked || !r.Equal(interval.TopInt64()) {
+		t.Fatalf("Div([MinInt64, MinInt64], [-1, 1]) = (%s, %s), want (TopInt64, RUNTIME_CHECKED)", r, st)
+	}
+	// Mod with MinInt64 divisor
+	r, st = interval.Mod(interval.Range(math.MinInt64, 0), interval.Const(math.MinInt64))
+	if st != interval.StatusProved || !r.Equal(interval.Range(math.MinInt64+1, 0)) {
+		t.Fatalf("Mod([MinInt64, 0], [MinInt64, MinInt64]) = (%s, %s)", r, st)
+	}
+	// NarrowCompare at MinInt64 / MaxInt64 boundaries
+	tl, tr, fl, fr := interval.NarrowCompare("<", interval.Const(math.MaxInt64), interval.TopInt64())
+	if !tl.Bottom || !tr.Bottom || !fl.Equal(interval.Const(math.MaxInt64)) || !fr.Equal(interval.TopInt64()) {
+		t.Fatalf("NarrowCompare(<, MaxInt64, Top) = (%s, %s, %s, %s)", tl, tr, fl, fr)
+	}
+	tl, tr, fl, fr = interval.NarrowCompare("!=", interval.Range(0, math.MaxInt64), interval.Const(math.MaxInt64))
+	if !tl.Equal(interval.Range(0, math.MaxInt64-1)) || !tr.Equal(interval.Const(math.MaxInt64)) || !fl.Equal(interval.Const(math.MaxInt64)) || !fr.Equal(interval.Const(math.MaxInt64)) {
+		t.Fatalf("NarrowCompare(!=, [0, MaxInt64], MaxInt64) = (%s, %s, %s, %s)", tl, tr, fl, fr)
+	}
+	// BigRange out-of-int64 fallback + ContainsInt64
+	huge := new(big.Int).Lsh(big.NewInt(1), 80)
+	negHuge := new(big.Int).Neg(huge)
+	bigIV := interval.BigRange(negHuge, huge)
+	if bigIV.FitsInt64() || !bigIV.ContainsInt64(0) || !bigIV.ContainsInt64(math.MinInt64) || !bigIV.ContainsInt64(math.MaxInt64) {
+		t.Fatalf("BigRange ContainsInt64 failed for %s", bigIV)
+	}
+	// Widen sort.Search boundary checks
+	th := interval.SortUniqueThresholds([]*big.Int{big.NewInt(-10), big.NewInt(0), big.NewInt(10), big.NewInt(100)})
+	if w := interval.Widen(interval.Range(0, 5), interval.Range(-1, 10), th); !w.Equal(interval.Range(-10, 10)) {
+		t.Fatalf("Widen exact/below threshold got %s, want [-10, 10]", w)
+	}
+	if w := interval.Widen(interval.Range(0, 5), interval.Range(-100, 101), th); !w.Equal(interval.TopInt64()) {
+		t.Fatalf("Widen beyond thresholds got %s, want TopInt64", w)
+	}
+}
+
+func BenchmarkIntervalOps(b *testing.B) {
+	a := interval.Range(-1000, 5000)
+	c := interval.Range(1, 100)
+	th := interval.SortUniqueThresholds([]*big.Int{
+		big.NewInt(-10000), big.NewInt(-100), big.NewInt(0), big.NewInt(100), big.NewInt(10000),
+	})
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		r1, _ := interval.Add(a, c)
+		r2, _ := interval.Sub(r1, c)
+		r3, _ := interval.Mul(r2, interval.Range(-2, 3))
+		r4, _ := interval.Div(r3, c)
+		r5, _ := interval.Mod(r4, c)
+		_ = interval.Widen(a, r5, th)
+	}
 }

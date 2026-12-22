@@ -1,7 +1,6 @@
 package driver
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"io/fs"
@@ -9,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 
@@ -87,12 +85,20 @@ type CompileOptions struct {
 
 // CheckBaselineManifest verifies cp against baselinePath using the monotonic non-relaxation lock.
 func CheckBaselineManifest(cp *checker.CheckedProgram, baselinePath string) []diag.Diagnostic {
+	_, ds := CheckBaselineManifestBuild(cp, baselinePath)
+	return ds
+}
+
+// CheckBaselineManifestBuild verifies cp against baselinePath using the monotonic
+// non-relaxation lock and returns the built current manifest (when baselinePath is set)
+// so callers can reuse it without invoking manifest.Build a second time.
+func CheckBaselineManifestBuild(cp *checker.CheckedProgram, baselinePath string) (*manifest.Manifest, []diag.Diagnostic) {
 	if strings.TrimSpace(baselinePath) == "" {
-		return nil
+		return nil, nil
 	}
 	oldM, err := manifest.LoadJSON(baselinePath)
 	if err != nil {
-		return []diag.Diagnostic{{
+		return nil, []diag.Diagnostic{{
 			File:            baselinePath,
 			Code:            "E_BASELINE_MANIFEST",
 			Rule:            "monotonic_contract_lock",
@@ -105,7 +111,7 @@ func CheckBaselineManifest(cp *checker.CheckedProgram, baselinePath string) []di
 	curM := manifest.Build(cp)
 	res := manifest.CheckMonotonicLock(oldM, curM)
 	if res.Allowed {
-		return nil
+		return curM, nil
 	}
 	out := make([]diag.Diagnostic, 0, len(res.Violations))
 	for _, v := range res.Violations {
@@ -119,7 +125,53 @@ func CheckBaselineManifest(cp *checker.CheckedProgram, baselinePath string) []di
 			DoNotWorkaround: true,
 		})
 	}
-	return out
+	return nil, out
+}
+
+func prepareModuleWithOptions(target string, opts CompileOptions, requireMain bool) (map[string][]byte, []diag.Diagnostic) {
+	cp, ds := Check(target)
+	if len(ds) > 0 {
+		return nil, ds
+	}
+	prebuiltM, bds := CheckBaselineManifestBuild(cp, opts.BaselineManifest)
+	if len(bds) > 0 {
+		return nil, bds
+	}
+	if opts.ProofLock != "" {
+		if _, err := smt.ApplyProofLockWithPolicy(cp, opts.ProofLock, opts.ProofLockPolicy); err != nil {
+			return nil, []diag.Diagnostic{{
+				Code:     "E_PROOF_LOCK",
+				Rule:     "proof_lock",
+				Category: diag.CatCodeFix,
+				Message:  err.Error(),
+				Hint:     "Regenerate proof.lock.json using `probatio-ire prove --solver <z3> --proof-lock-out proof.lock.json <path>`.",
+			}}
+		}
+	}
+	if requireMain {
+		if _, hasMain := cp.Funcs["main"]; !hasMain {
+			return nil, []diag.Diagnostic{{
+				Code:     "PIRE501",
+				Rule:     "missing_entry",
+				Category: diag.CatCodeFix,
+				Symbol:   "main",
+				Message:  "build requires a `flow main()` entrypoint",
+				Hint:     "Add `entry flow main() { ... }` or `flow main() -> Result<Unit, Error> { ... }`.",
+			}}
+		}
+	}
+	files, err := codegen.EmitModuleWithManifest(cp, generatedModulePath, prebuiltM)
+	if err != nil {
+		return nil, []diag.Diagnostic{{
+			Code:            "PIRE901",
+			Rule:            "go_codegen",
+			Category:        diag.CatInternalCompilerError,
+			Message:         "failed to emit Go module: " + err.Error(),
+			Hint:            "This is a Probatio Ire compiler bug. Do not rewrite valid .ire code to work around it.",
+			DoNotWorkaround: true,
+		}}
+	}
+	return files, nil
 }
 
 // EmitModuleWithProofLockPolicy parses, checks, optionally verifies proofLock against
@@ -134,36 +186,7 @@ func EmitModuleWithProofLockPolicy(target, proofLock string, policy smt.ProofLoc
 // EmitModuleWithOptions parses, checks, enforces BaselineManifest if set, optionally
 // verifies ProofLock against ProofLockPolicy, and emits the Go module files.
 func EmitModuleWithOptions(target string, opts CompileOptions) (map[string][]byte, []diag.Diagnostic) {
-	cp, ds := Check(target)
-	if len(ds) > 0 {
-		return nil, ds
-	}
-	if bds := CheckBaselineManifest(cp, opts.BaselineManifest); len(bds) > 0 {
-		return nil, bds
-	}
-	if opts.ProofLock != "" {
-		if _, err := smt.ApplyProofLockWithPolicy(cp, opts.ProofLock, opts.ProofLockPolicy); err != nil {
-			return nil, []diag.Diagnostic{{
-				Code:     "E_PROOF_LOCK",
-				Rule:     "proof_lock",
-				Category: diag.CatCodeFix,
-				Message:  err.Error(),
-				Hint:     "Regenerate proof.lock.json using `probatio-ire prove --solver <z3> --proof-lock-out proof.lock.json <path>`.",
-			}}
-		}
-	}
-	files, err := codegen.EmitModule(cp, generatedModulePath)
-	if err != nil {
-		return nil, []diag.Diagnostic{{
-			Code:            "PIRE901",
-			Rule:            "go_codegen",
-			Category:        diag.CatInternalCompilerError,
-			Message:         "failed to emit Go module: " + err.Error(),
-			Hint:            "This is a Probatio Ire compiler bug. Do not rewrite valid .ire code to work around it.",
-			DoNotWorkaround: true,
-		}}
-	}
-	return files, nil
+	return prepareModuleWithOptions(target, opts, false)
 }
 
 // EmitGoWithOptions compiles target to formatted main.go source with CompileOptions.
@@ -239,46 +262,12 @@ func BuildWithProofLockPolicy(target, outBin, proofLock string, policy smt.Proof
 	})
 }
 
-// BuildWithOptions compiles target into outBin with CompileOptions (including baseline manifest check).
+// BuildWithOptions compiles target into outBin with CompileOptions (including baseline manifest check),
+// reusing the content-addressed binary cache when enabled.
 func BuildWithOptions(target, outBin string, opts CompileOptions) []diag.Diagnostic {
-	cp, ds := Check(target)
+	files, ds := prepareModuleWithOptions(target, opts, true)
 	if len(ds) > 0 {
 		return ds
-	}
-	if bds := CheckBaselineManifest(cp, opts.BaselineManifest); len(bds) > 0 {
-		return bds
-	}
-	if opts.ProofLock != "" {
-		if _, err := smt.ApplyProofLockWithPolicy(cp, opts.ProofLock, opts.ProofLockPolicy); err != nil {
-			return []diag.Diagnostic{{
-				Code:     "E_PROOF_LOCK",
-				Rule:     "proof_lock",
-				Category: diag.CatCodeFix,
-				Message:  err.Error(),
-				Hint:     "Regenerate proof.lock.json using `probatio-ire prove --solver <z3> --proof-lock-out proof.lock.json <path>`.",
-			}}
-		}
-	}
-	if _, hasMain := cp.Funcs["main"]; !hasMain {
-		return []diag.Diagnostic{{
-			Code:     "PIRE501",
-			Rule:     "missing_entry",
-			Category: diag.CatCodeFix,
-			Symbol:   "main",
-			Message:  "build requires a `flow main()` entrypoint",
-			Hint:     "Add `entry flow main() { ... }` or `flow main() -> Result<Unit, Error> { ... }`.",
-		}}
-	}
-	files, err := codegen.EmitModule(cp, generatedModulePath)
-	if err != nil {
-		return []diag.Diagnostic{{
-			Code:            "PIRE901",
-			Rule:            "go_codegen",
-			Category:        diag.CatInternalCompilerError,
-			Message:         "failed to emit Go source: " + err.Error(),
-			Hint:            "This is a Probatio Ire compiler bug. Do not rewrite valid .ire code to work around it.",
-			DoNotWorkaround: true,
-		}}
 	}
 
 	absOut, err := filepath.Abs(outBin)
@@ -299,46 +288,20 @@ func BuildWithOptions(target, outBin string, opts CompileOptions) []diag.Diagnos
 		}}
 	}
 
-	tmpDir, err := os.MkdirTemp("", "probatio-ire-build-*")
-	if err != nil {
-		return []diag.Diagnostic{{
-			Code:            "PIRE902",
-			Rule:            "build_env",
-			Category:        diag.CatInternalCompilerError,
-			Message:         "failed to create temp build directory: " + err.Error(),
-			DoNotWorkaround: true,
-		}}
+	if _, enabled := resolveBinaryCacheDir(); !enabled {
+		return compileGeneratedModuleTo(files, absOut)
 	}
-	defer os.RemoveAll(tmpDir)
-
-	if err := writeBuildModule(tmpDir, files); err != nil {
-		return []diag.Diagnostic{{
-			Code:            "PIRE902",
-			Rule:            "build_env",
-			Category:        diag.CatInternalCompilerError,
-			Message:         "failed to stage generated Go module: " + err.Error(),
-			DoNotWorkaround: true,
-		}}
+	cachedBin, cleanup, ds := ensureCachedBinary(files)
+	if len(ds) > 0 {
+		return ds
 	}
-
-	cmd := exec.Command("go", "build", "-o", absOut, ".")
-	cmd.Dir = tmpDir
-	var combined bytes.Buffer
-	cmd.Stdout = &combined
-	cmd.Stderr = &combined
-	if err := cmd.Run(); err != nil {
-		outStr := strings.TrimSpace(combined.String())
-		msg := "generated Go code failed to compile"
-		if outStr != "" {
-			msg += ":\n" + outStr
-		}
+	defer cleanup()
+	if err := copyBinaryAtomic(cachedBin, absOut); err != nil {
 		return []diag.Diagnostic{{
-			Code:            "PIRE900",
-			Rule:            "go_codegen",
-			Category:        diag.CatInternalCompilerError,
-			Message:         msg,
-			Hint:            "Probatio Ire type-checking succeeded but the Go backend rejected emitted code. This is a compiler or extern signature mismatch bug—do not apply workarounds to valid .ire logic.",
-			DoNotWorkaround: true,
+			Code:     "PIRE502",
+			Rule:     "io_error",
+			Category: diag.CatCodeFix,
+			Message:  "failed to write output binary: " + err.Error(),
 		}}
 	}
 	return nil
@@ -367,32 +330,22 @@ func Run(target string, dryRun bool, traceLock string, userArgs []string, stdout
 	}, stdout, stderr)
 }
 
-// RunWithOptions builds target and runs it with the full set of runtime flags.
+// RunWithOptions builds target (reusing the content-addressed binary cache when enabled)
+// and runs it with the full set of runtime flags.
 func RunWithOptions(target string, opts RunOptions, stdout, stderr io.Writer) (int, []diag.Diagnostic) {
-	tmpDir, err := os.MkdirTemp("", "probatio-ire-run-*")
-	if err != nil {
-		return 1, []diag.Diagnostic{{
-			Code:            "PIRE902",
-			Rule:            "build_env",
-			Category:        diag.CatInternalCompilerError,
-			Message:         "failed to create temp run directory: " + err.Error(),
-			DoNotWorkaround: true,
-		}}
-	}
-	defer os.RemoveAll(tmpDir)
-
-	binName := "probatio-ire-app"
-	if runtime.GOOS == "windows" {
-		binName += ".exe"
-	}
-	binPath := filepath.Join(tmpDir, binName)
-	if ds := BuildWithOptions(target, binPath, CompileOptions{
+	files, ds := prepareModuleWithOptions(target, CompileOptions{
 		ProofLock:        opts.ProofLock,
 		ProofLockPolicy:  opts.ProofLockPolicy,
 		BaselineManifest: opts.BaselineManifest,
-	}); len(ds) > 0 {
+	}, true)
+	if len(ds) > 0 {
 		return 1, ds
 	}
+	binPath, cleanup, ds := ensureCachedBinary(files)
+	if len(ds) > 0 {
+		return 1, ds
+	}
+	defer cleanup()
 
 	var args []string
 	if opts.DryRun || opts.PlanOut != "" {
@@ -635,8 +588,7 @@ func validateNode(node *rt.JsonNode, t *types.Type, label string) string {
 }
 
 func writeBuildModule(dir string, files map[string][]byte) error {
-	goMod := "module probatio-ire-app\n\ngo 1.27\n"
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(generatedGoModContent), 0644); err != nil {
 		return err
 	}
 	for rel, content := range files {

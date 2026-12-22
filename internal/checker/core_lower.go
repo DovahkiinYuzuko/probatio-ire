@@ -36,37 +36,42 @@ func BuildCoreProgram(cp *CheckedProgram) *CoreProgram {
 	}
 	out.FuncOrder = order
 	for _, name := range order {
-		fi := cp.Funcs[name]
-		if fi == nil || fi.Decl == nil {
-			continue
+		if cf := lowerSingleCoreFunc(cp, name, cp.Funcs[name]); cf != nil {
+			out.Funcs[name] = cf
 		}
-		l := &coreLowerer{cp: cp}
-		cf := &CoreFunc{
-			Name:     name,
-			IsFlow:   fi.Decl.IsFlow,
-			Return:   fi.Return,
-			Reads:    append([]string(nil), fi.Reads...),
-			Writes:   append([]string(nil), fi.Writes...),
-			Requires: append([]string(nil), fi.Requires...),
-			Consumes: append([]string(nil), fi.Consumes...),
-			Produces: append([]string(nil), fi.Produces...),
-		}
-		for i := range fi.Decl.Params {
-			p := &fi.Decl.Params[i]
-			var pt *types.Type
-			if i < len(fi.Params) {
-				pt = fi.Params[i]
-			}
-			cf.Params = append(cf.Params, CoreParam{
-				Name:  p.Name,
-				SymID: cp.DeclSymID[p],
-				Type:  pt,
-			})
-		}
-		cf.Body = l.lowerBlock(fi.Decl.Body)
-		out.Funcs[name] = cf
 	}
 	return out
+}
+
+func lowerSingleCoreFunc(cp *CheckedProgram, name string, fi *FuncInfo) *CoreFunc {
+	if fi == nil || fi.Decl == nil {
+		return nil
+	}
+	l := &coreLowerer{cp: cp}
+	cf := &CoreFunc{
+		Name:     name,
+		IsFlow:   fi.Decl.IsFlow,
+		Return:   fi.Return,
+		Reads:    append([]string(nil), fi.Reads...),
+		Writes:   append([]string(nil), fi.Writes...),
+		Requires: append([]string(nil), fi.Requires...),
+		Consumes: append([]string(nil), fi.Consumes...),
+		Produces: append([]string(nil), fi.Produces...),
+	}
+	for i := range fi.Decl.Params {
+		p := &fi.Decl.Params[i]
+		var pt *types.Type
+		if i < len(fi.Params) {
+			pt = fi.Params[i]
+		}
+		cf.Params = append(cf.Params, CoreParam{
+			Name:  p.Name,
+			SymID: cp.DeclSymID[p],
+			Type:  pt,
+		})
+	}
+	cf.Body = l.lowerBlock(fi.Decl.Body)
+	return cf
 }
 
 func (l *coreLowerer) exprType(e ast.Expr) *types.Type {

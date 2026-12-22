@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 
 	"probatio-ire/internal/ast"
 	"probatio-ire/internal/checker"
@@ -27,34 +29,135 @@ type TagProofResult struct {
 	Detail         string            `json:"detail,omitempty"`
 }
 
+type tagProofTask struct {
+	fi       *checker.FuncInfo
+	td       *ast.TagDecl
+	prodRef  string
+	predText string
+}
+
+func collectFlowTagProofTasks(cp *checker.CheckedProgram, fi *checker.FuncInfo) []tagProofTask {
+	if cp == nil || fi == nil || fi.Decl == nil || !fi.Decl.IsFlow || cp.Core == nil || cp.Core.Funcs[fi.Decl.Name] == nil {
+		return nil
+	}
+	var tasks []tagProofTask
+	for _, prod := range fi.Produces {
+		base := checker.TagBaseName(prod)
+		td := cp.TagDecls[base]
+		if td == nil || td.Proves == nil {
+			continue
+		}
+		predText := cp.TagProvesText[base]
+		if predText == "" {
+			predText = ast.FormatExpr(td.Proves)
+		}
+		tasks = append(tasks, tagProofTask{
+			fi:       fi,
+			td:       td,
+			prodRef:  prod,
+			predText: predText,
+		})
+	}
+	return tasks
+}
+
+// CheckFlowTagProofs evaluates `proves (<expr>)` contracts for a single flow
+// producing predicate-carrying tags.
+func CheckFlowTagProofs(ctx context.Context, cp *checker.CheckedProgram, flowName, solverBin string) []TagProofResult {
+	if cp == nil {
+		return nil
+	}
+	tasks := collectFlowTagProofTasks(cp, cp.Funcs[flowName])
+	if len(tasks) == 0 {
+		return nil
+	}
+	out := make([]TagProofResult, len(tasks))
+	for i, tk := range tasks {
+		out[i] = checkOneFlowTagProof(ctx, cp, tk.fi, tk.td, tk.prodRef, tk.predText, solverBin)
+	}
+	return out
+}
+
+// CheckFlowTagProofsAllProved reports whether flowName produces at least one
+// predicate-carrying tag and every one of them verifies as PROVED, short-circuiting
+// on the first non-PROVED obligation.
+func CheckFlowTagProofsAllProved(ctx context.Context, cp *checker.CheckedProgram, flowName, solverBin string) bool {
+	if cp == nil {
+		return false
+	}
+	tasks := collectFlowTagProofTasks(cp, cp.Funcs[flowName])
+	if len(tasks) == 0 {
+		return false
+	}
+	for _, tk := range tasks {
+		res := checkOneFlowTagProof(ctx, cp, tk.fi, tk.td, tk.prodRef, tk.predText, solverBin)
+		if res.Status != "PROVED" {
+			return false
+		}
+	}
+	return true
+}
+
 // CheckTagProofs evaluates `proves (<expr>)` contracts for every flow producing a
 // predicate-carrying tag. It runs a lightweight sound symbolic path discharger
 // first and, when solverBin is non-empty, sends unresolved obligations to the
-// external SMT-LIB2 solver in QF_BV.
+// external SMT-LIB2 solver in QF_BV (in parallel across a bounded worker pool,
+// preserving deterministic declaration order).
 func CheckTagProofs(ctx context.Context, cp *checker.CheckedProgram, solverBin string) []TagProofResult {
-	var out []TagProofResult
 	if cp == nil {
+		return nil
+	}
+	var tasks []tagProofTask
+	for _, fname := range cp.FuncOrder {
+		tasks = append(tasks, collectFlowTagProofTasks(cp, cp.Funcs[fname])...)
+	}
+	if len(tasks) == 0 {
+		return nil
+	}
+	out := make([]TagProofResult, len(tasks))
+	if solverBin == "" || len(tasks) == 1 {
+		for i, tk := range tasks {
+			out[i] = checkOneFlowTagProof(ctx, cp, tk.fi, tk.td, tk.prodRef, tk.predText, solverBin)
+		}
 		return out
 	}
-	for _, fname := range cp.FuncOrder {
-		fi := cp.Funcs[fname]
-		if fi == nil || !fi.Decl.IsFlow || cp.Core == nil || cp.Core.Funcs[fname] == nil {
-			continue
-		}
-		for _, prod := range fi.Produces {
-			base := checker.TagBaseName(prod)
-			td := cp.TagDecls[base]
-			if td == nil || td.Proves == nil {
-				continue
-			}
-			predText := cp.TagProvesText[base]
-			if predText == "" {
-				predText = ast.FormatExpr(td.Proves)
-			}
-			res := checkOneFlowTagProof(ctx, cp, fi, td, prod, predText, solverBin)
-			out = append(out, res)
-		}
+
+	_, _, _ = resolveSolverMetadata(solverBin)
+	workers := runtime.GOMAXPROCS(0)
+	if workers < 1 {
+		workers = 1
 	}
+	if len(tasks) < workers {
+		workers = len(tasks)
+	}
+	if !HasSolverPool(ctx, solverBin) {
+		pool := NewSolverPool(solverBin, workers)
+		defer pool.Close()
+		ctx = WithSolverPool(ctx, pool)
+	}
+	if workers == 1 {
+		for i, tk := range tasks {
+			out[i] = checkOneFlowTagProof(ctx, cp, tk.fi, tk.td, tk.prodRef, tk.predText, solverBin)
+		}
+		return out
+	}
+	jobs := make(chan int, len(tasks))
+	for i := range tasks {
+		jobs <- i
+	}
+	close(jobs)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for w := 0; w < workers; w++ {
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				tk := tasks[idx]
+				out[idx] = checkOneFlowTagProof(ctx, cp, tk.fi, tk.td, tk.prodRef, tk.predText, solverBin)
+			}
+		}()
+	}
+	wg.Wait()
 	return out
 }
 

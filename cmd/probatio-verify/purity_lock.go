@@ -5,11 +5,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/build"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
+	"strconv"
 	"strings"
+	"sync"
 
 	"probatio-ire/puritycore"
 	"probatio-ire/runtime/rt"
@@ -454,7 +459,29 @@ func loadWaiversStrict(path string) (map[string][]verifyWaiverEntry, error) {
 	return out, nil
 }
 
+var (
+	goEnvBatchMu    sync.RWMutex
+	goEnvBatchCache = make(map[string]map[string]string)
+)
+
+func goEnvBatchCacheKey() string {
+	return strings.Join([]string{
+		os.Getenv("GOROOT"),
+		os.Getenv("GOOS"),
+		os.Getenv("GOARCH"),
+		os.Getenv("GOENV"),
+		os.Getenv("PATH"),
+	}, "\x00")
+}
+
 func currentGoEnvBatchInDir(dir string) map[string]string {
+	ck := goEnvBatchCacheKey()
+	goEnvBatchMu.RLock()
+	cached, ok := goEnvBatchCache[ck]
+	goEnvBatchMu.RUnlock()
+	if ok {
+		return cached
+	}
 	cmd := exec.Command("go", "env", "-json", "GOVERSION", "GOOS", "GOARCH", "GOROOT")
 	if dir != "" {
 		cmd.Dir = dir
@@ -467,6 +494,11 @@ func currentGoEnvBatchInDir(dir string) map[string]string {
 	var vals map[string]string
 	if err := json.Unmarshal(out, &vals); err != nil {
 		return nil
+	}
+	if strings.TrimSpace(vals["GOROOT"]) != "" {
+		goEnvBatchMu.Lock()
+		goEnvBatchCache[ck] = vals
+		goEnvBatchMu.Unlock()
 	}
 	return vals
 }
@@ -504,14 +536,9 @@ func hashStdlibDirContext(dir string, bctx build.Context) (map[string]string, bo
 	return puritycore.HashPackageDirContext(dir, bctx)
 }
 
-func verifyDigestMapMatches(goRoot, goos, goarch, pkgPath string, want map[string]string) error {
+func compareDigestMaps(pkgPath string, gotFiles map[string]string, hasSyso bool, want map[string]string) error {
 	if len(want) == 0 {
 		return fmt.Errorf("package %q has empty files digest map", pkgPath)
-	}
-	dir := filepath.Join(goRoot, "src", filepath.FromSlash(pkgPath))
-	gotFiles, hasSyso, err := hashStdlibDirContext(dir, newStdlibBuildContext(goRoot, goos, goarch))
-	if err != nil {
-		return fmt.Errorf("cannot read GOROOT source for %q: %v", pkgPath, err)
 	}
 	if hasSyso {
 		return fmt.Errorf("package %q contains forbidden precompiled .syso file", pkgPath)
@@ -526,6 +553,150 @@ func verifyDigestMapMatches(goRoot, goos, goarch, pkgPath string, want map[strin
 		}
 	}
 	return nil
+}
+
+func verifyDigestMapMatches(goRoot, goos, goarch, pkgPath string, want map[string]string) error {
+	if len(want) == 0 {
+		return fmt.Errorf("package %q has empty files digest map", pkgPath)
+	}
+	dir := filepath.Join(goRoot, "src", filepath.FromSlash(pkgPath))
+	gotFiles, hasSyso, err := hashStdlibDirContext(dir, newStdlibBuildContext(goRoot, goos, goarch))
+	if err != nil {
+		return fmt.Errorf("cannot read GOROOT source for %q: %v", pkgPath, err)
+	}
+	return compareDigestMaps(pkgPath, gotFiles, hasSyso, want)
+}
+
+func stdlibPackageImports(goRoot, goos, goarch, pkgPath string) []string {
+	dir := filepath.Join(goRoot, "src", filepath.FromSlash(pkgPath))
+	bctx := newStdlibBuildContext(goRoot, goos, goarch)
+	bp, err := bctx.ImportDir(dir, 0)
+	var imps []string
+	if err == nil {
+		imps = append(imps, bp.Imports...)
+	} else {
+		entries, rerr := os.ReadDir(dir)
+		if rerr != nil {
+			return nil
+		}
+		fset := token.NewFileSet()
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
+				continue
+			}
+			matched, merr := bctx.MatchFile(dir, e.Name())
+			if merr != nil || !matched {
+				continue
+			}
+			af, perr := parser.ParseFile(fset, filepath.Join(dir, e.Name()), nil, parser.ImportsOnly)
+			if perr != nil {
+				continue
+			}
+			for _, imp := range af.Imports {
+				if imp == nil || imp.Path == nil {
+					continue
+				}
+				if p, uerr := strconv.Unquote(imp.Path.Value); uerr == nil && p != "" {
+					imps = append(imps, p)
+				}
+			}
+		}
+	}
+	if len(imps) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(imps))
+	out := make([]string, 0, len(imps))
+	for _, p := range imps {
+		if p == "" || p == "unsafe" || p == "C" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// verifyLockClosureForPkg verifies SHA-256 digests in v.purityLock for goPkg,
+// its transitive AST import closure (restricted to packages present in the lockfile),
+// and any extraDeps reported by Rechecker, reusing Rechecker's in-memory hashes first.
+func (v *verifier) verifyLockClosureForPkg(goPkg string, extraDeps []string) bool {
+	if v.purityLock == nil {
+		return false
+	}
+	if v.verifiedLockPkgs == nil {
+		v.verifiedLockPkgs = make(map[string]bool)
+	}
+	queue := make([]string, 0, 1+len(extraDeps))
+	inQueue := make(map[string]bool, 1+len(extraDeps))
+	enqueue := func(p string) {
+		if p == "" || p == "unsafe" || p == "C" || inQueue[p] || v.verifiedLockPkgs[p] {
+			return
+		}
+		inQueue[p] = true
+		queue = append(queue, p)
+	}
+	enqueue(goPkg)
+	for _, d := range extraDeps {
+		enqueue(d)
+	}
+	allOK := true
+	for len(queue) > 0 {
+		pkgPath := queue[0]
+		queue = queue[1:]
+		if v.verifiedLockPkgs[pkgPath] {
+			continue
+		}
+		var want map[string]string
+		isDepOnly := false
+		if pe, ok := v.purityLock.Packages[pkgPath]; ok && pe != nil {
+			want = pe.Files
+		} else if df, ok := v.purityLock.DepFiles[pkgPath]; ok {
+			want = df
+			isDepOnly = true
+		} else {
+			continue
+		}
+		var verr error
+		if v.rechecker != nil {
+			if gotFiles, hasSyso, ok := v.rechecker.packageFiles(pkgPath); ok {
+				verr = compareDigestMaps(pkgPath, gotFiles, hasSyso, want)
+			} else {
+				verr = verifyDigestMapMatches(v.goRoot, v.goos, v.goarch, pkgPath, want)
+			}
+		} else {
+			verr = verifyDigestMapMatches(v.goRoot, v.goos, v.goarch, pkgPath, want)
+		}
+		if verr != nil {
+			if isDepOnly {
+				v.addFail("PURITY_LOCK_MISMATCH", v.purityLockPath, "transitive dependency %v", verr)
+			} else {
+				v.addFail("PURITY_LOCK_MISMATCH", v.purityLockPath, "%v", verr)
+			}
+			allOK = false
+		}
+		v.verifiedLockPkgs[pkgPath] = true
+
+		var imps []string
+		if v.rechecker != nil {
+			if loadedImps, ok := v.rechecker.packageASTImports(pkgPath); ok {
+				imps = loadedImps
+			} else {
+				imps = stdlibPackageImports(v.goRoot, v.goos, v.goarch, pkgPath)
+			}
+		} else {
+			imps = stdlibPackageImports(v.goRoot, v.goos, v.goarch, pkgPath)
+		}
+		for _, imp := range imps {
+			if _, ok := v.purityLock.Packages[imp]; ok {
+				enqueue(imp)
+			} else if _, ok := v.purityLock.DepFiles[imp]; ok {
+				enqueue(imp)
+			}
+		}
+	}
+	return allOK
 }
 
 func (v *verifier) loadAndVerifyPurityLock(lockPath, waiversPath string) {
@@ -568,25 +739,11 @@ func (v *verifier) loadAndVerifyPurityLock(lockPath, waiversPath string) {
 		v.addFail("PURITY_LOCK_MISMATCH", lockPath, "unable to resolve GOROOT to verify purity lockfile digests")
 		return
 	}
-	allOK := true
-	for pkgPath, entry := range lock.Packages {
-		if err := verifyDigestMapMatches(goRoot, curOS, curArch, pkgPath, entry.Files); err != nil {
-			v.addFail("PURITY_LOCK_MISMATCH", lockPath, "%v", err)
-			allOK = false
-		}
-	}
-	for depPath, wantFiles := range lock.DepFiles {
-		if err := verifyDigestMapMatches(goRoot, curOS, curArch, depPath, wantFiles); err != nil {
-			v.addFail("PURITY_LOCK_MISMATCH", lockPath, "transitive dependency %v", err)
-			allOK = false
-		}
-	}
-	if allOK {
-		v.purityLock = lock
-		v.purityLockPath = lockPath
-		v.goRoot = goRoot
-		v.goVersion = curVer
-		v.goos = curOS
-		v.goarch = curArch
-	}
+	v.purityLock = lock
+	v.purityLockPath = lockPath
+	v.goRoot = goRoot
+	v.goVersion = curVer
+	v.goos = curOS
+	v.goarch = curArch
+	v.verifiedLockPkgs = make(map[string]bool)
 }

@@ -8,6 +8,7 @@ import (
 )
 
 func TestIssue6SealedAndCapsTamperDetection(t *testing.T) {
+	t.Parallel()
 	compiler := buildCompiler(t)
 	baseSrc := `
 type Mode = "fast" | "safe"
@@ -167,6 +168,7 @@ entry flow main() -> Result<Unit, Error>
 }
 
 func TestIssue6Phase13SoundnessHoles(t *testing.T) {
+	t.Parallel()
 	compiler := buildCompiler(t)
 	baseSrc := `
 fn compute(x: int) -> int {
@@ -226,6 +228,7 @@ entry flow main() -> Result<Unit, Error> {
 }
 
 func TestIssue6FalsePositiveFixes(t *testing.T) {
+	t.Parallel()
 	compiler := buildCompiler(t)
 
 	t.Run("HoistedRTCopySingleUseAndReuseReject", func(t *testing.T) {

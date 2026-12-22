@@ -85,6 +85,7 @@ func assertLockParity(t *testing.T, lock *purityLock, goRoot string, waivers map
 }
 
 func TestPurityParitySyntheticFixtures(t *testing.T) {
+	t.Parallel()
 	bin := buildProbatioIREForParity(t)
 	fakeRoot := t.TempDir()
 
@@ -504,6 +505,7 @@ func CallUnknown(x int, fn func(int) int) int { return apply(x, fn) }
 }
 
 func TestPurityParityRealStdlib(t *testing.T) {
+	t.Parallel()
 	bin := buildProbatioIREForParity(t)
 	lockPath := filepath.Join(t.TempDir(), "stdlib.lock.json")
 	pkgs := []string{"bytes", "cmp", "math", "math/big", "math/bits", "path", "strconv", "strings", "unicode/utf8"}

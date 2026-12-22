@@ -116,11 +116,14 @@ func cmdManifest(args []string) int {
 		emitDiagnostics(ds, asJSON)
 		return 1
 	}
-	if bds := driver.CheckBaselineManifest(cp, baselineManifest); len(bds) > 0 {
+	m, bds := driver.CheckBaselineManifestBuild(cp, baselineManifest)
+	if len(bds) > 0 {
 		emitDiagnostics(bds, asJSON)
 		return 1
 	}
-	m := manifest.Build(cp)
+	if m == nil {
+		m = manifest.Build(cp)
+	}
 	switch format {
 	case "json":
 		b, err := manifest.FormatJSON(m)

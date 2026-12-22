@@ -9,6 +9,7 @@ import (
 )
 
 func TestOracleVerifierHardening(t *testing.T) {
+	t.Parallel()
 	compiler := buildCompiler(t)
 
 	t.Run("PV-01_usage_exit_code_3_and_fail_inside_funclit", func(t *testing.T) {

@@ -4,39 +4,173 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"go/ast"
+	"go/parser"
 	"go/token"
 	"go/types"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
+	"sync"
 
 	runtimeembed "probatio-ire/runtime"
 )
 
-func (v *verifier) verifyRT(cp *checkedPkg) {
-	expected := make(map[string][32]byte)
-	if entries, err := fs.ReadDir(runtimeembed.FS, "rt"); err != nil {
-		v.addFail("TAMPERED_RUNTIME", cp.relDir, "unable to load canonical embedded runtime: %v", err)
-	} else {
+type canonicalRTSnap struct {
+	expected      map[string][32]byte
+	fileNames     []string
+	fset          *token.FileSet
+	astFiles      []*ast.File
+	stdlibImports []string
+	loadErr       error
+	selfCheckOK   bool
+}
+
+var (
+	canonRTOnce sync.Once
+	canonRTSnap *canonicalRTSnap
+
+	canonRTCacheMu    sync.Mutex
+	canonRTStdlibPkgs = make(map[string]map[string]*types.Package) // envKey -> stdlib importPath -> *types.Package
+	canonRTPkgs       = make(map[string]*types.Package)            // envKey + "\x00" + rtImportPath -> *types.Package
+)
+
+func getCanonicalRTSnap() *canonicalRTSnap {
+	canonRTOnce.Do(func() {
+		snap := &canonicalRTSnap{
+			expected: make(map[string][32]byte),
+			fset:     token.NewFileSet(),
+		}
+		entries, err := fs.ReadDir(runtimeembed.FS, "rt")
+		if err != nil {
+			snap.loadErr = err
+			canonRTSnap = snap
+			return
+		}
+		rawByName := make(map[string][]byte, len(entries))
 		for _, e := range entries {
 			if e.IsDir() {
 				continue
 			}
 			raw, rerr := runtimeembed.FS.ReadFile("rt/" + e.Name())
 			if rerr != nil {
-				v.addFail("TAMPERED_RUNTIME", "rt/"+e.Name(), "unable to read embedded runtime file: %v", rerr)
+				snap.loadErr = rerr
+				canonRTSnap = snap
+				return
+			}
+			snap.expected[e.Name()] = sha256.Sum256(raw)
+			rawByName[e.Name()] = raw
+			snap.fileNames = append(snap.fileNames, e.Name())
+		}
+		sort.Strings(snap.fileNames)
+
+		// Self-verify canonical embedded rt once (directives, AST comments, forbidden imports).
+		selfV := &verifier{fset: snap.fset}
+		impSet := make(map[string]bool)
+		for _, name := range snap.fileNames {
+			raw := rawByName[name]
+			fp := "rt/" + name
+			selfV.scanRawDirectives(fp, raw)
+			af, perr := parser.ParseFile(snap.fset, fp, raw, parser.ParseComments)
+			if perr != nil {
+				selfV.addFail("PARSE_ERROR", fp, "%v", perr)
 				continue
 			}
-			expected[e.Name()] = sha256.Sum256(raw)
+			selfV.scanASTComments(af)
+			for _, imp := range af.Imports {
+				if imp.Name != nil && imp.Name.Name == "." {
+					selfV.addFail("FORBIDDEN_IMPORT", fp, "dot import %s is forbidden", imp.Path.Value)
+				}
+				ipath, uerr := strconv.Unquote(imp.Path.Value)
+				if uerr != nil {
+					continue
+				}
+				if ipath == "C" || rtForbiddenImports[ipath] {
+					selfV.addFail("FORBIDDEN_IMPORT", fp, "package rt must not import %q", ipath)
+					continue
+				}
+				impSet[ipath] = true
+			}
+			snap.astFiles = append(snap.astFiles, af)
+		}
+		for p := range impSet {
+			snap.stdlibImports = append(snap.stdlibImports, p)
+		}
+		sort.Strings(snap.stdlibImports)
+		snap.selfCheckOK = len(selfV.findings) == 0 && len(snap.astFiles) == len(snap.fileNames)
+		canonRTSnap = snap
+	})
+	return canonRTSnap
+}
+
+func getCachedCanonicalRT(envKey, rtImportPath, modDir string) (*types.Package, map[string]*types.Package, bool) {
+	snap := getCanonicalRTSnap()
+	if snap.loadErr != nil || !snap.selfCheckOK {
+		return nil, nil, false
+	}
+	pkgKey := envKey + "\x00" + rtImportPath
+
+	canonRTCacheMu.Lock()
+	defer canonRTCacheMu.Unlock()
+
+	if pkg, ok := canonRTPkgs[pkgKey]; ok {
+		if stdlib, ok2 := canonRTStdlibPkgs[envKey]; ok2 {
+			return pkg, stdlib, true
 		}
 	}
+
+	stdlib := canonRTStdlibPkgs[envKey]
+	imp := newVerifyImporter(snap.fset, modDir)
+	if stdlib != nil {
+		imp.seedLoaded(stdlib)
+	} else {
+		imp.preload(snap.stdlibImports)
+	}
+	cfg := &types.Config{
+		Importer: imp,
+	}
+	pkg, err := cfg.Check(rtImportPath, snap.fset, snap.astFiles, nil)
+	if err != nil || pkg == nil {
+		return nil, nil, false
+	}
+	if stdlib == nil {
+		stdlib = make(map[string]*types.Package, len(imp.loaded))
+		for k, v := range imp.loaded {
+			stdlib[k] = v
+		}
+		canonRTStdlibPkgs[envKey] = stdlib
+	} else {
+		for k, v := range imp.loaded {
+			if _, exists := stdlib[k]; !exists {
+				stdlib[k] = v
+			}
+		}
+	}
+	canonRTPkgs[pkgKey] = pkg
+	return pkg, stdlib, true
+}
+
+func (v *verifier) verifyRT(cp *checkedPkg) {
+	snap := getCanonicalRTSnap()
+	if snap.loadErr != nil {
+		v.addFail("TAMPERED_RUNTIME", cp.relDir, "unable to load canonical embedded runtime: %v", snap.loadErr)
+		return
+	}
+	if cp != nil && cp.rtCanonical {
+		return
+	}
+	expected := snap.expected
 	rtDir := filepath.Join(v.modDir, "rt")
-	diskEntries, err := os.ReadDir(rtDir)
+	diskEntries := cp.rtDiskEntries
+	var err error
+	if diskEntries == nil {
+		diskEntries, err = os.ReadDir(rtDir)
+	}
 	if err != nil {
 		v.addFail("TAMPERED_RUNTIME", cp.relDir, "unable to read module rt directory: %v", err)
 	} else {
-		seen := make(map[string]bool)
+		seen := make(map[string]bool, len(diskEntries))
 		for _, e := range diskEntries {
 			name := e.Name()
 			if e.IsDir() {
@@ -49,12 +183,15 @@ func (v *verifier) verifyRT(cp *checkedPkg) {
 				continue
 			}
 			seen[name] = true
-			gotRaw, rerr := os.ReadFile(filepath.Join(rtDir, name))
-			if rerr != nil {
-				v.addFail("TAMPERED_RUNTIME", "rt/"+name, "unable to read rt file: %v", rerr)
-				continue
+			gotSum, hasSum := cp.rtDigests[name]
+			if !hasSum {
+				gotRaw, rerr := os.ReadFile(filepath.Join(rtDir, name))
+				if rerr != nil {
+					v.addFail("TAMPERED_RUNTIME", "rt/"+name, "unable to read rt file: %v", rerr)
+					continue
+				}
+				gotSum = sha256.Sum256(gotRaw)
 			}
-			gotSum := sha256.Sum256(gotRaw)
 			if gotSum != wantSum {
 				v.addFail("TAMPERED_RUNTIME", "rt/"+name, "SHA-256 mismatch for rt/%s (got %s, want %s)", name, hex.EncodeToString(gotSum[:8]), hex.EncodeToString(wantSum[:8]))
 			}

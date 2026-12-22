@@ -33,6 +33,7 @@ func replaceRegexOnce(t *testing.T, path, pattern, repl string) {
 }
 
 func TestAuditBypassHardening(t *testing.T) {
+	t.Parallel()
 	compiler := buildCompiler(t)
 
 	// Base module containing string union, int union, pattern type, parameterized tag, bare tag, fn, and flow.

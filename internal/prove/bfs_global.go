@@ -129,17 +129,19 @@ func runGlobalTagBFSFrom(cp *checker.CheckedProgram, opts Options, initTags []st
 	}
 
 	type compiledFlow struct {
-		name       string
-		needGroups [][]uint64
-		clearMask  []uint64
-		addMask    []uint64
+		name          string
+		needGroups    [][]uint64
+		needUnionMask []uint64
+		clearMask     []uint64
+		addMask       []uint64
 	}
 	cflows := make([]compiledFlow, len(flows))
 	for i, fi := range flows {
 		cf := compiledFlow{
-			name:      fi.Decl.Name,
-			clearMask: make([]uint64, codec.numWords),
-			addMask:   make([]uint64, codec.numWords),
+			name:          fi.Decl.Name,
+			needUnionMask: make([]uint64, codec.numWords),
+			clearMask:     make([]uint64, codec.numWords),
+			addMask:       make([]uint64, codec.numWords),
 		}
 		var needBases []string
 		for _, r := range fi.Requires {
@@ -153,7 +155,11 @@ func runGlobalTagBFSFrom(cp *checker.CheckedProgram, opts Options, initTags []st
 			}
 		}
 		for _, nb := range uniqueSorted(needBases) {
-			cf.needGroups = append(cf.needGroups, groupMaskFor(nb))
+			gm := groupMaskFor(nb)
+			cf.needGroups = append(cf.needGroups, gm)
+			for w := 0; w < codec.numWords; w++ {
+				cf.needUnionMask[w] |= gm[w]
+			}
 		}
 		for _, w := range fi.Writes {
 			for _, sid := range codec.names {
@@ -312,39 +318,64 @@ func runGlobalTagBFSFrom(cp *checker.CheckedProgram, opts Options, initTags []st
 			}
 			return true
 		}
-		isStuckState := func(sk string, words []uint64) bool {
+
+		// Precompute exact R^+(u) reachability over the entryNext graph in O((V + E) * W)
+		// via iterative Tarjan SCC + single-pass reverse-topological bitmask OR DP.
+		nStates := len(stateOrder)
+		wordWidth := codec.numWords
+		stateID := make(map[string]int, nStates)
+		for i, sk := range stateOrder {
+			stateID[sk] = i
+		}
+		adj := make([][]int, nStates)
+		localTrunc := make([]bool, nStates)
+		localNeed := make([]uint64, nStates*wordWidth)
+		for u, sk := range stateOrder {
+			localTrunc[u] = entryTruncated[sk]
+			if flowsAt := enabledGatedFlows[sk]; len(flowsAt) > 0 && wordWidth > 0 {
+				base := u * wordWidth
+				for _, fiIdx := range flowsAt {
+					nm := cflows[fiIdx].needUnionMask
+					for w := 0; w < wordWidth; w++ {
+						localNeed[base+w] |= nm[w]
+					}
+				}
+			}
+			if nxts := entryNext[sk]; len(nxts) > 0 {
+				edges := make([]int, 0, len(nxts))
+				for _, nk := range nxts {
+					if vid, ok := stateID[nk]; ok {
+						edges = append(edges, vid)
+					}
+				}
+				adj[u] = edges
+			}
+		}
+		compID, compTrunc, compNeed := computeEntryReachabilitySCC(nStates, wordWidth, adj, localTrunc, localNeed)
+
+		wordsBuf := make([]uint64, wordWidth)
+		isStuckState := func(u int, sk string, words []uint64) bool {
 			if sk == initKey && isZeroWords(words) {
 				return enabledCounts[sk] == 0
 			}
 			if hasGatedEnabled[sk] || hasClearingChange[sk] || entryTruncated[sk] {
 				return false
 			}
-			miniVis := map[string]bool{sk: true}
-			miniQ := []string{sk}
-			for mhead := 0; mhead < len(miniQ); mhead++ {
-				u := miniQ[mhead]
-				for _, nxt := range entryNext[u] {
-					if entryTruncated[nxt] {
-						return false
-					}
-					for _, fiIdx := range enabledGatedFlows[nxt] {
-						for _, ng := range cflows[fiIdx].needGroups {
-							if maskIntersects(words, ng) {
-								return false
-							}
-						}
-					}
-					if !miniVis[nxt] {
-						miniVis[nxt] = true
-						miniQ = append(miniQ, nxt)
-					}
+			c := compID[u]
+			if compTrunc[c] {
+				return false
+			}
+			if wordWidth > 0 {
+				needSlice := compNeed[c*wordWidth : (c+1)*wordWidth]
+				if maskIntersects(words, needSlice) {
+					return false
 				}
 			}
 			return true
 		}
-		for _, sk := range stateOrder {
-			words := codec.decodeWords(sk, nil)
-			if !isStuckState(sk, words) {
+		for u, sk := range stateOrder {
+			words := codec.decodeWords(sk, wordsBuf)
+			if !isStuckState(u, sk, words) {
 				continue
 			}
 			baseSig := formatBaseWords(words)
@@ -406,4 +437,116 @@ func runGlobalTagBFSFrom(cp *checker.CheckedProgram, opts Options, initTags []st
 			})
 		}
 	}
+}
+
+// computeEntryReachabilitySCC runs iterative Tarjan's SCC algorithm on adj and
+// propagates localTrunc and localNeed bitmasks in reverse-topological order.
+// Because Tarjan emits components in reverse topological order (u -> v implies
+// compID[u] >= compID[v]), a single forward pass over component IDs suffices.
+func computeEntryReachabilitySCC(n, wordWidth int, adj [][]int, localTrunc []bool, localNeed []uint64) (compID []int, compTrunc []bool, compNeed []uint64) {
+	disc := make([]int, n)
+	low := make([]int, n)
+	onStack := make([]bool, n)
+	compID = make([]int, n)
+	for i := range compID {
+		compID[i] = -1
+	}
+	var tarjanStack []int
+	var comps [][]int
+	timer := 0
+
+	type frame struct {
+		u       int
+		edgeIdx int
+	}
+	callStack := make([]frame, 0, 64)
+
+	for start := 0; start < n; start++ {
+		if disc[start] != 0 {
+			continue
+		}
+		timer++
+		disc[start] = timer
+		low[start] = timer
+		tarjanStack = append(tarjanStack, start)
+		onStack[start] = true
+		callStack = append(callStack, frame{u: start, edgeIdx: 0})
+
+		for len(callStack) > 0 {
+			top := &callStack[len(callStack)-1]
+			u := top.u
+			edges := adj[u]
+			if top.edgeIdx < len(edges) {
+				v := edges[top.edgeIdx]
+				top.edgeIdx++
+				if disc[v] == 0 {
+					timer++
+					disc[v] = timer
+					low[v] = timer
+					tarjanStack = append(tarjanStack, v)
+					onStack[v] = true
+					callStack = append(callStack, frame{u: v, edgeIdx: 0})
+				} else if onStack[v] && disc[v] < low[u] {
+					low[u] = disc[v]
+				}
+				continue
+			}
+			callStack = callStack[:len(callStack)-1]
+			if len(callStack) > 0 {
+				parent := callStack[len(callStack)-1].u
+				if low[u] < low[parent] {
+					low[parent] = low[u]
+				}
+			}
+			if low[u] == disc[u] {
+				cid := len(comps)
+				var nodes []int
+				for {
+					w := tarjanStack[len(tarjanStack)-1]
+					tarjanStack = tarjanStack[:len(tarjanStack)-1]
+					onStack[w] = false
+					compID[w] = cid
+					nodes = append(nodes, w)
+					if w == u {
+						break
+					}
+				}
+				comps = append(comps, nodes)
+			}
+		}
+	}
+
+	numComps := len(comps)
+	compTrunc = make([]bool, numComps)
+	compNeed = make([]uint64, numComps*wordWidth)
+	for cid, nodes := range comps {
+		cBase := cid * wordWidth
+		for _, u := range nodes {
+			if localTrunc[u] {
+				compTrunc[cid] = true
+			}
+			if wordWidth > 0 {
+				uBase := u * wordWidth
+				for w := 0; w < wordWidth; w++ {
+					compNeed[cBase+w] |= localNeed[uBase+w]
+				}
+			}
+			for _, v := range adj[u] {
+				vc := compID[v]
+				if vc == cid {
+					continue
+				}
+				if compTrunc[vc] {
+					compTrunc[cid] = true
+				}
+				if wordWidth > 0 {
+					vBase := vc * wordWidth
+					for w := 0; w < wordWidth; w++ {
+						compNeed[cBase+w] |= compNeed[vBase+w]
+					}
+				}
+			}
+		}
+	}
+	return compID, compTrunc, compNeed
 }

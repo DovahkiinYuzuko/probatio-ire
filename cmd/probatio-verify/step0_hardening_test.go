@@ -8,6 +8,7 @@ import (
 )
 
 func TestStep0VerifierHardening(t *testing.T) {
+	t.Parallel()
 	compiler := buildCompiler(t)
 
 	t.Run("tampered_runtime_byte_change_rejected", func(t *testing.T) {

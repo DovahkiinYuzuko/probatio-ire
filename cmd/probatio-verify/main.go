@@ -14,6 +14,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"go/ast"
@@ -21,6 +22,7 @@ import (
 	"go/token"
 	"go/types"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -387,12 +389,16 @@ func printUsage(w io.Writer) {
 }
 
 type checkedPkg struct {
-	relDir     string
-	importPath string
-	files      []*ast.File
-	filePaths  []string
-	pkg        *types.Package
-	info       *types.Info
+	relDir        string
+	importPath    string
+	files         []*ast.File
+	filePaths     []string
+	pkg           *types.Package
+	info          *types.Info
+	rtCanonical   bool
+	rtDiskEntries []fs.DirEntry
+	rtDigests     map[string][32]byte
+	rtRawByPath   map[string][]byte
 }
 
 type verifier struct {
@@ -407,6 +413,7 @@ type verifier struct {
 	purityLockPath      string
 	purityWaivers       map[string][]verifyWaiverEntry
 	rechecker           *stdlibRechecker
+	verifiedLockPkgs    map[string]bool
 	goRoot              string
 	goVersion           string
 	goos                string
@@ -537,24 +544,21 @@ func verifyModuleWithConfig(modDir, manifestPath, purityLockPath, waiversPath st
 		localImportPaths[v.pkgImportPath(relDir)] = true
 	}
 
-	for _, relDir := range pkgCheckOrder {
-		files := pkgFiles[relDir]
-		sort.Strings(files)
-		cp := &checkedPkg{
-			relDir:     relDir,
-			importPath: v.pkgImportPath(relDir),
-			filePaths:  files,
-		}
-		for _, fp := range files {
-			src, err := os.ReadFile(fp)
-			if err != nil {
-				v.addFail("READ_ERROR", v.relPath(fp), "%v", err)
-				continue
+	parsePkgFromSrc := func(cp *checkedPkg, rawByPath map[string][]byte) {
+		for _, fp := range cp.filePaths {
+			src, hasRaw := rawByPath[fp]
+			if !hasRaw {
+				var rerr error
+				src, rerr = os.ReadFile(fp)
+				if rerr != nil {
+					v.addFail("READ_ERROR", v.relPath(fp), "%v", rerr)
+					continue
+				}
 			}
 			v.scanRawDirectives(fp, src)
-			af, err := parser.ParseFile(v.fset, fp, src, parser.ParseComments)
-			if err != nil {
-				v.addFail("PARSE_ERROR", v.relPath(fp), "%v", err)
+			af, perr := parser.ParseFile(v.fset, fp, src, parser.ParseComments)
+			if perr != nil {
+				v.addFail("PARSE_ERROR", v.relPath(fp), "%v", perr)
 				continue
 			}
 			v.scanASTComments(af)
@@ -562,8 +566,8 @@ func verifyModuleWithConfig(modDir, manifestPath, purityLockPath, waiversPath st
 				if imp.Name != nil && imp.Name.Name == "." {
 					v.addFail("FORBIDDEN_IMPORT", v.locOf(imp.Pos()), "dot import %s is forbidden", imp.Path.Value)
 				}
-				ipath, err := strconv.Unquote(imp.Path.Value)
-				if err != nil {
+				ipath, uerr := strconv.Unquote(imp.Path.Value)
+				if uerr != nil {
 					continue
 				}
 				if ipath == "C" {
@@ -576,6 +580,62 @@ func verifyModuleWithConfig(modDir, manifestPath, purityLockPath, waiversPath st
 			}
 			cp.files = append(cp.files, af)
 		}
+	}
+
+	for _, relDir := range pkgCheckOrder {
+		files := pkgFiles[relDir]
+		sort.Strings(files)
+		cp := &checkedPkg{
+			relDir:     relDir,
+			importPath: v.pkgImportPath(relDir),
+			filePaths:  files,
+		}
+		if relDir == "rt" {
+			snap := getCanonicalRTSnap()
+			rtDir := filepath.Join(absMod, "rt")
+			diskEntries, derr := os.ReadDir(rtDir)
+			if derr == nil {
+				cp.rtDiskEntries = diskEntries
+			}
+			cp.rtDigests = make(map[string][32]byte, len(files))
+			cp.rtRawByPath = make(map[string][]byte, len(files))
+			allMatched := snap.loadErr == nil && snap.selfCheckOK && derr == nil && len(diskEntries) == len(snap.expected) && len(files) == len(snap.expected)
+			if allMatched {
+				for _, e := range diskEntries {
+					if e.IsDir() {
+						allMatched = false
+						break
+					}
+					if _, ok := snap.expected[e.Name()]; !ok {
+						allMatched = false
+						break
+					}
+				}
+			}
+			for _, fp := range files {
+				src, rerr := os.ReadFile(fp)
+				if rerr != nil {
+					allMatched = false
+					continue
+				}
+				name := filepath.Base(fp)
+				sum := sha256.Sum256(src)
+				cp.rtDigests[name] = sum
+				cp.rtRawByPath[fp] = src
+				if want, ok := snap.expected[name]; !ok || sum != want {
+					allMatched = false
+				}
+			}
+			if allMatched && len(cp.rtDigests) == len(snap.expected) {
+				cp.rtCanonical = true
+				parsed[relDir] = cp
+				continue
+			}
+			parsePkgFromSrc(cp, cp.rtRawByPath)
+			parsed[relDir] = cp
+			continue
+		}
+		parsePkgFromSrc(cp, nil)
 		parsed[relDir] = cp
 	}
 
@@ -591,18 +651,37 @@ func verifyModuleWithConfig(modDir, manifestPath, purityLockPath, waiversPath st
 	}
 
 	v.imp = newVerifyImporter(v.fset, absMod)
+	if rtCP := parsed["rt"]; rtCP != nil && rtCP.rtCanonical {
+		if rtPkg, stdlibPkgs, ok := getCachedCanonicalRT(verifyEnvCacheKey(), rtCP.importPath, absMod); ok {
+			v.imp.seedLoaded(stdlibPkgs)
+			rtCP.pkg = rtPkg
+		} else {
+			// Fallback to full local parse & typecheck from already-read bytes.
+			rtCP.rtCanonical = false
+			parsePkgFromSrc(rtCP, rtCP.rtRawByPath)
+		}
+	}
 	if len(extImportSet) > 0 {
 		var seed []string
 		for p := range extImportSet {
-			seed = append(seed, p)
+			if _, loaded := v.imp.loaded[p]; !loaded {
+				seed = append(seed, p)
+			}
 		}
-		sort.Strings(seed)
-		v.imp.preload(seed)
+		if len(seed) > 0 {
+			sort.Strings(seed)
+			v.imp.preload(seed)
+		}
 	}
 
 	typecheckOK := true
 	for _, relDir := range pkgCheckOrder {
 		cp := parsed[relDir]
+		if cp.rtCanonical && cp.pkg != nil {
+			v.pkgs[relDir] = cp
+			v.imp.registerLocal(cp.importPath, cp.pkg)
+			continue
+		}
 		if len(cp.files) == 0 {
 			typecheckOK = false
 			continue

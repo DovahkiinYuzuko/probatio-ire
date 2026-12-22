@@ -9,6 +9,7 @@ import (
 )
 
 func TestVerifyRejectsTamperedMintWitnessOrderAndArity(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	compiler := buildCompiler(t)
 	verifier := buildVerifier(t)

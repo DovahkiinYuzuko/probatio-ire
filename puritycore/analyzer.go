@@ -211,6 +211,7 @@ func (fa *funcAnalyzer) isImmutableSentinelVar(v *types.Var) bool {
 		return false
 	}
 	if v.Pkg() == fa.lp.pkg {
+		fa.lp.ensureMutatedGlobals()
 		return fa.lp.immutableSentinels[v]
 	}
 	dep := fa.s.loadPackage(v.Pkg().Path())
@@ -225,6 +226,7 @@ func (fa *funcAnalyzer) checkGlobalRead(v *types.Var) {
 		return
 	}
 	if v.Pkg() == fa.lp.pkg {
+		fa.lp.ensureMutatedGlobals()
 		if fa.lp.immutableSentinels[v] {
 			return
 		}

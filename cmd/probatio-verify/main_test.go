@@ -37,7 +37,18 @@ var (
 	verifierOnce        sync.Once
 	cachedVerifierBin   string
 	cachedVerifierErr   error
+	exampleCacheMu      sync.Mutex
+	exampleCache        = make(map[string]*cachedExample)
+	exampleCacheSeq     int
+	verifySubprocSem    = make(chan struct{}, 4)
 )
+
+type cachedExample struct {
+	once          sync.Once
+	modDir        string
+	manifestBytes []byte
+	err           error
+}
 
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "probatio-verify-bins-*")
@@ -105,23 +116,100 @@ func buildVerifier(t *testing.T) string {
 	return cachedVerifierBin
 }
 
+func copyDirTree(src, dst string) error {
+	return filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0755)
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0644)
+	})
+}
+
+func runEmitAndManifest(repo, compilerBin, target, modDir string) ([]byte, error) {
+	verifySubprocSem <- struct{}{}
+	defer func() { <-verifySubprocSem }()
+	var (
+		wg        sync.WaitGroup
+		emitErr   error
+		emitOut   []byte
+		manifErr  error
+		manifOut  []byte
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		cmd := exec.Command(compilerBin, "emit-go", target, "--out-dir", modDir)
+		cmd.Dir = repo
+		emitOut, emitErr = cmd.CombinedOutput()
+	}()
+	go func() {
+		defer wg.Done()
+		mcmd := exec.Command(compilerBin, "manifest", target, "--json")
+		mcmd.Dir = repo
+		manifOut, manifErr = mcmd.Output()
+	}()
+	wg.Wait()
+	if emitErr != nil {
+		return nil, fmt.Errorf("emit-go %s: %v\n%s", target, emitErr, emitOut)
+	}
+	if manifErr != nil {
+		return nil, fmt.Errorf("manifest %s: %v", target, manifErr)
+	}
+	return manifOut, nil
+}
+
 func emitExample(t *testing.T, compilerBin, target string) (string, string) {
 	t.Helper()
 	tmp := t.TempDir()
 	modDir := filepath.Join(tmp, "mod")
 	manifestPath := filepath.Join(tmp, "manifest.json")
+	repo := repoRoot(t)
 
-	cmd := exec.Command(compilerBin, "emit-go", target, "--out-dir", modDir)
-	cmd.Dir = repoRoot(t)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("emit-go %s: %v\n%s", target, err, out)
+	// Cache immutable repo-relative targets (e.g. examples/release_gate) across
+	// tests and hand each test an independent writable copy.
+	if !filepath.IsAbs(target) && sharedBinDir != "" {
+		cacheKey := compilerBin + "\x00" + filepath.Clean(target)
+		exampleCacheMu.Lock()
+		ce, ok := exampleCache[cacheKey]
+		if !ok {
+			exampleCacheSeq++
+			ce = &cachedExample{
+				modDir: filepath.Join(sharedBinDir, fmt.Sprintf("example-%d", exampleCacheSeq)),
+			}
+			exampleCache[cacheKey] = ce
+		}
+		exampleCacheMu.Unlock()
+
+		ce.once.Do(func() {
+			ce.manifestBytes, ce.err = runEmitAndManifest(repo, compilerBin, target, ce.modDir)
+		})
+		if ce.err != nil {
+			t.Fatal(ce.err)
+		}
+		if err := copyDirTree(ce.modDir, modDir); err != nil {
+			t.Fatalf("copy cached example %s: %v", target, err)
+		}
+		if err := os.WriteFile(manifestPath, ce.manifestBytes, 0644); err != nil {
+			t.Fatalf("write manifest: %v", err)
+		}
+		return modDir, manifestPath
 	}
 
-	mcmd := exec.Command(compilerBin, "manifest", target, "--json")
-	mcmd.Dir = repoRoot(t)
-	mout, err := mcmd.Output()
+	mout, err := runEmitAndManifest(repo, compilerBin, target, modDir)
 	if err != nil {
-		t.Fatalf("manifest %s: %v", target, err)
+		t.Fatal(err)
 	}
 	if err := os.WriteFile(manifestPath, mout, 0644); err != nil {
 		t.Fatalf("write manifest: %v", err)
@@ -131,6 +219,8 @@ func emitExample(t *testing.T, compilerBin, target string) (string, string) {
 
 func runVerifyJSON(t *testing.T, modDir, manifestPath string) (int, report) {
 	t.Helper()
+	verifySubprocSem <- struct{}{}
+	defer func() { <-verifySubprocSem }()
 	var stdout, stderr bytes.Buffer
 	code := run([]string{"--json", modDir, manifestPath}, &stdout, &stderr)
 	var rep report
@@ -150,6 +240,7 @@ func hasFinding(rep report, severity, code string) bool {
 }
 
 func TestNoInternalImports(t *testing.T) {
+	t.Parallel()
 	cmd := exec.Command("go", "list", "-f", "{{range .Deps}}{{.}}\n{{end}}", "./cmd/probatio-verify")
 	cmd.Dir = repoRoot(t)
 	out, err := cmd.CombinedOutput()
@@ -164,6 +255,7 @@ func TestNoInternalImports(t *testing.T) {
 }
 
 func TestVerifyExamplesPassAndPolicyFormat(t *testing.T) {
+	t.Parallel()
 	compiler := buildCompiler(t)
 	for _, ex := range []string{"examples/theme_app", "examples/release_gate"} {
 		t.Run(ex, func(t *testing.T) {
@@ -196,6 +288,7 @@ func TestVerifyExamplesPassAndPolicyFormat(t *testing.T) {
 }
 
 func TestVerifyRejectsTampering(t *testing.T) {
+	t.Parallel()
 	compiler := buildCompiler(t)
 
 	t.Run("forged_sealed_literal", func(t *testing.T) {
@@ -397,6 +490,7 @@ entry flow main() -> Result<Unit, Error> {
 }
 
 func TestVerifyExternPureMathFloat64(t *testing.T) {
+	t.Parallel()
 	compiler := buildCompiler(t)
 	srcDir := t.TempDir()
 	src := `

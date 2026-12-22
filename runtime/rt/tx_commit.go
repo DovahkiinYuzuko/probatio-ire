@@ -60,6 +60,7 @@ func (tx *Tx) Commit() error {
 
 	// Group write targets AND read-only snapshots by canonical key and lock in sorted order.
 	byKey := make(map[string]*pendingFile, len(tx.snaps)+len(tx.ops))
+	schemaToKey := make(map[string]string, len(tx.snaps)+len(tx.ops))
 	var keys []string
 	opKeys := make([]string, len(tx.ops))
 	for i, op := range tx.ops {
@@ -77,6 +78,11 @@ func (tx *Tx) Commit() error {
 		}
 		if sc.Rule != nil && !SchemaHasDeclaredKey(sc.Rule, op.Key) {
 			return &BoundaryError{File: op.File, Key: op.Key, Allowed: op.Allow}
+		}
+		if ckey, seen := schemaToKey[sc.Name]; seen {
+			opKeys[i] = ckey
+			byKey[ckey].hasWrites = true
+			continue
 		}
 		parentRoot, baseName, canon, err := openSchemaFileRoot(sc.File)
 		if err != nil {
@@ -96,12 +102,14 @@ func (tx *Tx) Commit() error {
 				baseName:    baseName,
 				hasWrites:   true,
 			}
+			schemaToKey[sc.Name] = ckey
 			keys = append(keys, ckey)
 		} else {
 			_ = parentRoot.Close()
 			if pf.schemaName != sc.Name || (pf.sc != nil && pf.sc.Name != sc.Name) {
 				return fmt.Errorf("schemas %s and %s alias the same physical file %s", pf.schemaName, sc.Name, canon)
 			}
+			schemaToKey[sc.Name] = ckey
 			pf.hasWrites = true
 		}
 	}
@@ -112,6 +120,7 @@ func (tx *Tx) Commit() error {
 			if pf.schemaName != snap.schemaName || (pf.sc != nil && pf.sc.Name != snap.schemaName) {
 				return fmt.Errorf("schemas %s and %s alias the same physical file %s", pf.schemaName, snap.schemaName, snap.canonPath)
 			}
+			schemaToKey[snap.schemaName] = ckey
 			continue
 		}
 		targetFile := snap.displayPath
@@ -133,11 +142,18 @@ func (tx *Tx) Commit() error {
 			baseName:    baseName,
 			hasWrites:   false,
 		}
+		schemaToKey[snap.schemaName] = ckey
 		keys = append(keys, ckey)
 	}
+	type parsedInvRefs struct {
+		oldKeys []string
+		newKeys []string
+	}
+	var invRefs []parsedInvRefs
 	invSchemas := make(map[string]bool)
 	if len(tx.ops) > 0 && len(tx.invariants) > 0 {
-		for _, inv := range tx.invariants {
+		invRefs = make([]parsedInvRefs, len(tx.invariants))
+		for idx, inv := range tx.invariants {
 			for _, sname := range inv.Schemas {
 				invSchemas[sname] = true
 			}
@@ -145,7 +161,13 @@ func (tx *Tx) Commit() error {
 			if err != nil {
 				return &InvariantError{Name: inv.Name, Expr: inv.Expr, Reason: err.Error()}
 			}
-			for _, rk := range append(oldKeys, newKeys...) {
+			invRefs[idx] = parsedInvRefs{oldKeys: oldKeys, newKeys: newKeys}
+			for _, rk := range oldKeys {
+				if sname, _, ok := strings.Cut(rk, "."); ok && sname != "" {
+					invSchemas[sname] = true
+				}
+			}
+			for _, rk := range newKeys {
 				if sname, _, ok := strings.Cut(rk, "."); ok && sname != "" {
 					invSchemas[sname] = true
 				}
@@ -161,6 +183,10 @@ func (tx *Tx) Commit() error {
 			if !ok {
 				return fmt.Errorf("invariant references unknown schema %q", sname)
 			}
+			if ckey, seen := schemaToKey[sname]; seen {
+				byKey[ckey].needPre = true
+				continue
+			}
 			parentRoot, baseName, canon, err := openSchemaFileRoot(sc.File)
 			if err != nil {
 				return fmt.Errorf("invariant schema %s: %w", sname, err)
@@ -171,6 +197,7 @@ func (tx *Tx) Commit() error {
 				if pf.schemaName != sc.Name {
 					return fmt.Errorf("schemas %s and %s alias the same physical file %s", pf.schemaName, sc.Name, canon)
 				}
+				schemaToKey[sc.Name] = ckey
 				pf.needPre = true
 				continue
 			}
@@ -186,6 +213,7 @@ func (tx *Tx) Commit() error {
 				hasWrites:   false,
 				needPre:     true,
 			}
+			schemaToKey[sc.Name] = ckey
 			keys = append(keys, ckey)
 		}
 	}
@@ -194,10 +222,9 @@ func (tx *Tx) Commit() error {
 	reqs := make([]lockRequest, 0, len(keys))
 	for _, k := range keys {
 		pf := byKey[k]
-		m := lockForFile(pf.canonPath)
-		m.Lock()
-		defer m.Unlock()
-		reqs = append(reqs, lockRequest{path: pf.canonPath, skipReadOnly: !pf.hasWrites})
+		lkey, lentry := acquireInProcessLock(pf.canonPath)
+		defer releaseInProcessLock(lkey, lentry)
+		reqs = append(reqs, lockRequest{path: pf.canonPath, skipReadOnly: !pf.hasWrites, alreadyCanon: true})
 	}
 	if !tx.dryRun && len(reqs) > 0 {
 		flocks, err := acquireFileLockRequests(reqs, DefaultLockTimeout, "")
@@ -227,7 +254,8 @@ func (tx *Tx) Commit() error {
 
 		sum := sha256.Sum256(diskRaw)
 		actualSHA := hex.EncodeToString(sum[:])
-		if snap, wasRead := tx.findSnapByCanon(pf.canonPath); wasRead {
+		snap, wasRead := tx.findSnapByCanon(pf.canonPath)
+		if wasRead {
 			if snap.schemaName != pf.schemaName {
 				return fmt.Errorf("schemas %s and %s alias the same physical file %s", snap.schemaName, pf.schemaName, pf.canonPath)
 			}
@@ -238,7 +266,9 @@ func (tx *Tx) Commit() error {
 		pf.sha = actualSHA
 		pf.perm = info.Mode().Perm()
 		if pf.needPre {
-			if pf.format == "json" {
+			if wasRead && snap.doc != nil && snap.format == pf.format {
+				pf.preDoc = snap.doc
+			} else if pf.format == "json" {
 				preTree, err := ParseStrictJSON(diskRaw)
 				if err != nil {
 					return fmt.Errorf("parse %s: %w", pf.displayPath, err)
@@ -262,12 +292,23 @@ func (tx *Tx) Commit() error {
 			continue
 		}
 		if pf.format == "json" {
-			tree, err := ParseStrictJSON(diskRaw)
-			if err != nil {
-				return fmt.Errorf("parse %s: %w", pf.displayPath, err)
+			var tree *JsonNode
+			if wasRead && snap.tree != nil {
+				tree = snap.tree.Clone()
+			} else if pf.preDoc != nil {
+				if ja, ok := pf.preDoc.(*jsonDocAdapter); ok && ja.root != nil {
+					tree = ja.root.Clone()
+				}
 			}
-			if tree.Kind != JSONObject {
-				return fmt.Errorf("parse %s: root JSON value must be an object", pf.displayPath)
+			if tree == nil {
+				var err error
+				tree, err = ParseStrictJSON(diskRaw)
+				if err != nil {
+					return fmt.Errorf("parse %s: %w", pf.displayPath, err)
+				}
+				if tree.Kind != JSONObject {
+					return fmt.Errorf("parse %s: root JSON value must be an object", pf.displayPath)
+				}
 			}
 			pf.tree = tree
 			pf.doc = &jsonDocAdapter{root: tree}
@@ -291,6 +332,8 @@ func (tx *Tx) Commit() error {
 		tx.discardGen++
 		tx.writeSeq++
 		tx.snaps = make(map[string]*fileSnap)
+		tx.snapsByCanonKey = make(map[string]*fileSnap)
+		tx.snapsBySchema = make(map[string]*fileSnap)
 		return nil
 	}
 
@@ -298,9 +341,13 @@ func (tx *Tx) Commit() error {
 	rendered := make([]PlanOp, len(tx.ops))
 	for i, op := range tx.ops {
 		pf := byKey[opKeys[i]]
-		prev, existed := pf.doc.GetPath(op.Key)
-		if existed {
-			op.OldJSON = string(prev.Bytes())
+		var prev *JsonNode
+		var existed bool
+		if tx.dryRun || (op.Op == "delete" && pf.format != "json") {
+			prev, existed = pf.doc.GetPath(op.Key)
+			if tx.dryRun && existed {
+				op.OldJSON = string(prev.Bytes())
+			}
 		}
 		switch op.Op {
 		case "set":
@@ -312,12 +359,18 @@ func (tx *Tx) Commit() error {
 				if err := pf.tree.SetPath(op.Key, valNode); err != nil {
 					return &SchemaError{File: pf.sc.File, Reason: err.Error()}
 				}
+				if tx.dryRun {
+					op.NewJSON = string(valNode.Bytes())
+				}
 			} else {
-				if err := pf.doc.SetPath(op.Key, valNode.Bytes()); err != nil {
+				valBytes := valNode.Bytes()
+				if err := pf.doc.SetPath(op.Key, valBytes); err != nil {
 					return &SchemaError{File: pf.sc.File, Reason: err.Error()}
 				}
+				if tx.dryRun {
+					op.NewJSON = string(valBytes)
+				}
 			}
-			op.NewJSON = string(valNode.Bytes())
 		case "delete":
 			if pf.format == "json" {
 				if _, err := pf.tree.DeletePath(op.Key); err != nil {
@@ -388,11 +441,9 @@ func (tx *Tx) Commit() error {
 			}
 			return node.Bytes(), nil
 		}
-		for _, inv := range tx.invariants {
-			oldKeys, newKeys, err := ExtractTwoStateRefs(inv.Expr)
-			if err != nil {
-				return &InvariantError{Name: inv.Name, Expr: inv.Expr, Reason: err.Error()}
-			}
+		for idx, inv := range tx.invariants {
+			oldKeys := invRefs[idx].oldKeys
+			newKeys := invRefs[idx].newKeys
 			oldEnv := make(map[string][]byte, len(oldKeys))
 			for _, rk := range oldKeys {
 				sname, kpath, _ := strings.Cut(rk, ".")
@@ -484,6 +535,8 @@ func (tx *Tx) Commit() error {
 	tx.discardGen++
 	tx.writeSeq++
 	tx.snaps = make(map[string]*fileSnap)
+	tx.snapsByCanonKey = make(map[string]*fileSnap)
+	tx.snapsBySchema = make(map[string]*fileSnap)
 	return nil
 }
 
@@ -536,6 +589,10 @@ func (tx *Tx) collectPlanMetadata(touchedSHAs map[string]string) ([]PlanFileSpec
 	for _, sc := range tx.schemas {
 		if sha, ok := touchedSHAs[sc.Name]; ok {
 			bySchema[sc.Name] = PlanFileSpec{Schema: sc.Name, File: filepath.ToSlash(filepath.Clean(sc.File)), SHA256: sha}
+			continue
+		}
+		if snap, ok := tx.snapsBySchema[sc.Name]; ok && snap.schemaName == sc.Name {
+			bySchema[sc.Name] = PlanFileSpec{Schema: sc.Name, File: filepath.ToSlash(filepath.Clean(sc.File)), SHA256: snap.sha}
 			continue
 		}
 		if canon, err := canonicalPath(sc.File); err == nil {

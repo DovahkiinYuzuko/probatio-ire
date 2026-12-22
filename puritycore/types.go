@@ -176,6 +176,7 @@ type loadedPkg struct {
 	directives         map[string]string // decl/symbol name -> forbidden directive
 	mutatedGlobals     map[*types.Var]bool
 	immutableSentinels map[*types.Var]bool
+	globalsComputed    bool
 	typeErrors         []string
 	loadErr            string
 	loadDeps           []string

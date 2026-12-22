@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
+	"sort"
+	"strconv"
 )
 
 // Rechecker performs cached, on-demand purity re-analysis backed by the single-source scanner engine.
@@ -98,4 +100,49 @@ func (r *Rechecker) VerifySymbol(goPkg, goSym string) (initPure bool, initReason
 	}
 	symRes = s.analyzeFuncObj(lp, fn).toRecheckResult()
 	return initPure, initReason, symRes, s.sortedTouched(goPkg)
+}
+
+// PackageFiles returns the already-hashed source file digest map and .syso flag for an
+// already-loaded package, enabling lockfile verification with zero extra disk reads.
+func (r *Rechecker) PackageFiles(importPath string) (files map[string]string, hasSyso bool, ok bool) {
+	if r == nil || r.s == nil {
+		return nil, false, false
+	}
+	lp, exists := r.s.pkgs[importPath]
+	if !exists || lp == nil || lp.files == nil {
+		return nil, false, false
+	}
+	return lp.files, lp.hasSyso, true
+}
+
+// PackageASTImports returns the sorted non-unsafe AST import paths of an already-loaded package.
+func (r *Rechecker) PackageASTImports(importPath string) ([]string, bool) {
+	if r == nil || r.s == nil {
+		return nil, false
+	}
+	lp, exists := r.s.pkgs[importPath]
+	if !exists || lp == nil || len(lp.astFiles) == 0 {
+		return nil, false
+	}
+	set := make(map[string]bool)
+	for _, af := range lp.astFiles {
+		for _, imp := range af.Imports {
+			if imp == nil || imp.Path == nil {
+				continue
+			}
+			p, err := strconv.Unquote(imp.Path.Value)
+			if err == nil && p != "" && p != "unsafe" && p != "C" {
+				set[p] = true
+			}
+		}
+	}
+	if len(set) == 0 {
+		return nil, true
+	}
+	out := make([]string, 0, len(set))
+	for p := range set {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out, true
 }

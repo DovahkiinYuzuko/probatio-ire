@@ -331,7 +331,11 @@ func (em *emitter) emitCapsPkg() ([]byte, error) {
 		w.line("rt.SetProgramArgs(flags.UserArgs)")
 		w.line(`wtx, txErr := rt.NewTx(schemas(), flags.DryRun, flags.TraceLock != "")`)
 		w.line("if txErr != nil { rt.ExitWithError(txErr.Error()) }")
-		if msha, derr := manifest.DigestJSON(manifest.Build(em.cp)); derr == nil && msha != "" {
+		m := em.prebuiltManifest
+		if m == nil {
+			m = manifest.Build(em.cp)
+		}
+		if msha, derr := manifest.DigestJSON(m); derr == nil && msha != "" {
 			w.linef("wtx.SetPlanMetadata(%q, flags.UserArgs)", msha)
 		}
 		if len(em.cp.InvariantOrder) > 0 {

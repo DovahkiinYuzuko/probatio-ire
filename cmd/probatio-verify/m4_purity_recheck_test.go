@@ -21,6 +21,7 @@ func writeJSONMap(t *testing.T, path string, v any) {
 }
 
 func TestM4IndependentPurityRecheckRejectsForgedLockfiles(t *testing.T) {
+	t.Parallel()
 	compiler := buildCompiler(t)
 
 	// Case 1: Forged math/rand.Int63 marked PURE_TOTAL with authentic GOROOT file digests.

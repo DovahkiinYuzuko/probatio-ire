@@ -68,6 +68,20 @@ func (r *stdlibRechecker) verifySymbol(goPkg, goSym string) (bool, string, reche
 	}, deps
 }
 
+func (r *stdlibRechecker) packageFiles(importPath string) (map[string]string, bool, bool) {
+	if r == nil || r.inner == nil {
+		return nil, false, false
+	}
+	return r.inner.PackageFiles(importPath)
+}
+
+func (r *stdlibRechecker) packageASTImports(importPath string) ([]string, bool) {
+	if r == nil || r.inner == nil {
+		return nil, false
+	}
+	return r.inner.PackageASTImports(importPath)
+}
+
 func verifyPurityCert(cert *PurityCert, derived recheckResult) error {
 	return puritycore.VerifyPurityCert(cert, puritycore.RecheckResult{
 		Status:         derived.status,

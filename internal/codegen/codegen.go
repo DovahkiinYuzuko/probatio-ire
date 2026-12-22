@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"go/format"
 	"probatio-ire/internal/checker"
+	"probatio-ire/internal/manifest"
 	"strings"
 )
 
@@ -55,6 +56,7 @@ const (
 type emitter struct {
 	bufWriter
 	cp                 *checker.CheckedProgram
+	prebuiltManifest   *manifest.Manifest
 	modulePath         string
 	curFn              *checker.FuncInfo
 	curFnTags          map[string]bool // base tag names with local witness slot in curFn
@@ -91,14 +93,21 @@ func Emit(cp *checker.CheckedProgram, runtimeImport string) ([]byte, error) {
 //   - internal/sealed/caps/caps.go          (per-flow narrow capability handles & runtime bootstrap)
 //   - main.go                               (pure functions and flow bodies without direct rt.Tx access)
 func EmitModule(cp *checker.CheckedProgram, modulePath string) (map[string][]byte, error) {
+	return EmitModuleWithManifest(cp, modulePath, nil)
+}
+
+// EmitModuleWithManifest compiles cp into an isolated Go module file map, reusing
+// prebuilt (when non-nil) to avoid recomputing manifest.Build during codegen.
+func EmitModuleWithManifest(cp *checker.CheckedProgram, modulePath string, prebuilt *manifest.Manifest) (map[string][]byte, error) {
 	if modulePath == "" {
 		modulePath = "probatio-ire-app"
 	}
 	em := &emitter{
-		cp:             cp,
-		modulePath:     modulePath,
-		extAliases:     make(map[string]string),
-		schemaFieldIdx: make(map[string]int),
+		cp:               cp,
+		prebuiltManifest: prebuilt,
+		modulePath:       modulePath,
+		extAliases:       make(map[string]string),
+		schemaFieldIdx:   make(map[string]int),
 	}
 	for _, sname := range cp.SchemaOrder {
 		sc := cp.Schemas[sname]

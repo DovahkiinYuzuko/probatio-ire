@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"probatio-ire/internal/ast"
 	"probatio-ire/internal/checker"
+	"probatio-ire/internal/smt"
 	"probatio-ire/internal/types"
 	"sort"
 	"strings"
@@ -17,9 +18,10 @@ const defaultMaxBoundaryPerType = 4
 
 // AuditGapsOptions configures the red-team contract gap auditor.
 type AuditGapsOptions struct {
-	Solver             string        `json:"solver,omitempty"`
-	Timeout            time.Duration `json:"timeout,omitempty"`
-	MaxBoundaryPerType int           `json:"max_boundary_per_type,omitempty"`
+	Solver               string               `json:"solver,omitempty"`
+	Timeout              time.Duration        `json:"timeout,omitempty"`
+	MaxBoundaryPerType   int                  `json:"max_boundary_per_type,omitempty"`
+	PrecomputedTagProofs []smt.TagProofResult `json:"-"`
 }
 
 // GapFinding records one potential contract gap discovered by RunAuditGaps.
@@ -101,6 +103,11 @@ func RunAuditGaps(ctx context.Context, target string, cp *checker.CheckedProgram
 	}
 	if cp == nil {
 		return rep
+	}
+	if opts.Solver != "" && !smt.HasSolverPool(ctx, opts.Solver) {
+		pool := smt.NewSolverPool(opts.Solver, 0)
+		defer pool.Close()
+		ctx = smt.WithSolverPool(ctx, pool)
 	}
 
 	typeLoc := make(map[string]string)

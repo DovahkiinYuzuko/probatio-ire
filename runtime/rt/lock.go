@@ -64,6 +64,7 @@ func isReadOnlyDirErr(err error) bool {
 type lockRequest struct {
 	path         string
 	skipReadOnly bool
+	alreadyCanon bool
 }
 
 type lockTarget struct {
@@ -79,9 +80,13 @@ func prepareLockTargets(reqs []lockRequest) ([]lockTarget, error) {
 		if r.path == "" {
 			continue
 		}
-		canon, err := canonicalPath(r.path)
-		if err != nil {
-			return nil, fmt.Errorf("resolve lock target %q: %w", r.path, err)
+		canon := r.path
+		if !r.alreadyCanon {
+			var err error
+			canon, err = canonicalPath(r.path)
+			if err != nil {
+				return nil, fmt.Errorf("resolve lock target %q: %w", r.path, err)
+			}
 		}
 		key := canonMapKey(canon)
 		if idx, dup := indexByKey[key]; dup {
@@ -223,6 +228,7 @@ func acquireSingleLock(lockPath string, deadline time.Time, ttl time.Duration) (
 	}
 	backoff := 10 * time.Millisecond
 	const maxBackoff = 50 * time.Millisecond
+	permRetries := 0
 
 	for {
 		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
@@ -246,6 +252,37 @@ func acquireSingleLock(lockPath string, deadline time.Time, ttl time.Duration) (
 			return heldLock{lockPath: lockPath, token: token}, nil
 		}
 		if !errors.Is(err, os.ErrExist) {
+			// On Windows NTFS, opening a lockfile with O_CREATE|O_EXCL immediately
+			// after another goroutine/process removes it can briefly fail with
+			// ERROR_ACCESS_DENIED (STATUS_DELETE_PENDING). The file may still be
+			// visible to Lstat or finish disappearing between OpenFile and Lstat;
+			// bound non-existent retries so genuinely read-only directories still
+			// fail fast.
+			if runtime.GOOS == "windows" && errors.Is(err, os.ErrPermission) {
+				_, statErr := os.Lstat(lockPath)
+				transient := statErr == nil || (errors.Is(statErr, os.ErrNotExist) && permRetries < 3)
+				if transient {
+					rem := time.Until(deadline)
+					if rem > 0 {
+						if statErr != nil {
+							permRetries++
+						}
+						wait := backoff
+						if statErr != nil && wait > 5*time.Millisecond {
+							wait = 5 * time.Millisecond
+						}
+						if wait > rem {
+							wait = rem
+						}
+						time.Sleep(wait)
+						backoff *= 2
+						if backoff > maxBackoff {
+							backoff = maxBackoff
+						}
+						continue
+					}
+				}
+			}
 			return heldLock{}, fmt.Errorf("acquire lock %s: %w", lockPath, err)
 		}
 

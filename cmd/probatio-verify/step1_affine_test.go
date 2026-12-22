@@ -8,6 +8,7 @@ import (
 )
 
 func TestStep1AffineWitnessAndProofSummary(t *testing.T) {
+	t.Parallel()
 	compiler := buildCompiler(t)
 	srcDir := t.TempDir()
 	src := `

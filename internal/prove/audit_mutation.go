@@ -3,7 +3,9 @@ package prove
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"strings"
+	"sync"
 
 	"probatio-ire/internal/ast"
 	"probatio-ire/internal/checker"
@@ -331,21 +333,30 @@ func runProvesMutationAudit(ctx context.Context, cp *checker.CheckedProgram, fi 
 		return nil
 	}
 	// Only mutate if all produced proves tags for this flow currently verify as PROVED.
-	allProved := func(c *checker.CheckedProgram) bool {
-		proofs := smt.CheckTagProofs(ctx, c, opts.Solver)
+	// Reuse Stage 2 PrecomputedTagProofs when available; otherwise verify only this flow.
+	baselineProved := false
+	if len(opts.PrecomputedTagProofs) > 0 {
 		sawAny := false
-		for _, pr := range proofs {
+		allOK := true
+		for _, pr := range opts.PrecomputedTagProofs {
 			if pr.Flow != fi.Decl.Name {
 				continue
 			}
 			sawAny = true
 			if pr.Status != "PROVED" {
-				return false
+				allOK = false
+				break
 			}
 		}
-		return sawAny
+		if sawAny {
+			baselineProved = allOK
+		} else {
+			baselineProved = smt.CheckFlowTagProofsAllProved(ctx, cp, fi.Decl.Name, opts.Solver)
+		}
+	} else {
+		baselineProved = smt.CheckFlowTagProofsAllProved(ctx, cp, fi.Decl.Name, opts.Solver)
 	}
-	if !allProved(cp) {
+	if !baselineProved {
 		return nil
 	}
 
@@ -375,13 +386,23 @@ func runProvesMutationAudit(ctx context.Context, cp *checker.CheckedProgram, fi 
 	}
 	collectBlock(fi.Decl.Body)
 
-	var findings []GapFinding
+	type branchMeta struct {
+		condText string
+		loc      string
+		survived [2]bool
+	}
+	type mutTask struct {
+		branchIdx int
+		mutIdx    int
+		kind      string
+		mCP       *checker.CheckedProgram
+	}
+
+	metas := make([]branchMeta, len(branches))
+	var tasks []mutTask
 	mutationsRun := 0
-	for _, br := range branches {
-		if mutationsRun >= maxMutationsPerFlow {
-			break
-		}
-		if ctx.Err() != nil {
+	for bIdx, br := range branches {
+		if mutationsRun >= maxMutationsPerFlow || ctx.Err() != nil {
 			break
 		}
 		origCond := br.Cond
@@ -393,17 +414,17 @@ func runProvesMutationAudit(ctx context.Context, cp *checker.CheckedProgram, fi 
 		if loc == "" {
 			loc = formatAuditPos(fi.Decl.Pos)
 		}
+		metas[bIdx] = branchMeta{condText: condText, loc: loc}
 
 		// Test two mutations: negate condition (!cond) and delete branch (false).
-		muts := []struct {
+		muts := [2]struct {
 			kind string
 			expr ast.Expr
 		}{
 			{kind: "negated", expr: &ast.UnaryExpr{Op: "!", X: origCond}},
 			{kind: "deleted", expr: &ast.LitExpr{Lit: ast.Literal{Kind: ast.LitBool, Bool: false}}},
 		}
-		var survived []string
-		for _, m := range muts {
+		for mIdx, m := range muts {
 			if mutationsRun >= maxMutationsPerFlow || ctx.Err() != nil {
 				break
 			}
@@ -411,14 +432,76 @@ func runProvesMutationAudit(ctx context.Context, cp *checker.CheckedProgram, fi 
 			mCP, mDiags := func() (*checker.CheckedProgram, []diag.Diagnostic) {
 				br.Cond = m.expr
 				defer func() { br.Cond = origCond }()
-				return checker.Check(cp.Program)
+				return checker.RecheckFunc(cp, fi.Decl.Name)
 			}()
 			if len(mDiags) > 0 || mCP == nil {
 				// Mutation broke type-checking/contract: guard is load-bearing.
 				continue
 			}
-			if allProved(mCP) {
-				survived = append(survived, m.kind)
+			tasks = append(tasks, mutTask{
+				branchIdx: bIdx,
+				mutIdx:    mIdx,
+				kind:      m.kind,
+				mCP:       mCP,
+			})
+		}
+	}
+
+	if len(tasks) > 0 {
+		taskSurvived := make([]bool, len(tasks))
+		workers := 1
+		if opts.Solver != "" && len(tasks) > 1 {
+			workers = runtime.GOMAXPROCS(0)
+			if workers < 1 {
+				workers = 1
+			}
+			if len(tasks) < workers {
+				workers = len(tasks)
+			}
+		}
+		if workers == 1 {
+			for i, tk := range tasks {
+				if ctx.Err() != nil {
+					break
+				}
+				taskSurvived[i] = smt.CheckFlowTagProofsAllProved(ctx, tk.mCP, fi.Decl.Name, opts.Solver)
+			}
+		} else {
+			jobs := make(chan int, len(tasks))
+			for i := range tasks {
+				jobs <- i
+			}
+			close(jobs)
+			var wg sync.WaitGroup
+			wg.Add(workers)
+			for w := 0; w < workers; w++ {
+				go func() {
+					defer wg.Done()
+					for idx := range jobs {
+						if ctx.Err() != nil {
+							continue
+						}
+						tk := tasks[idx]
+						taskSurvived[idx] = smt.CheckFlowTagProofsAllProved(ctx, tk.mCP, fi.Decl.Name, opts.Solver)
+					}
+				}()
+			}
+			wg.Wait()
+		}
+		for i, tk := range tasks {
+			if taskSurvived[i] {
+				metas[tk.branchIdx].survived[tk.mutIdx] = true
+			}
+		}
+	}
+
+	var findings []GapFinding
+	mutKinds := [2]string{"negated", "deleted"}
+	for bIdx := range metas {
+		var survived []string
+		for mIdx := 0; mIdx < 2; mIdx++ {
+			if metas[bIdx].survived[mIdx] {
+				survived = append(survived, mutKinds[mIdx])
 			}
 		}
 		if len(survived) > 0 {
@@ -426,8 +509,8 @@ func runProvesMutationAudit(ctx context.Context, cp *checker.CheckedProgram, fi 
 				Severity:   "HIGH",
 				Code:       "MUTATION_SURVIVED_GATE",
 				Symbol:     fi.Decl.Name,
-				Location:   loc,
-				Message:    fmt.Sprintf("guard condition (%s) in flow %q can be %s without breaking type-check or proves verification", condText, fi.Decl.Name, strings.Join(survived, "/")),
+				Location:   metas[bIdx].loc,
+				Message:    fmt.Sprintf("guard condition (%s) in flow %q can be %s without breaking type-check or proves verification", metas[bIdx].condText, fi.Decl.Name, strings.Join(survived, "/")),
 				Suggestion: "remove ineffective dummy conditions or strengthen the tag's `proves (...)` predicate so it depends on this guard",
 			})
 		}

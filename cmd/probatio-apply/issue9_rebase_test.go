@@ -102,6 +102,7 @@ func gateWitness(flagsSHA string) map[string]any {
 }
 
 func TestIssue9BatchRebaseDisjointJSONAndUnifiedRollback(t *testing.T) {
+	t.Parallel()
 	dir, flagsPath, polPath, flagsSHA, origFlags, schemas := makeIssue9FlagsFixtures(t)
 
 	plan1Path := writePlanJSON(t, dir, "plan1.json", makeIssue9PlanDoc(
@@ -189,6 +190,7 @@ func TestIssue9BatchRebaseDisjointJSONAndUnifiedRollback(t *testing.T) {
 }
 
 func TestIssue9PostApplyRebaseAfterRollbackAndForwardPlanAndChained3Way(t *testing.T) {
+	t.Parallel()
 	t.Run("rebase_after_rollback_plan_and_3way_chain", func(t *testing.T) {
 		dir, flagsPath, polPath, flagsSHA, origFlags, schemas := makeIssue9FlagsFixtures(t)
 		plan1Path := writePlanJSON(t, dir, "plan1.json", makeIssue9PlanDoc(
@@ -294,6 +296,7 @@ func TestIssue9PostApplyRebaseAfterRollbackAndForwardPlanAndChained3Way(t *testi
 }
 
 func TestIssue9NonJSONBidirectionalLensRebasePreservesCommentsAndEOL(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name     string
 		fileName string
@@ -409,6 +412,7 @@ func TestIssue9NonJSONBidirectionalLensRebasePreservesCommentsAndEOL(t *testing.
 }
 
 func TestIssue9FailClosedConflictAndSecurityCases(t *testing.T) {
+	t.Parallel()
 	assertUnchanged := func(t *testing.T, flagsPath string, orig []byte) {
 		t.Helper()
 		cur, err := os.ReadFile(flagsPath)
@@ -579,6 +583,7 @@ func TestIssue9FailClosedConflictAndSecurityCases(t *testing.T) {
 }
 
 func TestIssue9CLIFlagsAndEndToEndCompiledPlansRebase(t *testing.T) {
+	t.Parallel()
 	dir, flagsPath, polPath, flagsSHA, _, schemas := makeIssue9FlagsFixtures(t)
 	p1 := writePlanJSON(t, dir, "p1.json", makeIssue9PlanDoc(flagsSHA, schemas, []map[string]any{},
 		[]map[string]any{{"flow": "updateA", "schema": "Flags", "file": "flags.json", "op": "set", "key": "rollout.a", "allow": []string{"rollout.a"}, "old": "10", "new": "18", "witness_refs": []string{"w_gate"}}},
@@ -657,10 +662,6 @@ func TestIssue9CLIFlagsAndEndToEndCompiledPlansRebase(t *testing.T) {
 	}
 
 	// E2E test with compiled Probatio Ire binary emitting two disjoint Plan v2 files with real reads + witnesses.
-	root, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
 	tmp := t.TempDir()
 	ext := ""
 	if runtime.GOOS == "windows" {
@@ -725,10 +726,7 @@ flow main() -> Result<Unit, Error>
 	if err := os.WriteFile(ireFile, []byte(ireSrc), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	compiler := filepath.Join(tmp, "probatio-ire"+ext)
-	if out, err := exec.Command("go", "build", "-o", compiler, filepath.Join(root, "cmd", "probatio-ire")).CombinedOutput(); err != nil {
-		t.Fatalf("build compiler: %v\n%s", err, out)
-	}
+	compiler := sharedCompilerBin(t)
 	appBin := filepath.Join(tmp, "app"+ext)
 	if out, err := exec.Command(compiler, "build", ireFile, "-o", appBin).CombinedOutput(); err != nil {
 		t.Fatalf("build app.ire: %v\n%s", err, out)

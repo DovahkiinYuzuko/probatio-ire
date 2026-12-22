@@ -40,6 +40,7 @@ func cloneModDir(t *testing.T, src string) string {
 }
 
 func TestWave1PurityLockAndCertHardening(t *testing.T) {
+	t.Parallel()
 	// 1. Eager waiver status validation rejects anything other than PURE_TOTAL / PURE_PARTIAL.
 	for _, badStatus := range []string{"IMPURE", "PURE_ISOLATED_MUT", "INCONCLUSIVE", "BOGUS"} {
 		wp := filepath.Join(t.TempDir(), "waivers.json")
@@ -174,6 +175,7 @@ func TestWave1PurityLockAndCertHardening(t *testing.T) {
 }
 
 func TestWave1VerifierBypassHardening(t *testing.T) {
+	t.Parallel()
 	compiler := buildCompiler(t)
 
 	srcDir := t.TempDir()
