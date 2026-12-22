@@ -49,7 +49,39 @@ entry flow main() -> Result<Unit, Error>
 
 ## Usage
 
-### 1. Build
+### 1. Install
+
+Downloads the latest GitHub Releases archive (`probatio-ire`, `probatio-apply`, and `probatio-verify`), verifies its SHA-256 checksum against `checksums.txt`, installs binaries under `$HOME/.probatio/probatio-ire/bin/` (with `LICENSE.MIT` and `README*` in the parent directory), and adds `bin/` to `PATH` without duplicating entries.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/DovahkiinYuzuko/probatio-ire/HEAD/install.sh | sh
+```
+
+<details>
+<summary>PowerShell</summary>
+
+```powershell
+irm https://raw.githubusercontent.com/DovahkiinYuzuko/probatio-ire/HEAD/install.ps1 | iex
+```
+
+</details>
+
+<details>
+<summary>Options and Uninstall</summary>
+
+| Goal | macOS / Linux (`sh`) | Windows (`pwsh` / PowerShell) |
+| :--- | :--- | :--- |
+| Pin a version | `curl -fsSL https://raw.githubusercontent.com/DovahkiinYuzuko/probatio-ire/HEAD/install.sh \| sh -s -- --version v0.1.0` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/DovahkiinYuzuko/probatio-ire/HEAD/install.ps1))) -Version v0.1.0` |
+| Skip `PATH` update | `--no-modify-path` (or `PROBATIO_IRE_NO_MODIFY_PATH=1`) | `-NoModifyPath` (or `$env:PROBATIO_IRE_NO_MODIFY_PATH='1'`) |
+| Custom install root | `PROBATIO_IRE_HOME=/path/to/dir` | `$env:PROBATIO_IRE_HOME='C:\path\to\dir'` |
+| Uninstall | `--uninstall` | `-Uninstall` |
+
+- You can also pin the version via `PROBATIO_IRE_VERSION`.
+- Starting from the next release, the scripts will also be attached directly to GitHub Releases (`https://github.com/DovahkiinYuzuko/probatio-ire/releases/latest/download/install.sh` and `install.ps1`).
+
+</details>
+
+### 2. Build (from source)
 
 Build the `probatio-ire` compiler. For building the companion `probatio-apply` and `probatio-verify` binaries and running tests, see [`docs/DEVELOPMENT.en.md`](./docs/DEVELOPMENT.en.md).
 
@@ -66,7 +98,7 @@ go build -o probatio-ire.exe ./cmd/probatio-ire
 
 </details>
 
-### 2. Compile `.ire` to Go and Run It
+### 3. Compile `.ire` to Go and Run It
 
 Compile-and-run [`examples/formal_stdlib/main.ire`](./examples/formal_stdlib/main.ire) (which needs no config file) with `run`, and inspect emitted Go source with `emit-go` (`emit-go` writes the full output to stdout when `-o` is omitted).
 
@@ -99,7 +131,7 @@ total=100 bigSq=81000000000000000000000000000000000000 fmt=100
 
 </details>
 
-### 3. Checking File I/O Schemas and Staging Plans
+### 4. Checking File I/O Schemas and Staging Plans
 
 Run static checks (`check`) and dry-run plan generation (`plan`) on the 3-file [`examples/theme_app/`](./examples/theme_app) example, or inspect contract violations on [`examples/bad_cases/`](./examples/bad_cases).
 

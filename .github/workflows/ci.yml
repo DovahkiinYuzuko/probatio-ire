@@ -165,6 +165,276 @@ jobs:
           & $apply --dir examples/release_gate --policy $rgPolicy --check-only --json $planJson
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Verify installer & release manifest (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sh -n install.sh
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck -s sh install.sh
+          fi
+
+          # Validate release-manifest.txt entries and safety rules.
+          MANIFEST="release-manifest.txt"
+          [ -f "$MANIFEST" ] || { echo "ERROR: ${MANIFEST} not found" >&2; exit 1; }
+          declare -A SEEN_DEST=()
+          BIN_COUNT=0
+          LINE_NO=0
+          while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+            LINE_NO=$((LINE_NO + 1))
+            line="${raw_line%$'\r'}"
+            line="${line#"${line%%[![:space:]]*}"}"
+            if [ -z "$line" ] || [ "${line#\#}" != "$line" ]; then
+              continue
+            fi
+            read -r kind src dest extra <<< "$line"
+            [ -z "${extra:-}" ] || { echo "ERROR: Too many fields at ${MANIFEST}:${LINE_NO}" >&2; exit 1; }
+            [ -n "${kind:-}" ] && [ -n "${src:-}" ] || { echo "ERROR: Missing fields at ${MANIFEST}:${LINE_NO}" >&2; exit 1; }
+            case "$src" in
+              /*|*\\*|*[[:cntrl:]]*|?:*|..|../*|*/../*|*/..) echo "ERROR: Unsafe src at ${MANIFEST}:${LINE_NO}: ${src}" >&2; exit 1 ;;
+            esac
+            norm_src="${src#./}"
+            if [ -z "${dest:-}" ]; then
+              if [ "$kind" = "bin" ]; then dest="bin/$(basename "$norm_src")"; else dest="$norm_src"; fi
+            fi
+            case "$dest" in
+              /*|*\\*|*[[:cntrl:]]*|?:*|..|../*|*/../*|*/..) echo "ERROR: Unsafe dest at ${MANIFEST}:${LINE_NO}: ${dest}" >&2; exit 1 ;;
+            esac
+            norm_dest="${dest#./}"
+            case "$kind" in
+              bin) [ -d "$src" ] || { echo "ERROR: Missing bin dir: ${src}" >&2; exit 1; }; BIN_COUNT=$((BIN_COUNT + 1)) ;;
+              file) [ -f "$src" ] || { echo "ERROR: Missing file: ${src}" >&2; exit 1; } ;;
+              dir) [ -d "$src" ] || { echo "ERROR: Missing dir: ${src}" >&2; exit 1; } ;;
+              *) echo "ERROR: Unknown kind '${kind}' at ${MANIFEST}:${LINE_NO}" >&2; exit 1 ;;
+            esac
+            [ -z "${SEEN_DEST[$norm_dest]:-}" ] || { echo "ERROR: Duplicate dest: ${norm_dest}" >&2; exit 1; }
+            SEEN_DEST[$norm_dest]=1
+          done < "$MANIFEST"
+          [ "$BIN_COUNT" -ge 1 ] || { echo "ERROR: No bin entries in ${MANIFEST}" >&2; exit 1; }
+
+          # Smoke-test install.sh against a local HTTP mock server.
+          python3 - <<'PY'
+          import functools, hashlib, http.server, os, shutil, socketserver, subprocess, tarfile, tempfile, threading
+          from pathlib import Path
+
+          repo_root = Path.cwd()
+          with tempfile.TemporaryDirectory() as tmp:
+              tmp = Path(tmp)
+              srv_root = tmp / "srv"
+              tag_new = "v9.9.9"
+              tag_old = "v0.1.0"
+              os_name = "linux"
+              arch = "amd64"
+              import platform
+              if platform.machine().lower() in ("aarch64", "arm64"):
+                  arch = "arm64"
+              if platform.system().lower() == "darwin":
+                  os_name = "darwin"
+
+              def make_tar(tag: str, flat: bool):
+                  out_dir = srv_root / tag
+                  out_dir.mkdir(parents=True, exist_ok=True)
+                  stage = tmp / f"stage-{tag}"
+                  stage.mkdir()
+                  target_bin = stage if flat else (stage / "bin")
+                  target_bin.mkdir(parents=True, exist_ok=True)
+                  for name in ("probatio-ire", "probatio-apply", "probatio-verify"):
+                      f = target_bin / name
+                      f.write_text(f"#!/bin/sh\necho {name}-{tag}\n", encoding="utf-8")
+                      f.chmod(0o755)
+                  (stage / "LICENSE.MIT").write_text("MIT", encoding="utf-8")
+                  (stage / "README.md").write_text("README", encoding="utf-8")
+                  arc_name = f"probatio-ire-{tag}-{os_name}-{arch}.tar.gz"
+                  arc_path = out_dir / arc_name
+                  with tarfile.open(arc_path, "w:gz") as tf:
+                      tf.add(stage, arcname=".")
+                  digest = hashlib.sha256(arc_path.read_bytes()).hexdigest()
+                  (out_dir / "checksums.txt").write_text(f"{digest}  {arc_name}\n", encoding="utf-8")
+                  return arc_name, out_dir
+
+              make_tar(tag_new, flat=False)
+              make_tar(tag_old, flat=True)
+
+              handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(srv_root))
+              with socketserver.TCPServer(("127.0.0.1", 0), handler) as httpd:
+                  port = httpd.server_address[1]
+                  t = threading.Thread(target=httpd.serve_forever, daemon=True)
+                  t.start()
+                  try:
+                      fake_home = tmp / "home"
+                      fake_home.mkdir()
+                      install_dir = fake_home / ".probatio" / "probatio-ire"
+                      env = os.environ.copy()
+                      env["HOME"] = str(fake_home)
+                      env["SHELL"] = "/bin/bash"
+                      env["PROBATIO_IRE_HOME"] = str(install_dir)
+                      env["PROBATIO_IRE_DOWNLOAD_BASE"] = f"http://127.0.0.1:{port}"
+
+                      def run_sh(*args):
+                          return subprocess.run(["sh", str(repo_root / "install.sh"), *args], env=env, capture_output=True, text=True)
+
+                      # 1. New layout install + PATH update (no duplicate on re-run)
+                      r = run_sh("--version", tag_new)
+                      assert r.returncode == 0, r.stderr + r.stdout
+                      assert (install_dir / "bin" / "probatio-ire").is_file()
+                      assert (install_dir / "LICENSE.MIT").is_file()
+                      assert (install_dir / ".probatio-ire-installed").is_file()
+                      bashrc = fake_home / ".bashrc"
+                      assert bashrc.read_text(encoding="utf-8").count("# >>> probatio-ire >>>") == 1
+
+                      # 2. Legacy flat layout + overwrite update
+                      r = run_sh("--version", tag_old)
+                      assert r.returncode == 0, r.stderr + r.stdout
+                      assert (install_dir / "bin" / "probatio-ire").is_file()
+                      assert "legacy-flat" in (install_dir / ".probatio-ire-installed").read_text(encoding="utf-8")
+                      assert bashrc.read_text(encoding="utf-8").count("# >>> probatio-ire >>>") == 1
+
+                      # 3. Checksum mismatch must fail and preserve existing install
+                      bad_dir = srv_root / "v9.9.8"
+                      shutil.copytree(srv_root / tag_new, bad_dir)
+                      old_arc = bad_dir / f"probatio-ire-{tag_new}-{os_name}-{arch}.tar.gz"
+                      new_arc = bad_dir / f"probatio-ire-v9.9.8-{os_name}-{arch}.tar.gz"
+                      old_arc.rename(new_arc)
+                      (bad_dir / "checksums.txt").write_text(f"{'0'*64}  {new_arc.name}\n", encoding="utf-8")
+                      r = run_sh("--version", "v9.9.8")
+                      assert r.returncode != 0, "Expected checksum mismatch failure"
+                      assert (install_dir / "bin" / "probatio-ire").is_file()
+                      assert "v0.1.0" in (install_dir / ".probatio-ire-installed").read_text(encoding="utf-8")
+
+                      # 4. --no-modify-path must not touch profile
+                      env_no_path = env.copy()
+                      alt_home = tmp / "home2"
+                      alt_home.mkdir()
+                      env_no_path["HOME"] = str(alt_home)
+                      env_no_path["PROBATIO_IRE_HOME"] = str(alt_home / ".probatio" / "probatio-ire")
+                      r = subprocess.run(["sh", str(repo_root / "install.sh"), "--version", tag_new, "--no-modify-path"], env=env_no_path, capture_output=True, text=True)
+                      assert r.returncode == 0, r.stderr + r.stdout
+                      assert not (alt_home / ".bashrc").exists()
+
+                      # 5. Uninstall removes install dir and PATH block
+                      r = run_sh("--uninstall")
+                      assert r.returncode == 0, r.stderr + r.stdout
+                      assert not install_dir.exists()
+                      assert "# >>> probatio-ire >>>" not in bashrc.read_text(encoding="utf-8")
+
+                      # 6. Safety guard rejects directory without marker
+                      unsafe_dir = tmp / "unsafe"
+                      unsafe_dir.mkdir()
+                      env_unsafe = env.copy()
+                      env_unsafe["PROBATIO_IRE_HOME"] = str(unsafe_dir)
+                      r = subprocess.run(["sh", str(repo_root / "install.sh"), "--uninstall"], env=env_unsafe, capture_output=True, text=True)
+                      assert r.returncode != 0, "Expected safety guard refusal"
+                      assert unsafe_dir.exists()
+                  finally:
+                      httpd.shutdown()
+          print("SUCCESS: install.sh mock smoke checks passed")
+          PY
+
+      - name: Verify installer script (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tokens = $null
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'install.ps1'), [ref]$tokens, [ref]$errors)
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_.Message }
+            exit 1
+          }
+
+          @'
+          import functools, hashlib, http.server, os, platform, shutil, socketserver, subprocess, tempfile, threading, zipfile
+          from pathlib import Path
+
+          repo_root = Path.cwd()
+          with tempfile.TemporaryDirectory() as tmp:
+              tmp = Path(tmp)
+              srv_root = tmp / "srv"
+              tag_new = "v9.9.9"
+              tag_old = "v0.1.0"
+              arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "amd64"
+
+              def make_zip(tag: str, flat: bool):
+                  out_dir = srv_root / tag
+                  out_dir.mkdir(parents=True, exist_ok=True)
+                  stage = tmp / f"stage-{tag}"
+                  target_bin = stage if flat else (stage / "bin")
+                  target_bin.mkdir(parents=True, exist_ok=True)
+                  for name in ("probatio-ire.exe", "probatio-apply.exe", "probatio-verify.exe"):
+                      (target_bin / name).write_bytes(b"fake-exe")
+                  (stage / "LICENSE.MIT").write_text("MIT", encoding="utf-8")
+                  (stage / "README.md").write_text("README", encoding="utf-8")
+                  arc_name = f"probatio-ire-{tag}-windows-{arch}.zip"
+                  arc_path = out_dir / arc_name
+                  with zipfile.ZipFile(arc_path, "w", zipfile.ZIP_DEFLATED) as zf:
+                      for p in stage.rglob("*"):
+                          if p.is_file():
+                              zf.write(p, p.relative_to(stage).as_posix())
+                  digest = hashlib.sha256(arc_path.read_bytes()).hexdigest()
+                  (out_dir / "checksums.txt").write_text(f"{digest}  {arc_name}\n", encoding="utf-8")
+                  return arc_name
+
+              make_zip(tag_new, flat=False)
+              make_zip(tag_old, flat=True)
+
+              handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(srv_root))
+              with socketserver.TCPServer(("127.0.0.1", 0), handler) as httpd:
+                  port = httpd.server_address[1]
+                  t = threading.Thread(target=httpd.serve_forever, daemon=True)
+                  t.start()
+                  try:
+                      fake_home = tmp / "home"
+                      fake_home.mkdir()
+                      install_dir = fake_home / ".probatio" / "probatio-ire"
+                      env = os.environ.copy()
+                      env["HOME"] = str(fake_home)
+                      env["USERPROFILE"] = str(fake_home)
+                      env["PROBATIO_IRE_HOME"] = str(install_dir)
+                      env["PROBATIO_IRE_DOWNLOAD_BASE"] = f"http://127.0.0.1:{port}"
+
+                      def run_ps(*args):
+                          return subprocess.run(["pwsh", "-NoProfile", "-File", str(repo_root / "install.ps1"), *args], env=env, capture_output=True, text=True)
+
+                      r = run_ps("-Version", tag_new, "-NoModifyPath")
+                      assert r.returncode == 0, r.stderr + r.stdout
+                      assert (install_dir / "bin" / "probatio-ire.exe").is_file()
+                      assert (install_dir / "LICENSE.MIT").is_file()
+                      assert (install_dir / ".probatio-ire-installed").is_file()
+
+                      r = run_ps("-Version", tag_old, "-NoModifyPath")
+                      assert r.returncode == 0, r.stderr + r.stdout
+                      assert (install_dir / "bin" / "probatio-ire.exe").is_file()
+                      assert "legacy-flat" in (install_dir / ".probatio-ire-installed").read_text(encoding="utf-8")
+
+                      bad_dir = srv_root / "v9.9.8"
+                      shutil.copytree(srv_root / tag_new, bad_dir)
+                      old_arc = bad_dir / f"probatio-ire-{tag_new}-windows-{arch}.zip"
+                      new_arc = bad_dir / f"probatio-ire-v9.9.8-windows-{arch}.zip"
+                      old_arc.rename(new_arc)
+                      (bad_dir / "checksums.txt").write_text(f"{'0'*64}  {new_arc.name}\n", encoding="utf-8")
+                      r = run_ps("-Version", "v9.9.8", "-NoModifyPath")
+                      assert r.returncode != 0, "Expected checksum mismatch failure"
+                      assert "v0.1.0" in (install_dir / ".probatio-ire-installed").read_text(encoding="utf-8")
+
+                      r = run_ps("-Uninstall", "-NoModifyPath")
+                      assert r.returncode == 0, r.stderr + r.stdout
+                      assert not install_dir.exists()
+
+                      unsafe_dir = tmp / "unsafe"
+                      unsafe_dir.mkdir()
+                      env_unsafe = env.copy()
+                      env_unsafe["PROBATIO_IRE_HOME"] = str(unsafe_dir)
+                      r = subprocess.run(["pwsh", "-NoProfile", "-File", str(repo_root / "install.ps1"), "-Uninstall", "-NoModifyPath"], env=env_unsafe, capture_output=True, text=True)
+                      assert r.returncode != 0, "Expected safety guard refusal"
+                      assert unsafe_dir.exists()
+                  finally:
+                      httpd.shutdown()
+          print("SUCCESS: install.ps1 mock smoke checks passed")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Run strict JSON fuzz smoke
         if: runner.os != 'Windows'
         run: go test -fuzz=FuzzParseStrictJSON -fuzztime=10s ./runtime/rt

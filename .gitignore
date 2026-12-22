@@ -48,6 +48,9 @@
 !README.en.md
 !LICENSE.*
 !purity.lock.json
+!release-manifest.txt
+!install.ps1
+!install.sh
 # .gitignores/runtime.gitignore
 # Runtime package
 !runtime/

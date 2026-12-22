@@ -60,6 +60,93 @@ jobs:
           fi
           echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
 
+          MANIFEST="release-manifest.txt"
+          [ -f "$MANIFEST" ] || { echo "ERROR: ${MANIFEST} not found" >&2; exit 1; }
+
+          validate_rel_path() {
+            local p="$1"
+            local label="$2"
+            if [ -z "$p" ]; then
+              echo "ERROR: Empty ${label} in ${MANIFEST}" >&2
+              exit 1
+            fi
+            case "$p" in
+              /*|*\\*|*[[:cntrl:]]*|?:*)
+                echo "ERROR: Unsafe ${label} in ${MANIFEST}: ${p}" >&2
+                exit 1
+                ;;
+              ..|../*|*/../*|*/..)
+                echo "ERROR: Parent traversal in ${label} in ${MANIFEST}: ${p}" >&2
+                exit 1
+                ;;
+            esac
+          }
+
+          declare -a ENTRIES=()
+          declare -A SEEN_DEST=()
+          BIN_COUNT=0
+          LINE_NO=0
+          while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+            LINE_NO=$((LINE_NO + 1))
+            line="${raw_line%$'\r'}"
+            line="${line#"${line%%[![:space:]]*}"}"
+            if [ -z "$line" ] || [ "${line#\#}" != "$line" ]; then
+              continue
+            fi
+
+            read -r kind src dest extra <<< "$line"
+            if [ -n "${extra:-}" ]; then
+              echo "ERROR: Too many fields at ${MANIFEST}:${LINE_NO}: ${line}" >&2
+              exit 1
+            fi
+            if [ -z "${kind:-}" ] || [ -z "${src:-}" ]; then
+              echo "ERROR: Missing fields at ${MANIFEST}:${LINE_NO}: ${line}" >&2
+              exit 1
+            fi
+
+            validate_rel_path "$src" "source path (line ${LINE_NO})"
+            norm_src="${src#./}"
+            if [ -z "${dest:-}" ]; then
+              if [ "$kind" = "bin" ]; then
+                dest="bin/$(basename "$norm_src")"
+              else
+                dest="$norm_src"
+              fi
+            fi
+            validate_rel_path "$dest" "destination path (line ${LINE_NO})"
+            norm_dest="${dest#./}"
+
+            case "$kind" in
+              bin)
+                [ -d "$src" ] || { echo "ERROR: bin source directory not found (${MANIFEST}:${LINE_NO}): ${src}" >&2; exit 1; }
+                BIN_COUNT=$((BIN_COUNT + 1))
+                ;;
+              file)
+                [ -f "$src" ] || { echo "ERROR: file source not found (${MANIFEST}:${LINE_NO}): ${src}" >&2; exit 1; }
+                ;;
+              dir)
+                [ -d "$src" ] || { echo "ERROR: dir source not found (${MANIFEST}:${LINE_NO}): ${src}" >&2; exit 1; }
+                ;;
+              *)
+                echo "ERROR: Unknown entry kind '${kind}' at ${MANIFEST}:${LINE_NO}" >&2
+                exit 1
+                ;;
+            esac
+
+            if [ -n "${SEEN_DEST[$norm_dest]:-}" ]; then
+              echo "ERROR: Duplicate destination '${norm_dest}' at ${MANIFEST}:${LINE_NO}" >&2
+              exit 1
+            fi
+            SEEN_DEST[$norm_dest]=1
+            ENTRIES+=("${kind}"$'\t'"${src}"$'\t'"${norm_dest}")
+          done < "$MANIFEST"
+
+          if [ "$BIN_COUNT" -lt 1 ]; then
+            echo "ERROR: ${MANIFEST} must declare at least one 'bin' entry" >&2
+            exit 1
+          fi
+
+          rm -rf dist
           mkdir -p dist
           TARGETS=(
             "linux/amd64"
@@ -82,25 +169,41 @@ jobs:
             PKG_NAME="probatio-ire-${TAG}-${GOOS}-${GOARCH}"
             mkdir -p "$STAGE_DIR"
 
-            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" -o "${STAGE_DIR}/probatio-ire${EXT}" ./cmd/probatio-ire
-            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" -o "${STAGE_DIR}/probatio-apply${EXT}" ./cmd/probatio-apply
-            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" -o "${STAGE_DIR}/probatio-verify${EXT}" ./cmd/probatio-verify
-
-            cp LICENSE.MIT "$STAGE_DIR/"
-            cp README.md "$STAGE_DIR/"
-            if [ -f README.en.md ]; then
-              cp README.en.md "$STAGE_DIR/"
-            fi
+            for entry in "${ENTRIES[@]}"; do
+              IFS=$'\t' read -r kind src norm_dest <<< "$entry"
+              case "$kind" in
+                bin)
+                  out_path="${STAGE_DIR}/${norm_dest}"
+                  if [ -n "$EXT" ] && [ "${out_path%$EXT}" = "$out_path" ]; then
+                    out_path="${out_path}${EXT}"
+                  fi
+                  mkdir -p "$(dirname "$out_path")"
+                  CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" -o "$out_path" "$src"
+                  ;;
+                file)
+                  out_path="${STAGE_DIR}/${norm_dest}"
+                  mkdir -p "$(dirname "$out_path")"
+                  cp "$src" "$out_path"
+                  ;;
+                dir)
+                  out_path="${STAGE_DIR}/${norm_dest}"
+                  mkdir -p "$(dirname "$out_path")"
+                  cp -R "$src" "$out_path"
+                  ;;
+              esac
+            done
 
             if [ "$GOOS" = "windows" ]; then
-              (cd "$STAGE_DIR" && zip -q "../${PKG_NAME}.zip" ./*)
+              (cd "$STAGE_DIR" && zip -r -q "../${PKG_NAME}.zip" .)
             else
               tar -C "$STAGE_DIR" -czf "dist/${PKG_NAME}.tar.gz" .
             fi
             rm -rf "$STAGE_DIR"
           done
 
-          (cd dist && sha256sum *.tar.gz *.zip > checksums.txt)
+          cp install.ps1 dist/install.ps1
+          cp install.sh dist/install.sh
+          (cd dist && sha256sum *.tar.gz *.zip install.ps1 install.sh > checksums.txt)
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4

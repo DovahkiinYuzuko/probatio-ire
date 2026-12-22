@@ -1,0 +1,15 @@
+# probatio-ire release archive manifest
+# Format: <kind> <source-path> [archive-relative-dest-path]
+#   bin  : Go main package built with CGO_ENABLED=0 (Windows appends .exe automatically).
+#          Default dest: bin/<basename-of-source-path>
+#   file : Regular file copied into the archive stage directory.
+#          Default dest: <source-path>
+#   dir  : Directory copied recursively into the archive stage directory.
+#          Default dest: <source-path>
+
+bin ./cmd/probatio-ire bin/probatio-ire
+bin ./cmd/probatio-apply bin/probatio-apply
+bin ./cmd/probatio-verify bin/probatio-verify
+file LICENSE.MIT
+file README.md
+file README.en.md

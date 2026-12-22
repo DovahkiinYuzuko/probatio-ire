@@ -49,7 +49,39 @@ entry flow main() -> Result<Unit, Error>
 
 ## 使い方
 
-### 1. ビルド
+### 1. インストール
+
+GitHub Releases の最新バイナリ（`probatio-ire`・`probatio-apply`・`probatio-verify`）を SHA-256 検証付きで `$HOME/.probatio/probatio-ire/bin/` に配置し、`PATH` へ重複なしで追加します。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/DovahkiinYuzuko/probatio-ire/HEAD/install.sh | sh
+```
+
+<details>
+<summary>PowerShell</summary>
+
+```powershell
+irm https://raw.githubusercontent.com/DovahkiinYuzuko/probatio-ire/HEAD/install.ps1 | iex
+```
+
+</details>
+
+<details>
+<summary>オプションとアンインストール</summary>
+
+| 目的 | macOS / Linux (`sh`) | Windows (`pwsh` / PowerShell) |
+| :--- | :--- | :--- |
+| バージョン指定 | `curl -fsSL https://raw.githubusercontent.com/DovahkiinYuzuko/probatio-ire/HEAD/install.sh \| sh -s -- --version v0.1.0` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/DovahkiinYuzuko/probatio-ire/HEAD/install.ps1))) -Version v0.1.0` |
+| `PATH` を変更しない | `--no-modify-path`（または `PROBATIO_IRE_NO_MODIFY_PATH=1`） | `-NoModifyPath`（または `$env:PROBATIO_IRE_NO_MODIFY_PATH='1'`） |
+| インストール先変更 | `PROBATIO_IRE_HOME=/path/to/dir` | `$env:PROBATIO_IRE_HOME='C:\path\to\dir'` |
+| アンインストール | `--uninstall` | `-Uninstall` |
+
+- `PROBATIO_IRE_VERSION` で環境変数からバージョンを指定することもできます。
+- 次回リリース以降は GitHub Releases アセット（`https://github.com/DovahkiinYuzuko/probatio-ire/releases/latest/download/install.sh` および `install.ps1`）からも取得できます。
+
+</details>
+
+### 2. ビルド（ソースからビルドする場合）
 
 `probatio-ire` をビルドします。補助バイナリ `probatio-apply` と `probatio-verify` を含めたビルド手順やテスト方法は [`docs/DEVELOPMENT.md`](./docs/DEVELOPMENT.md) にまとめています。
 
@@ -66,7 +98,7 @@ go build -o probatio-ire.exe ./cmd/probatio-ire
 
 </details>
 
-### 2. `.ire` を Go コードへ変換して実行する
+### 3. `.ire` を Go コードへ変換して実行する
 
 設定ファイルなしの [`examples/formal_stdlib/main.ire`](./examples/formal_stdlib/main.ire) をコンパイルして実行（`run`）し、生成される Go コードを `emit-go` で確認します（`emit-go` は出力先を省略すると標準出力へ全文を出すため、ファイルに保存する場合は `-o` を付けます）。
 
@@ -99,7 +131,7 @@ total=100 bigSq=81000000000000000000000000000000000000 fmt=100
 
 </details>
 
-### 3. ファイル I/O スキーマの検査と変更計画の出力
+### 4. ファイル I/O スキーマの検査と変更計画の出力
 
 3 ファイル構成の [`examples/theme_app/`](./examples/theme_app) に対して静的検査（`check`）と変更計画のドライラン（`plan`）を実行します。あわせて契約違反を集めた [`examples/bad_cases/`](./examples/bad_cases) も試せます。
 
