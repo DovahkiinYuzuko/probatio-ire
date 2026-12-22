@@ -404,6 +404,54 @@ func maybeRunBinaryCacheGC(cacheDir string) {
 }
 
 func copyBinaryAtomic(srcPath, dstPath string) error {
+	if runtime.GOOS != "windows" {
+		if cpExe, err := exec.LookPath("cp"); err == nil {
+			return copyBinaryViaSubprocess(cpExe, srcPath, dstPath)
+		}
+	}
+	return copyBinaryInProcess(srcPath, dstPath)
+}
+
+// copyBinaryViaSubprocess copies srcPath to a fresh temporary path in dstPath's directory
+// inside a child process and atomically renames it into place. Because the parent Go process
+// never opens a writable file descriptor for the output inode, concurrent fork()/exec() calls
+// in other goroutines cannot leak a write descriptor and trigger ETXTBSY on Linux.
+func copyBinaryViaSubprocess(cpExe, srcPath, dstPath string) error {
+	dstDir := filepath.Dir(dstPath)
+	tmpPath := filepath.Join(dstDir, fmt.Sprintf(".probatio-bin-%d-%s", os.Getpid(), randomCacheHex(6)))
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	cmd := exec.Command(cpExe, "--", srcPath, tmpPath)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg != "" {
+			return fmt.Errorf("cp failed: %w: %s", err, msg)
+		}
+		return fmt.Errorf("cp failed: %w", err)
+	}
+	if err := os.Chmod(tmpPath, 0o755); err != nil && runtime.GOOS != "windows" {
+		return err
+	}
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		if runtime.GOOS == "windows" {
+			_ = os.Remove(dstPath)
+			if rerr := os.Rename(tmpPath, dstPath); rerr != nil {
+				return rerr
+			}
+		} else {
+			return err
+		}
+	}
+	cleanupTmp = false
+	return nil
+}
+
+func copyBinaryInProcess(srcPath, dstPath string) error {
 	src, err := os.Open(srcPath)
 	if err != nil {
 		return err

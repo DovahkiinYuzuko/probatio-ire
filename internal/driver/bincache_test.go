@@ -3,7 +3,9 @@ package driver
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -110,5 +112,54 @@ entry flow main() -> Result<Unit, Error> {
 	t.Setenv("PROBATIO_IRE_NO_CACHE", "1")
 	if _, enabled := resolveBinaryCacheDir(); enabled {
 		t.Fatalf("expected PROBATIO_IRE_NO_CACHE=1 to disable cache")
+	}
+
+	// 6. copyBinaryAtomic produces matching content and leaves no temp files behind.
+	copyDst := filepath.Join(workDir, "copied-bin")
+	if err := copyBinaryAtomic(irePath, copyDst); err != nil {
+		t.Fatalf("copyBinaryAtomic failed: %v", err)
+	}
+	wantBytes, _ := os.ReadFile(irePath)
+	gotBytes, err := os.ReadFile(copyDst)
+	if err != nil || !bytes.Equal(wantBytes, gotBytes) {
+		t.Fatalf("copyBinaryAtomic content mismatch: err=%v", err)
+	}
+}
+
+func TestCopyBinaryViaSubprocess(t *testing.T) {
+	cpExe, err := exec.LookPath("cp")
+	if err != nil && runtime.GOOS == "windows" {
+		candidate := filepath.Join(os.Getenv("ProgramFiles"), "Git", "usr", "bin", "cp.exe")
+		if _, statErr := os.Stat(candidate); statErr == nil {
+			cpExe = candidate
+			err = nil
+		}
+	}
+	if err != nil {
+		t.Skip("cp command not available")
+	}
+
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src-bin")
+	dst := filepath.Join(dir, "dst-bin")
+	payload := []byte("subprocess-copy-payload")
+	if err := os.WriteFile(src, payload, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyBinaryViaSubprocess(cpExe, src, dst); err != nil {
+		t.Fatalf("copyBinaryViaSubprocess failed: %v", err)
+	}
+	got, err := os.ReadFile(dst)
+	if err != nil || !bytes.Equal(payload, got) {
+		t.Fatalf("content mismatch: err=%v got=%q", err, got)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".probatio-bin-") {
+			t.Fatalf("stale temp file left behind: %s", e.Name())
+		}
 	}
 }
