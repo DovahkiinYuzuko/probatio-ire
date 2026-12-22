@@ -9,6 +9,16 @@ A language and compiler toolchain targeting Go 1.27, built around the idea: **wh
 
 Because strict type definitions across variables, functions, and file I/O also pair naturally with formal verification, features such as interval analysis, model checking, and SMT solver integration are included as secondary capabilities.
 
+## Contents
+
+- [What You Can Write](#what-you-can-write)
+- [Usage](#usage)
+- [Agent Skill](#agent-skill)
+- [Name Origin](#name-origin)
+- [Bundled Examples and Sample Outputs](#bundled-examples-and-sample-outputs)
+- [Detailed Documentation](#detailed-documentation)
+- [LICENSE](#license)
+
 ## What You Can Write
 
 Value-refined types (`type`), file schemas (`schema`), pure functions (`fn`), and capability-bearing procedures with ordering tags (`flow`) all live in one syntax.
@@ -76,7 +86,7 @@ irm https://raw.githubusercontent.com/DovahkiinYuzuko/probatio-ire/HEAD/install.
 | Uninstall | `--uninstall` | `-Uninstall` |
 
 - You can also pin the version via `PROBATIO_IRE_VERSION`.
-- Starting from the next release, the scripts will also be attached directly to GitHub Releases (`https://github.com/DovahkiinYuzuko/probatio-ire/releases/latest/download/install.sh` and `install.ps1`).
+- You can also download the scripts directly from GitHub Releases (`https://github.com/DovahkiinYuzuko/probatio-ire/releases/latest/download/install.sh` and `install.ps1`).
 
 </details>
 
@@ -197,9 +207,9 @@ Documentation is split by audience and purpose:
 
 | Document | Contents | Audience |
 | :--- | :--- | :--- |
-| [`docs/LANGUAGE.en.md`](./docs/LANGUAGE.en.md) | `.ire` types, constraints, `schema`, `flow`, proof tags, and `extern` | People writing `.ire` |
-| [`docs/CLI.en.md`](./docs/CLI.en.md) | Runtime dependencies, all 17 `probatio-ire` subcommands, `probatio-apply`, and `probatio-verify` flags and exit codes | Operators and CI users |
-| [`docs/ARCHITECTURE.en.md`](./docs/ARCHITECTURE.en.md) | Compilation pipeline, `CoreProgram`, 4-layer isolated modules, `puritycore`, lenses, transactions, trust boundaries, and repository layout | Architects, auditors, and maintainers |
+| [`references/en/LANGUAGE.md`](./references/en/LANGUAGE.md) | `.ire` types, constraints, `schema`, `flow`, proof tags, and `extern` | People writing `.ire` |
+| [`references/en/CLI.md`](./references/en/CLI.md) | Runtime dependencies, all 17 `probatio-ire` subcommands, `probatio-apply`, and `probatio-verify` flags and exit codes | Operators and CI users |
+| [`references/en/ARCHITECTURE.md`](./references/en/ARCHITECTURE.md) | Compilation pipeline, `CoreProgram`, 4-layer isolated modules, `puritycore`, lenses, transactions, trust boundaries, and repository layout | Architects, auditors, and maintainers |
 | [`docs/DEVELOPMENT.en.md`](./docs/DEVELOPMENT.en.md) | Cloning the repository, building all binaries, running tests, end-to-end workflow walkthrough, and CI/release overview | Contributors and local verifiers |
 
 ## LICENSE

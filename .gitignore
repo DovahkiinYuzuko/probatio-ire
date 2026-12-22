@@ -10,14 +10,8 @@
 # .gitignores/docs.gitignore
 # Public developer documentation (explicit files only)
 !docs/
-!docs/ARCHITECTURE.md
-!docs/ARCHITECTURE.en.md
-!docs/CLI.md
-!docs/CLI.en.md
 !docs/DEVELOPMENT.md
 !docs/DEVELOPMENT.en.md
-!docs/LANGUAGE.md
-!docs/LANGUAGE.en.md
 # .gitignores/examples.gitignore
 # Example programs and fixtures
 !examples/
@@ -40,6 +34,17 @@
 # Purity analysis core package
 !puritycore/
 !puritycore/*.go
+# .gitignores/references.gitignore
+# Public user/agent reference documentation (explicit files only)
+!references/
+!references/ja/
+!references/ja/LANGUAGE.md
+!references/ja/CLI.md
+!references/ja/ARCHITECTURE.md
+!references/en/
+!references/en/LANGUAGE.md
+!references/en/CLI.md
+!references/en/ARCHITECTURE.md
 # .gitignores/root.gitignore
 # Root published files
 !.gitattributes

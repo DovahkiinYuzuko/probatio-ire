@@ -1,6 +1,6 @@
 # Probatio Ire CLI リファレンス
 
-← [README](../README.md) | [English](./CLI.en.md)
+← [README](../../README.md) | [English](../en/CLI.md)
 
 配布バイナリ（`probatio-ire`・`probatio-apply`・`probatio-verify`）およびビルド済みアプリの実行時依存、全サブコマンド、フラグ制約、デフォルト値、終了コードをまとめています。
 
@@ -22,14 +22,14 @@
 | :--- | :--- | :--- |
 | **配布バイナリ単体で動作** | `probatio-ire`: `check`（`--solver` 未指定時）, `emit-go`, `validate`, `manifest`, `diff`, `trace-check`, `prove`（組み込み検査のみ）, `synthesize`, `emit-smt`, `agent-tools`, `audit-gaps`（`--solver` 未指定時）, `diagnose`（`--solver` 未指定時）, `witness`<br>`probatio-apply`（`--replay-bin` 未指定時） | なし |
 | **Go 1.27 以上が必要** | `probatio-ire`: `build`, `run`, `plan`, `scan-purity`<br>`probatio-verify` | 内部で `go build` / `go list` / `go env`（`scan-purity` と `--purity-lock` 時は `$GOROOT/src`）を参照 |
-| **任意で外部 Z3 が必要** | `probatio-ire`: `check --solver <bin>`, `prove --solver <bin>`, `audit-gaps --solver <bin>`, `diagnose --solver <bin>` | 指定した `z3` バイナリ（または [tools/pyz3shim](../tools/pyz3shim/README.md)） |
+| **任意で外部 Z3 が必要** | `probatio-ire`: `check --solver <bin>`, `prove --solver <bin>`, `audit-gaps --solver <bin>`, `diagnose --solver <bin>` | 指定した `z3` バイナリ（または [tools/pyz3shim](../../tools/pyz3shim/README.md)） |
 
 ## `probatio-ire` サブコマンド一覧
 
 - 引数なし・未知のサブコマンドは終了コード `2`、トップレベルの `-h` / `--help` / `help` は終了コード `0` を返します。
 - サブコマンド個別の `-h` / `--help` に対応しているのは `agent-tools`・`audit-gaps`・`diagnose`・`witness` のみです（`witness` 配下の `keygen` / `mint` / `verify` 個別、およびその他のサブコマンドでは未知フラグ扱いとなり終了コード `2`）。
 - 値付きロングフラグは原則 `--flag=value` 記法に対応しています。例外（非対応・一部対応）のみ各行に記載します。
-- `check --json` や `diagnose --json` の診断分類（`code_fix` / `contract_change` / `internal_compiler_error`）は [`docs/LANGUAGE.md`](./LANGUAGE.md#構造化診断の分類) を参照してください。
+- `check --json` や `diagnose --json` の診断分類（`code_fix` / `contract_change` / `internal_compiler_error`）は [`references/ja/LANGUAGE.md`](./LANGUAGE.md#構造化診断の分類) を参照してください。
 
 ### ビルド・検査・実行
 
@@ -157,6 +157,6 @@ probatio-verify [--json] [--purity-lock <file>] [--waivers <file>] [-h|--help] <
 
 ## 関連ドキュメント
 
-- `.ire` の型・構文・証明タグ・`extern`: [`docs/LANGUAGE.md`](./LANGUAGE.md)
-- 内部アーキテクチャ・信頼境界: [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md)
-- ビルド・テスト・ワークフロー追試: [`docs/DEVELOPMENT.md`](./DEVELOPMENT.md)
+- `.ire` の型・構文・証明タグ・`extern`: [`references/ja/LANGUAGE.md`](./LANGUAGE.md)
+- 内部アーキテクチャ・信頼境界: [`references/ja/ARCHITECTURE.md`](./ARCHITECTURE.md)
+- ビルド・テスト・ワークフロー追試: [`docs/DEVELOPMENT.md`](../../docs/DEVELOPMENT.md)

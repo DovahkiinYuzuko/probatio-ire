@@ -118,7 +118,7 @@ Pop-Location
 | ワークフロー | 対象環境・トリガー | 主な内容 |
 | :--- | :--- | :--- |
 | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | `push` (`banana`, `issue-*`) / `pull_request` / `workflow_dispatch`<br>`ubuntu-latest`, `windows-latest` | `go-test`: `go vet`, `go test -count=1 ./...`, 3 バイナリビルド, 4 サンプルの `check` / `prove`, `release_gate` スモーク（`validate .`・`scan-purity --out purity.lock.json` を含み、`probatio-verify` は終了コード `0` と `2` を許容）, Unix のみ `FuzzParseStrictJSON` 10 秒。<br>`oracle-verify`: `ubuntu-latest` で `tools/oracle` の `uv sync --frozen --extra verify` + `uv run pytest -v`。 |
-| [`.github/workflows/release.yml`](../.github/workflows/release.yml) | `v*` タグ / `workflow_dispatch`<br>`ubuntu-latest` | `verify` 通過後、`linux` / `darwin` / `windows` × `amd64` / `arm64` の 6 ターゲット向けに 3 バイナリを `CGO_ENABLED=0` でクロスビルド。アーカイブに `LICENSE.MIT`・`README.md`・`README.en.md` を同梱し `dist/checksums.txt` を生成（`workflow_dispatch` 時は `dev-<sha7>` の artifact アップロードのみ、`v*` タグ時に GitHub Release を作成）。 |
+| [`.github/workflows/release.yml`](../.github/workflows/release.yml) | `v*` タグ / `workflow_dispatch`<br>`ubuntu-latest` | `verify` 通過後、[`release-manifest.txt`](../release-manifest.txt) の定義に従い `linux` / `darwin` / `windows` × `amd64` / `arm64` の 6 ターゲット向けに 3 バイナリを `CGO_ENABLED=0` でクロスビルド（`bin/` 配下）。`LICENSE.MIT`・`README.md`・`README.en.md`・`references/{ja,en}/`・`examples/`・`sample/`・`stdlib/**/*.ire` を同梱し、`install.ps1`・`install.sh`・`checksums.txt` を添付（`workflow_dispatch` 時は `dev-<sha7>` の artifact アップロードのみ、`v*` タグ時に GitHub Release を作成）。 |
 
 ## リポジトリ運用上の注意
 
@@ -127,6 +127,6 @@ Pop-Location
 
 ## 関連ドキュメント
 
-- `.ire` の型・構文・証明タグ・`extern`: [`docs/LANGUAGE.md`](./LANGUAGE.md)
-- 全コマンド・フラグ・終了コード: [`docs/CLI.md`](./CLI.md)
-- 内部アーキテクチャ・信頼境界: [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md)
+- `.ire` の型・構文・証明タグ・`extern`: [`references/ja/LANGUAGE.md`](../references/ja/LANGUAGE.md)
+- 全コマンド・フラグ・終了コード: [`references/ja/CLI.md`](../references/ja/CLI.md)
+- 内部アーキテクチャ・信頼境界: [`references/ja/ARCHITECTURE.md`](../references/ja/ARCHITECTURE.md)

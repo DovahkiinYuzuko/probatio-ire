@@ -1,6 +1,6 @@
 # Probatio Ire Language Reference
 
-← [README](../README.en.md) | [日本語](./LANGUAGE.md)
+← [README](../../README.en.md) | [日本語](../ja/LANGUAGE.md)
 
 This document specifies the `.ire` type system, file schemas, pure functions, `flow` capabilities, proof tags, and Go standard library bindings (`extern`). All `.ire` files placed directly inside the same directory are compiled together automatically (subdirectories are not scanned recursively).
 
@@ -122,7 +122,7 @@ flow commitRelease(next: SemVer)
 
 ## Structured Diagnostic Categories
 
-Structured JSON diagnostics from `probatio-ire check --json` and `diagnose --json` (see [`docs/CLI.en.md`](./CLI.en.md)) are classified into three categories:
+Structured JSON diagnostics from `probatio-ire check --json` and `diagnose --json` (see [`references/en/CLI.md`](./CLI.md)) are classified into three categories:
 
 - `code_fix`: violations fixable in caller or implementation code
 - `contract_change`: violations requiring capability or type-boundary updates
@@ -143,10 +143,10 @@ extern fn os.Getenv(key: string) -> Result<Username, Error> as getUser
 ## Embedded Standard Library (`std/*`) and Boundary Verification
 
 - **`std/*` wrappers**: Eight bundled wrapper modules (`bytes`, `math`, `math/big`, `math/bits`, `path`, `strconv`, `strings`, `unicode/utf8`) can be imported as `import "std/strings"`.
-- **Independent verification**: `probatio-verify` audits `extern` signature fidelity, `rt.Copy*` defensive copies, and `extern pure` declarations (see [`docs/CLI.en.md`](./CLI.en.md)). Passing `--purity-lock <file>` also verifies the Go version, OS/ARCH, and `$GOROOT/src/<pkg>` file hashes (failing with `PURITY_LOCK_MISMATCH` on mismatch).
+- **Independent verification**: `probatio-verify` audits `extern` signature fidelity, `rt.Copy*` defensive copies, and `extern pure` declarations (see [`references/en/CLI.md`](./CLI.md)). Passing `--purity-lock <file>` also verifies the Go version, OS/ARCH, and `$GOROOT/src/<pkg>` file hashes (failing with `PURITY_LOCK_MISMATCH` on mismatch).
 
 ## Related Documentation
 
-- Commands, flags, and exit codes: [`docs/CLI.en.md`](./CLI.en.md)
-- Internal architecture and trust boundaries: [`docs/ARCHITECTURE.en.md`](./ARCHITECTURE.en.md)
-- Building, testing, and workflow walkthrough: [`docs/DEVELOPMENT.en.md`](./DEVELOPMENT.en.md)
+- Commands, flags, and exit codes: [`references/en/CLI.md`](./CLI.md)
+- Internal architecture and trust boundaries: [`references/en/ARCHITECTURE.md`](./ARCHITECTURE.md)
+- Building, testing, and workflow walkthrough: [`docs/DEVELOPMENT.en.md`](../../docs/DEVELOPMENT.en.md)

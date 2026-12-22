@@ -1,6 +1,6 @@
 # Probatio Ire アーキテクチャと設計境界
 
-← [README](../README.md) | [English](./ARCHITECTURE.en.md)
+← [README](../../README.md) | [English](../en/ARCHITECTURE.md)
 
 コンパイラ内部パイプライン、独立監査・適用器の構成、ランタイムのトランザクション設計、リポジトリ構成、および設計上の境界をまとめています。
 
@@ -70,7 +70,7 @@ flowchart TD
 
 ## トランザクション・レンズ・Rebase・証人記録
 
-- **厳格 JSON パーサと形式保持レンズ**: 組み込みの RFC 8259 厳格パーサ（[`runtime/rt/jsonraw.go`](../runtime/rt/jsonraw.go)）は、重複キー（`\uXXXX` 経由含む）・無効 UTF-8・末尾ゴミ・512 段超のネストを拒否します。byte-span 保持レンズ（`lens_span.go` / `lens_env.go` / `lens_toml.go` / `lens_yaml.go`）により、宣言外キー・コメント・改行（CRLF / LF）を保ったまま JSON / `.env` / `.toml` / `.yaml` を更新できます。
+- **厳格 JSON パーサと形式保持レンズ**: 組み込みの RFC 8259 厳格パーサ（[`runtime/rt/jsonraw.go`](../../runtime/rt/jsonraw.go)）は、重複キー（`\uXXXX` 経由含む）・無効 UTF-8・末尾ゴミ・512 段超のネストを拒否します。byte-span 保持レンズ（`lens_span.go` / `lens_env.go` / `lens_toml.go` / `lens_yaml.go`）により、宣言外キー・コメント・改行（CRLF / LF）を保ったまま JSON / `.env` / `.toml` / `.yaml` を更新できます。
 - **証人記録（`RecordWitness`）の配線**: コンパイラ生成コード（`internal/codegen/emit_caps.go`）では、`Mint_*` が `c.tx.RecordMintWitness(...)`（内部で `tx.RecordWitness` を呼び出し）を記録します。アフィン消費時は `c.tx.MarkWitnessConsumed(id)` を呼び、書き込み時は `Stage*WithWitnesses(..., wrefs)` 経由で Plan JSON へ証人記録を出力します。
 - **電子署名チケット**: `witness keygen` / `mint` / `verify` により、Ed25519 署名付きの分離チケット（`.witness.json`）を外部承認プロセス向けに発行・台帳消費できます（`internal/witness`）。
 - **Proof-Preserving Rebase とロールバック**: `probatio-apply` は適用前の逆計画を出力する `--rollback-out` と逆計画を適用する `--rollback` に加え、複数 Plan の競合判定・2 状態不変条件合成チェックを行う `--rebase` / `--rebase-after` を備えます。許可済み最小環境変数で対象バイナリを再実行照合する `--replay-bin` も利用できます。
@@ -103,6 +103,7 @@ flowchart TD
 | コンパイラ・解析コア | `internal/purity`, `puritycore` | 純粋性スキャナの薄いラッパー層と独立共有 TCB エンジン |
 | ランタイム・標準ライブラリ | `runtime`, `runtime/rt`, `stdlib` | 埋め込み対象ランタイム（厳格 JSON パーサ、4 形式レンズ、トランザクション、`rebase`、witness 評価）と `std/*` 8 モジュール |
 | サンプル・補助ツール | `examples/`, `sample/`, `tools/oracle`, `tools/pyz3shim` | 同梱サンプル 5 種と出力スナップショット、Python 独立 Z3 オラクル検証スイート、開発・CI 向け Z3 互換ラッパー |
+| ドキュメント | `references/ja/`, `references/en/`, `docs/` | 配布同梱の利用者向けリファレンス（日英）と、リポジトリ開発者向けガイド（`DEVELOPMENT*.md`） |
 
 ## 設計上の境界と信頼境界
 
@@ -120,11 +121,11 @@ flowchart TD
 
 ### 依存とリフレクション
 
-- **コアのゼロ依存と周辺ツール**: ルート `go.mod` の外部依存はゼロですが、`build` / `run` / `plan` / `scan-purity` / `probatio-verify` は実行環境に Go 1.27 以上を要求します。Python 側の独立オラクル検証は [`tools/oracle/`](../tools/oracle/README.md) に、ネイティブ `z3` なしの検証シムは [`tools/pyz3shim/`](../tools/pyz3shim/README.md) に分離しています。
+- **コアのゼロ依存と周辺ツール**: ルート `go.mod` の外部依存はゼロですが、`build` / `run` / `plan` / `scan-purity` / `probatio-verify` は実行環境に Go 1.27 以上を要求します。Python 側の独立オラクル検証は [`tools/oracle/`](../../tools/oracle/README.md) に、ネイティブ `z3` なしの検証シムは [`tools/pyz3shim/`](../../tools/pyz3shim/README.md) に分離しています。
 - **タグキー正規化での `reflect` 利用**: 生成アプリ本体のリフレクションは禁止していますが、`rt.CanonicalTagKey` の汎用フォールバック部および `Option` / `Result` / `List` / `Map` の `TagKey()` では、型タグ文字列生成のために `fmt.Sprintf("%T", ...)`（内部で `reflect` を利用）を使用しています。
 
 ## 関連ドキュメント
 
-- `.ire` の型・構文・証明タグ・`extern`: [`docs/LANGUAGE.md`](./LANGUAGE.md)
-- コマンド・フラグ・終了コード: [`docs/CLI.md`](./CLI.md)
-- ビルド・テスト・ワークフロー追試: [`docs/DEVELOPMENT.md`](./DEVELOPMENT.md)
+- `.ire` の型・構文・証明タグ・`extern`: [`references/ja/LANGUAGE.md`](./LANGUAGE.md)
+- コマンド・フラグ・終了コード: [`references/ja/CLI.md`](./CLI.md)
+- ビルド・テスト・ワークフロー追試: [`docs/DEVELOPMENT.md`](../../docs/DEVELOPMENT.md)

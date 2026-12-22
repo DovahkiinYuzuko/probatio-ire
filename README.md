@@ -9,6 +9,16 @@
 
 変数・関数・ファイル I/O に厳格な型を持たせる設計は形式検証とも相性がよさそうだと思い、区間解析やモデル検査、SMT ソルバ連携といった機能もサブ要素として組み込んでいます。
 
+## 目次
+
+- [どんなコードが書けるか](#どんなコードが書けるか)
+- [使い方](#使い方)
+- [エージェントスキル](#エージェントスキル)
+- [名前の由来](#名前の由来)
+- [同梱サンプルと出力見本](#同梱サンプルと出力見本)
+- [詳細ドキュメント](#詳細ドキュメント)
+- [LICENSE](#license)
+
 ## どんなコードが書けるか
 
 値域付きの型（`type`）、設定ファイルの静的スキーマ（`schema`）、純粋関数（`fn`）、I/O 権限と処理順タグを持つ手順（`flow`）を 1 つの構文で書けます。
@@ -76,7 +86,7 @@ irm https://raw.githubusercontent.com/DovahkiinYuzuko/probatio-ire/HEAD/install.
 | アンインストール | `--uninstall` | `-Uninstall` |
 
 - `PROBATIO_IRE_VERSION` で環境変数からバージョンを指定することもできます。
-- 次回リリース以降は GitHub Releases アセット（`https://github.com/DovahkiinYuzuko/probatio-ire/releases/latest/download/install.sh` および `install.ps1`）からも取得できます。
+- GitHub Releases アセット（`https://github.com/DovahkiinYuzuko/probatio-ire/releases/latest/download/install.sh` および `install.ps1`）からも取得できます。
 
 </details>
 
@@ -197,9 +207,9 @@ npx skills add DovahkiinYuzuko/probatio-ire
 
 | ドキュメント | 内容 | 対象読者 |
 | :--- | :--- | :--- |
-| [`docs/LANGUAGE.md`](./docs/LANGUAGE.md) | `.ire` の型・制約・`schema`・`flow`・証明タグ・`extern` の仕様 | `.ire` を書く人 |
-| [`docs/CLI.md`](./docs/CLI.md) | 実行時依存の切り分け、`probatio-ire` 全 17 サブコマンド、`probatio-apply`・`probatio-verify` のフラグと終了コード | ツール・CI で実行する人 |
-| [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | 全体パイプライン、`CoreProgram`、4 層隔離モジュール、`puritycore`、レンズ・トランザクション、信頼境界とディレクトリ構成 | 設計・監査・保守する人 |
+| [`references/ja/LANGUAGE.md`](./references/ja/LANGUAGE.md) | `.ire` の型・制約・`schema`・`flow`・証明タグ・`extern` の仕様 | `.ire` を書く人 |
+| [`references/ja/CLI.md`](./references/ja/CLI.md) | 実行時依存の切り分け、`probatio-ire` 全 17 サブコマンド、`probatio-apply`・`probatio-verify` のフラグと終了コード | ツール・CI で実行する人 |
+| [`references/ja/ARCHITECTURE.md`](./references/ja/ARCHITECTURE.md) | 全体パイプライン、`CoreProgram`、4 層隔離モジュール、`puritycore`、レンズ・トランザクション、信頼境界とディレクトリ構成 | 設計・監査・保守する人 |
 | [`docs/DEVELOPMENT.md`](./docs/DEVELOPMENT.md) | リポジトリを clone してビルド・テスト・ワークフロー追試・CI 確認を行う手順 | 開発・検証に参加する人 |
 
 ## LICENSE

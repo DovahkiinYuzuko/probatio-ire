@@ -7,9 +7,54 @@
 #   dir  : Directory copied recursively into the archive stage directory.
 #          Default dest: <source-path>
 
+# CLI binaries
 bin ./cmd/probatio-ire bin/probatio-ire
 bin ./cmd/probatio-apply bin/probatio-apply
 bin ./cmd/probatio-verify bin/probatio-verify
+
+# Root documents and license
 file LICENSE.MIT
 file README.md
 file README.en.md
+
+# Reference documentation (JA / EN)
+file references/ja/LANGUAGE.md
+file references/ja/CLI.md
+file references/ja/ARCHITECTURE.md
+file references/en/LANGUAGE.md
+file references/en/CLI.md
+file references/en/ARCHITECTURE.md
+
+# Examples
+file examples/bad_cases/violations.ire
+file examples/dogfood_baseline/baseline_policy.json
+file examples/dogfood_baseline/contract.ire
+file examples/dogfood_baseline/diff_report.json
+file examples/dogfood_baseline/main.ire
+file examples/dogfood_baseline/test_report.json
+file examples/formal_stdlib/main.ire
+file examples/release_gate/README.md
+file examples/release_gate/commands.ire
+file examples/release_gate/contract.ire
+file examples/release_gate/flags.json
+file examples/release_gate/gates.ire
+file examples/release_gate/rules.ire
+file examples/release_gate/service.json
+file examples/theme_app/app.ire
+file examples/theme_app/config.json
+file examples/theme_app/contract.ire
+
+# Sample outputs
+file sample/bad_cases_diag.json
+file sample/formal_stdlib.go
+file sample/theme_app_plan.json
+
+# Standard library module declarations (.ire only; compiled binary already embeds them)
+file stdlib/bytes.ire
+file stdlib/math.ire
+file stdlib/math/big.ire
+file stdlib/math/bits.ire
+file stdlib/path.ire
+file stdlib/strconv.ire
+file stdlib/strings.ire
+file stdlib/unicode/utf8.ire

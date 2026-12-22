@@ -1,6 +1,6 @@
 # Probatio Ire CLI Reference
 
-← [README](../README.en.md) | [日本語](./CLI.md)
+← [README](../../README.en.md) | [日本語](../ja/CLI.md)
 
 This document lists the runtime dependencies, subcommands, flag constraints, defaults, and exit codes for `probatio-ire`, `probatio-apply`, `probatio-verify`, and compiled executables.
 
@@ -22,14 +22,14 @@ The root `go.mod` depends only on the Go standard library, while individual subc
 | :--- | :--- | :--- |
 | **Standalone binary** | `probatio-ire`: `check` (without `--solver`), `emit-go`, `validate`, `manifest`, `diff`, `trace-check`, `prove` (built-in checks only), `synthesize`, `emit-smt`, `agent-tools`, `audit-gaps` (without `--solver`), `diagnose` (without `--solver`), `witness`<br>`probatio-apply` (without `--replay-bin`) | None |
 | **Requires Go 1.27+** | `probatio-ire`: `build`, `run`, `plan`, `scan-purity`<br>`probatio-verify` | Invokes `go build` / `go list` / `go env` (reads `$GOROOT/src` for `scan-purity` and `--purity-lock`) |
-| **Optional external Z3** | `probatio-ire`: `check --solver <bin>`, `prove --solver <bin>`, `audit-gaps --solver <bin>`, `diagnose --solver <bin>` | Specified `z3` binary (or [tools/pyz3shim](../tools/pyz3shim/README.en.md)) |
+| **Optional external Z3** | `probatio-ire`: `check --solver <bin>`, `prove --solver <bin>`, `audit-gaps --solver <bin>`, `diagnose --solver <bin>` | Specified `z3` binary (or [tools/pyz3shim](../../tools/pyz3shim/README.en.md)) |
 
 ## `probatio-ire` Subcommands
 
 - Invoking `probatio-ire` with no arguments or an unknown subcommand exits with `2`; top-level `-h`, `--help`, and `help` exit with `0`.
 - Only `agent-tools`, `audit-gaps`, `diagnose`, and `witness` implement subcommand-level `-h` / `--help` (`witness keygen` / `mint` / `verify` and all other subcommands treat them as unknown flags and exit with `2`).
 - Value-taking long flags support `--flag=value` by default; only exceptions are listed per row.
-- Diagnostic categories (`code_fix` / `contract_change` / `internal_compiler_error`) are documented in [`docs/LANGUAGE.en.md`](./LANGUAGE.en.md#structured-diagnostic-categories).
+- Diagnostic categories (`code_fix` / `contract_change` / `internal_compiler_error`) are documented in [`references/en/LANGUAGE.md`](./LANGUAGE.md#structured-diagnostic-categories).
 
 ### Build, Check, and Execution
 
@@ -157,6 +157,6 @@ Exit code: 1 (usage or conflicting --rollback/--rebase/--rebase-after return 2)
 
 ## Related Documentation
 
-- `.ire` types, syntax, proof tags, and `extern`: [`docs/LANGUAGE.en.md`](./LANGUAGE.en.md)
-- Internal architecture and trust boundaries: [`docs/ARCHITECTURE.en.md`](./ARCHITECTURE.en.md)
-- Building, testing, and workflow walkthrough: [`docs/DEVELOPMENT.en.md`](./DEVELOPMENT.en.md)
+- `.ire` types, syntax, proof tags, and `extern`: [`references/en/LANGUAGE.md`](./LANGUAGE.md)
+- Internal architecture and trust boundaries: [`references/en/ARCHITECTURE.md`](./ARCHITECTURE.md)
+- Building, testing, and workflow walkthrough: [`docs/DEVELOPMENT.en.md`](../../docs/DEVELOPMENT.en.md)

@@ -1,6 +1,6 @@
 # Probatio Ire 言語リファレンス
 
-← [README](../README.md) | [English](./LANGUAGE.en.md)
+← [README](../../README.md) | [English](../en/LANGUAGE.md)
 
 `.ire` ソースコードの型システム、ファイルスキーマ、純粋関数、`flow` 権限、証明タグ、Go 標準ライブラリ連携（`extern`）の仕様をまとめています。同じディレクトリ直下に置いた `.ire` ファイルは自動的にまとめてコンパイルされます（サブディレクトリは走査しません）。
 
@@ -122,7 +122,7 @@ flow commitRelease(next: SemVer)
 
 ## 構造化診断の分類
 
-`probatio-ire check --json` や `diagnose --json`（詳細は [`docs/CLI.md`](./CLI.md)）が返す各診断は、以下の 3 分類を持ちます。
+`probatio-ire check --json` や `diagnose --json`（詳細は [`references/ja/CLI.md`](./CLI.md)）が返す各診断は、以下の 3 分類を持ちます。
 
 - `code_fix`: 呼び出し側や実装コードの修正で解消できる違反
 - `contract_change`: 権限・型境界など契約定義の見直しを伴う違反
@@ -143,10 +143,10 @@ extern fn os.Getenv(key: string) -> Result<Username, Error> as getUser
 ## 埋め込み標準ライブラリ (`std/*`) と境界監査
 
 - **`std/*` ラッパー**: `import "std/strings"` の形式で、組み込みの 8 パッケージ（`bytes`, `math`, `math/big`, `math/bits`, `path`, `strconv`, `strings`, `unicode/utf8`）を利用できます。
-- **境界の独立監査**: `extern` のシグネチャ整合性・`rt.Copy*` による防御コピー有無・`extern pure` の純粋性は `probatio-verify` で独立監査します（[`docs/CLI.md`](./CLI.md)）。`--purity-lock <file>` を渡した場合は、Go バージョン・OS/ARCH・`$GOROOT/src/<pkg>` のハッシュも照合します（不一致時は `PURITY_LOCK_MISMATCH`）。
+- **境界の独立監査**: `extern` のシグネチャ整合性・`rt.Copy*` による防御コピー有無・`extern pure` の純粋性は `probatio-verify` で独立監査します（[`references/ja/CLI.md`](./CLI.md)）。`--purity-lock <file>` を渡した場合は、Go バージョン・OS/ARCH・`$GOROOT/src/<pkg>` のハッシュも照合します（不一致時は `PURITY_LOCK_MISMATCH`）。
 
 ## 関連ドキュメント
 
-- コマンド・フラグ・終了コード: [`docs/CLI.md`](./CLI.md)
-- 内部アーキテクチャ・信頼境界: [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md)
-- ビルド・テスト・ワークフロー追試: [`docs/DEVELOPMENT.md`](./DEVELOPMENT.md)
+- コマンド・フラグ・終了コード: [`references/ja/CLI.md`](./CLI.md)
+- 内部アーキテクチャ・信頼境界: [`references/ja/ARCHITECTURE.md`](./ARCHITECTURE.md)
+- ビルド・テスト・ワークフロー追試: [`docs/DEVELOPMENT.md`](../../docs/DEVELOPMENT.md)

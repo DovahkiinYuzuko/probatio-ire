@@ -118,7 +118,7 @@ For trying individual `examples/release_gate` subcommands (`status`, `release`, 
 | Workflow | Environments & Triggers | Summary |
 | :--- | :--- | :--- |
 | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | `push` (`banana`, `issue-*`) / `pull_request` / `workflow_dispatch`<br>`ubuntu-latest`, `windows-latest` | `go-test`: `go vet`, `go test -count=1 ./...`, building all 3 binaries, `check` / `prove` on 4 examples, `release_gate` smoke checks (including `validate .` and `scan-purity --out purity.lock.json`; `probatio-verify` accepts exit codes `0` and `2`), and 10s `FuzzParseStrictJSON` on Unix.<br>`oracle-verify`: `ubuntu-latest` running `uv sync --frozen --extra verify` and `uv run pytest -v` under `tools/oracle`. |
-| [`.github/workflows/release.yml`](../.github/workflows/release.yml) | `v*` tags / `workflow_dispatch`<br>`ubuntu-latest` | After `verify` passes, cross-builds the 3 binaries with `CGO_ENABLED=0` for 6 targets (`linux`/`darwin`/`windows` × `amd64`/`arm64`), bundles `LICENSE.MIT`, `README.md`, and `README.en.md`, and generates `dist/checksums.txt` (`workflow_dispatch` uploads `dev-<sha7>` artifacts only; `v*` tags create a GitHub Release). |
+| [`.github/workflows/release.yml`](../.github/workflows/release.yml) | `v*` tags / `workflow_dispatch`<br>`ubuntu-latest` | After `verify` passes, follows [`release-manifest.txt`](../release-manifest.txt) to cross-build the 3 binaries with `CGO_ENABLED=0` for 6 targets (`linux`/`darwin`/`windows` × `amd64`/`arm64`) under `bin/`, bundles `LICENSE.MIT`, `README.md`, `README.en.md`, `references/{ja,en}/`, `examples/`, `sample/`, and `stdlib/**/*.ire`, and attaches `install.ps1`, `install.sh`, and `checksums.txt` (`workflow_dispatch` uploads `dev-<sha7>` artifacts only; `v*` tags create a GitHub Release). |
 
 ## Repository Conventions
 
@@ -127,6 +127,6 @@ For trying individual `examples/release_gate` subcommands (`status`, `release`, 
 
 ## Related Documentation
 
-- `.ire` types, syntax, proof tags, and `extern`: [`docs/LANGUAGE.en.md`](./LANGUAGE.en.md)
-- Commands, flags, and exit codes: [`docs/CLI.en.md`](./CLI.en.md)
-- Internal architecture and trust boundaries: [`docs/ARCHITECTURE.en.md`](./ARCHITECTURE.en.md)
+- `.ire` types, syntax, proof tags, and `extern`: [`references/en/LANGUAGE.md`](../references/en/LANGUAGE.md)
+- Commands, flags, and exit codes: [`references/en/CLI.md`](../references/en/CLI.md)
+- Internal architecture and trust boundaries: [`references/en/ARCHITECTURE.md`](../references/en/ARCHITECTURE.md)

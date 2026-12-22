@@ -1,6 +1,6 @@
 # Probatio Ire Architecture and Design Boundaries
 
-← [README](../README.en.md) | [日本語](./ARCHITECTURE.md)
+← [README](../../README.en.md) | [日本語](../ja/ARCHITECTURE.md)
 
 This document describes the compiler pipeline, standalone verifier and applier design, runtime transaction mechanics, repository layout, and scope/trust boundaries.
 
@@ -70,7 +70,7 @@ The two standalone binaries import zero `probatio-ire/internal/*` packages:
 
 ## Transactions, Lenses, Rebase, and Witness Recording
 
-- **Strict JSON parser and format-preserving lenses**: The built-in RFC 8259 strict parser ([`runtime/rt/jsonraw.go`](../runtime/rt/jsonraw.go)) rejects duplicate keys (including via `\uXXXX`), invalid UTF-8, trailing garbage, and nesting deeper than 512 levels. Byte-span lenses (`lens_span.go`, `lens_env.go`, `lens_toml.go`, `lens_yaml.go`) update JSON, `.env`, `.toml`, and `.yaml` files while preserving unmanaged keys, comments, and line endings (CRLF / LF).
+- **Strict JSON parser and format-preserving lenses**: The built-in RFC 8259 strict parser ([`runtime/rt/jsonraw.go`](../../runtime/rt/jsonraw.go)) rejects duplicate keys (including via `\uXXXX`), invalid UTF-8, trailing garbage, and nesting deeper than 512 levels. Byte-span lenses (`lens_span.go`, `lens_env.go`, `lens_toml.go`, `lens_yaml.go`) update JSON, `.env`, `.toml`, and `.yaml` files while preserving unmanaged keys, comments, and line endings (CRLF / LF).
 - **Wired `RecordWitness` emission**: Generated code (`internal/codegen/emit_caps.go`) calls `c.tx.RecordMintWitness(...)` (which delegates to `tx.RecordWitness`) inside `Mint_*`. On affine consumption it calls `c.tx.MarkWitnessConsumed(id)`, and on writes it calls `Stage*WithWitnesses(..., wrefs)` to emit witness records into compiler-generated Plan JSON.
 - **Detached approval tickets**: `witness keygen` / `mint` / `verify` issue and single-use-consume Ed25519-signed `.witness.json` tickets for external approval workflows (`internal/witness`).
 - **Proof-Preserving Rebase and rollback**: Beyond `--rollback-out` (emitting an inverse plan) and `--rollback` (applying it), `probatio-apply` supports `--rebase` and `--rebase-after` to check multi-plan conflicts and composed two-state invariants. `--replay-bin` re-executes the target executable under a minimal allowlisted environment to cross-check the plan.
@@ -103,6 +103,7 @@ The two standalone binaries import zero `probatio-ire/internal/*` packages:
 | Compiler & Analysis | `internal/purity`, `puritycore` | Thin purity wrapper and shared standalone TCB purity engine |
 | Runtime & Stdlib | `runtime`, `runtime/rt`, `stdlib` | Embedded runtime (strict JSON parser, 4-format lenses, transactions, `rebase`, witness evaluation) and 8 `std/*` modules |
 | Examples & Helpers | `examples/`, `sample/`, `tools/oracle`, `tools/pyz3shim` | 5 bundled example suites, output snapshots, independent Python Z3 oracle suite, and dev/CI Z3 wrapper |
+| Documentation | `references/ja/`, `references/en/`, `docs/` | Bundled user/agent references (JA/EN) and repository contributor guides (`DEVELOPMENT*.md`) |
 
 ## Design and Trust Boundaries
 
@@ -120,11 +121,11 @@ The two standalone binaries import zero `probatio-ire/internal/*` packages:
 
 ### Dependencies and Reflection
 
-- **Zero core Go dependencies vs. helper tools**: The root `go.mod` has zero external Go dependencies, while `build`, `run`, `plan`, `scan-purity`, and `probatio-verify` require Go 1.27+ at runtime. Independent Python oracle tests live in [`tools/oracle/`](../tools/oracle/README.en.md), and the Python-backed Z3 shim lives in [`tools/pyz3shim/`](../tools/pyz3shim/README.en.md).
+- **Zero core Go dependencies vs. helper tools**: The root `go.mod` has zero external Go dependencies, while `build`, `run`, `plan`, `scan-purity`, and `probatio-verify` require Go 1.27+ at runtime. Independent Python oracle tests live in [`tools/oracle/`](../../tools/oracle/README.en.md), and the Python-backed Z3 shim lives in [`tools/pyz3shim/`](../../tools/pyz3shim/README.en.md).
 - **Use of `reflect` in tag-key canonicalization**: Reflection is forbidden in generated application code, whereas `rt.CanonicalTagKey` uses `fmt.Sprintf("%T", ...)` (which relies on `reflect` internally) in its generic fallback path and inside `TagKey()` on `Option`, `Result`, `List`, and `Map`.
 
 ## Related Documentation
 
-- `.ire` types, syntax, proof tags, and `extern`: [`docs/LANGUAGE.en.md`](./LANGUAGE.en.md)
-- Commands, flags, and exit codes: [`docs/CLI.en.md`](./CLI.en.md)
-- Building, testing, and workflow walkthrough: [`docs/DEVELOPMENT.en.md`](./DEVELOPMENT.en.md)
+- `.ire` types, syntax, proof tags, and `extern`: [`references/en/LANGUAGE.md`](./LANGUAGE.md)
+- Commands, flags, and exit codes: [`references/en/CLI.md`](./CLI.md)
+- Building, testing, and workflow walkthrough: [`docs/DEVELOPMENT.en.md`](../../docs/DEVELOPMENT.en.md)
