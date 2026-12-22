@@ -164,6 +164,16 @@ Pop-Location
 }
 ```
 
+## Agent Skill
+
+In **Agent Skills-compatible environments**, you can install the bundled skill ([`skills/probatio-ire/`](./skills/probatio-ire)) so AI agents can operate the `probatio-ire` toolchain (requires the `probatio-ire`, `probatio-verify`, and `probatio-apply` binaries to be installed on `PATH`):
+
+```bash
+npx skills add DovahkiinYuzuko/probatio-ire
+```
+
+With this skill installed, AI agents follow the toolchain's safety contracts when authoring, checking, and proving `.ire` files (`check` / `diagnose` / `prove`), running independent module audits (`emit-go` + `probatio-verify`), and staging or applying change plans (`plan` + `probatio-apply`). Agents pause for human confirmation before mutating files with `probatio-apply` or when a `contract_change` diagnostic requires expanding capabilities or relaxing type boundaries.
+
 ## Name Origin
 
 - **Probatio**: Latin noun meaning "verification, proof, examination", coined while combining `Proba` (imperative: test, prove, approve) and `Stipulatio` (the strict formal contract of Roman law).

@@ -62,6 +62,15 @@
 !sample/formal_stdlib.go
 !sample/theme_app_plan.json
 !sample/bad_cases_diag.json
+# .gitignores/skills.gitignore
+# Published Agent Skill (explicit files only)
+!skills/
+!skills/probatio-ire/
+!skills/probatio-ire/SKILL.md
+!skills/probatio-ire/references/
+!skills/probatio-ire/references/language.md
+!skills/probatio-ire/references/cli-verify.md
+!skills/probatio-ire/references/plan-apply.md
 # .gitignores/stdlib.gitignore
 # Standard library
 !stdlib/

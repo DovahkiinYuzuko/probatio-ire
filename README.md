@@ -164,6 +164,16 @@ Pop-Location
 }
 ```
 
+## エージェントスキル
+
+**Agent Skills 対応環境**では、以下のコマンドで `probatio-ire` ツールチェーンを AI エージェントから扱うためのスキル（[`skills/probatio-ire/`](./skills/probatio-ire)）をインストールできます（前提として `probatio-ire`・`probatio-verify`・`probatio-apply` バイナリが `PATH` に導入されている必要があります）。
+
+```bash
+npx skills add DovahkiinYuzuko/probatio-ire
+```
+
+このスキルを導入すると、AI エージェントが `.ire` の作成・静的検査・証明（`check` / `diagnose` / `prove`）、独立検証（`emit-go` + `probatio-verify`）、および変更計画の作成・適用（`plan` + `probatio-apply`）を安全契約に沿って実行できるようになります。実ファイルを書き換える `probatio-apply` の実行前や、I/O 権限・型境界の緩和を伴う `contract_change` の発生時は、エージェントが処理を止めて人間の確認を求めます。
+
 ## 名前の由来
 
 - **Probatio（プロバティオ）**: ラテン語で「検証・証明・吟味」を意味する名詞です。`Proba`（「試せ・証明せよ・承認せよ」の命令形）と `Stipulatio`（古代ローマ法の厳格な要式契約）を掛け合わせる過程で生まれました。
