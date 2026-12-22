@@ -45,6 +45,9 @@ func wf_deployOnce(wcap caps.Cap_deployOnce, wreq_Approval sealed.Tag_Approval, 
 	_ = wcap
 	wreq_Approval.AssertValid()
 	wreq_Approval.AssertFresh(wcap.CheckFresh)
+	_wid_Approval := wreq_Approval.ID()
+	_ = _wid_Approval
+	wcap.ConsumeWitness(_wid_Approval)
 	_wtag_Approval := wreq_Approval
 	_ = _wtag_Approval
 //line examples/formal_stdlib/main.ire:25

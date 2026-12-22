@@ -71,7 +71,7 @@ Usage:
   probatio-ire emit-go [-o <file> | --out-dir <dir>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path>
   probatio-ire build [-o <bin>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path>
   probatio-ire run [--dry-run] [--plan-out <file>] [--trace-lock <file>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path> [-- args...]
-  probatio-ire plan [--plan-out <file>] [--trace-lock <file>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path> [-- args...]
+  probatio-ire plan [-o|--out|--plan-out <file>] [--trace-lock <file>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path> [-- args...]
   probatio-ire validate [--data <file>] [--json] <path>
   probatio-ire manifest [--format json|text|mermaid|policy|dag|dag-json|tools-schema] [--baseline-manifest <manifest.json>] [--binary <bin>] [--binary-sha256 <hex>] [--require-tag <TagA,TagB>]... [--json] <path>
   probatio-ire diff [--fail-on-expand] [--fail-on-relax] [--json] <old-manifest.json> <path>
@@ -79,7 +79,7 @@ Usage:
   probatio-ire prove [--json] [--solver <bin>] [--proof-lock-out <file>] [--proof-lock-sign-key <priv.json>] [--goal <flow|tag>] [--forbid <TagA,TagB>]... [--max-steps <N>] [--max-states <N>] <path>
   probatio-ire synthesize --goal <flow|tag> [--from <t1,t2>] [--format text|json|ire|mermaid] [--max-steps <N>] [--max-states <N>] <path>
   probatio-ire emit-smt [-o <file> | --out-dir <dir>] [--fn <name>] [--json] <path>
-  probatio-ire scan-purity [-o|--out <file>] [--pkg <import>]... [--src-dir <dir>] [--waivers <file>] [--impact] [--json]
+  probatio-ire scan-purity [-o|--out <file>] [--pkg <import>]... [--src-dir <dir>] [--goroot <dir>] [--waivers <file>] [--go-version <ver>] [--goos <os>] [--goarch <arch>] [--impact] [--json] [pkg...]
   probatio-ire agent-tools [--held <TagA,TagB>]... [--bind <Tag(k=v,...)>]... [--check-call <flow>] [--json] <path>
   probatio-ire audit-gaps [--solver <bin>] [--timeout <dur>] [--max-boundary <N>] [--fail-on-high] [--json] <path>
   probatio-ire diagnose [--baseline <manifest.json>] [--solver <bin>] [--timeout <dur>] [--max-steps <N>] [--max-states <N>] [--max-boundary <N>] [--no-fail-on-high] [--json] <path>

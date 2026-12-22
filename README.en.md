@@ -5,7 +5,7 @@
 
 [日本語](./README.md) | [English](./README.en.md)
 
-A language and compiler toolchain targeting Go 1.27, built around the idea: **what if not only variables, but also functions and file I/O had type definitions?** It takes `.ire` sources and target configuration files, statically checks value constraints, purity, I/O capabilities, ordering tags, and arithmetic safety, and emits isolated Go modules, native executables, or change-plan JSON.
+A language and compiler toolchain targeting Go 1.27, built around the idea: **what if not only variables, but also functions and file I/O had type definitions?** It takes `.ire` sources and target configuration files and statically checks value constraints, purity, I/O capabilities, ordering tags, and arithmetic safety. Passing programs emit isolated Go modules, native executables, or change-plan JSON. It fits workflows where manual checks or ad-hoc config scripts risk missed validation, capability drift, or partial file corruption.
 
 Because strict type definitions across variables, functions, and file I/O also pair naturally with formal verification, features such as interval analysis, model checking, and SMT solver integration are included as secondary capabilities.
 
@@ -51,37 +51,39 @@ entry flow main() -> Result<Unit, Error>
 
 ### 1. Build
 
-Build the `probatio-ire` compiler (see [`docs/DEVELOPMENT.en.md`](./docs/DEVELOPMENT.en.md) for the companion `probatio-apply` and `probatio-verify` binaries).
-
-bash:
+Build the `probatio-ire` compiler. For building the companion `probatio-apply` and `probatio-verify` binaries and running tests, see [`docs/DEVELOPMENT.en.md`](./docs/DEVELOPMENT.en.md).
 
 ```bash
 go build -o probatio-ire ./cmd/probatio-ire
 ```
 
-PowerShell:
+<details>
+<summary>PowerShell</summary>
 
 ```powershell
 go build -o probatio-ire.exe ./cmd/probatio-ire
 ```
 
+</details>
+
 ### 2. Compile `.ire` to Go and Run It
 
-Emit Go source from [`examples/formal_stdlib/main.ire`](./examples/formal_stdlib/main.ire) (which needs no config file) with `emit-go`, and compile-and-run it with `run`.
-
-bash:
+Compile-and-run [`examples/formal_stdlib/main.ire`](./examples/formal_stdlib/main.ire) (which needs no config file) with `run`, and inspect emitted Go source with `emit-go` (`emit-go` writes the full output to stdout when `-o` is omitted).
 
 ```bash
-./probatio-ire emit-go examples/formal_stdlib
 ./probatio-ire run examples/formal_stdlib
+./probatio-ire emit-go -o /tmp/formal_stdlib.go examples/formal_stdlib
 ```
 
-PowerShell:
+<details>
+<summary>PowerShell</summary>
 
 ```powershell
-.\probatio-ire.exe emit-go examples/formal_stdlib
 .\probatio-ire.exe run examples/formal_stdlib
+.\probatio-ire.exe emit-go -o "$env:TEMP\formal_stdlib.go" examples/formal_stdlib
 ```
+
+</details>
 
 Output of `run`:
 
@@ -101,15 +103,14 @@ total=100 bigSq=81000000000000000000000000000000000000 fmt=100
 
 Run static checks (`check`) and dry-run plan generation (`plan`) on the 3-file [`examples/theme_app/`](./examples/theme_app) example, or inspect contract violations on [`examples/bad_cases/`](./examples/bad_cases).
 
-bash:
-
 ```bash
 ./probatio-ire check examples/theme_app
 (cd examples/theme_app && ../../probatio-ire plan . -- dark)
 ./probatio-ire check --json examples/bad_cases
 ```
 
-PowerShell:
+<details>
+<summary>PowerShell</summary>
 
 ```powershell
 .\probatio-ire.exe check examples/theme_app
@@ -119,14 +120,21 @@ Pop-Location
 .\probatio-ire.exe check --json examples/bad_cases
 ```
 
-<details>
-<summary>Sample outputs for plan and check --json (sample/theme_app_plan.json & sample/bad_cases_diag.json)</summary>
+</details>
 
 - `check examples/theme_app` prints `ok` and exits with `0`.
-- `plan` leaves target files untouched and outputs a JSON change plan with validation schemas (sample output: [`sample/theme_app_plan.json`](./sample/theme_app_plan.json)).
-- `check --json examples/bad_cases` emits 12 structured diagnostics (sample output: [`sample/bad_cases_diag.json`](./sample/bad_cases_diag.json)) and exits with `1`.
+- `plan` leaves target files untouched and outputs a JSON change plan with validation schemas and witness records (sample output: [`sample/theme_app_plan.json`](./sample/theme_app_plan.json)).
+- `check --json examples/bad_cases` emits 12 structured diagnostics and exits with `1` (full sample: [`sample/bad_cases_diag.json`](./sample/bad_cases_diag.json)).
 
-</details>
+```json
+{
+  "ok": false,
+  "count": 12,
+  "diagnostics": [
+    { "code": "E_ACCEPT_FAIL", "category": "code_fix", "symbol": "Mode", ... }
+  ]
+}
+```
 
 ## Name Origin
 
@@ -138,7 +146,7 @@ Pop-Location
 | Example | Files | Description |
 | :--- | ---: | :--- |
 | [`examples/theme_app/`](./examples/theme_app) | 3 | Minimal tutorial application |
-| [`examples/release_gate/`](./examples/release_gate) | 7 | Release and feature-flag CLI spanning two files |
+| [`examples/release_gate/`](./examples/release_gate) | 7 | Release and feature-flag CLI spanning two files (guide in Japanese: [`examples/release_gate/README.md`](./examples/release_gate/README.md)) |
 | [`examples/dogfood_baseline/`](./examples/dogfood_baseline) | 5 | CLI gating updates on test and manifest diff results |
 | [`examples/formal_stdlib/`](./examples/formal_stdlib) | 1 | Demonstrates `consumes`, interval-proved `int64`, `from error`, `BigInt`, and `std/*` |
 | [`examples/bad_cases/`](./examples/bad_cases) | 1 | Demonstrates 12 contract violations and JSON diagnostics |
@@ -147,7 +155,14 @@ Pre-generated output samples are stored in [`sample/`](./sample) ([`formal_stdli
 
 ## Detailed Documentation
 
-For the full CLI reference, syntax cheat sheet, isolated 4-layer Go module architecture, `probatio-apply` / `probatio-verify` details, design boundaries, tests, and auxiliary tools, see [`docs/DEVELOPMENT.en.md`](./docs/DEVELOPMENT.en.md).
+Documentation is split by audience and purpose:
+
+| Document | Contents | Audience |
+| :--- | :--- | :--- |
+| [`docs/LANGUAGE.en.md`](./docs/LANGUAGE.en.md) | `.ire` types, constraints, `schema`, `flow`, proof tags, and `extern` | People writing `.ire` |
+| [`docs/CLI.en.md`](./docs/CLI.en.md) | Runtime dependencies, all 17 `probatio-ire` subcommands, `probatio-apply`, and `probatio-verify` flags and exit codes | Operators and CI users |
+| [`docs/ARCHITECTURE.en.md`](./docs/ARCHITECTURE.en.md) | Compilation pipeline, `CoreProgram`, 4-layer isolated modules, `puritycore`, lenses, transactions, trust boundaries, and repository layout | Architects, auditors, and maintainers |
+| [`docs/DEVELOPMENT.en.md`](./docs/DEVELOPMENT.en.md) | Cloning the repository, building all binaries, running tests, end-to-end workflow walkthrough, and CI/release overview | Contributors and local verifiers |
 
 ## LICENSE
 

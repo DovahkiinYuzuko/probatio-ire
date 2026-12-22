@@ -10,14 +10,14 @@ Because the `z3-solver` wheel bundles the native Z3 library, you can verify SMT-
 
 ## Contents
 
-- [Contents](#contents-1)
+- [Included Files](#included-files)
 - [Prerequisites](#prerequisites)
 - [Setup and Running Tests](#setup-and-running-tests)
-- [Running solve_smt.py (probatio-solve-smt) Standalone](#running-solve_smtpy-probatio-solve-smt-standalone)
+- [Running `solve_smt.py` (`probatio-solve-smt`) Standalone](#running-solve_smtpy-probatio-solve-smt-standalone)
 - [Environment Variables](#environment-variables)
 - [LICENSE](#license)
 
-## Contents
+## Included Files
 
 | File | Role |
 | :--- | :--- |
@@ -37,7 +37,7 @@ Because the `z3-solver` wheel bundles the native Z3 library, you can verify SMT-
 
 ## Setup and Running Tests
 
-Run the commands below from the `tools/oracle` directory.
+Run the commands below from the repository root (each block starts with `cd tools/oracle`).
 
 ### Using `uv` (Shortest Path)
 
@@ -59,7 +59,7 @@ uv run pytest -v
 
 ### Using `pip` (Standard `venv`)
 
-Windows (PowerShell):
+PowerShell:
 
 ```powershell
 cd tools\oracle
@@ -69,7 +69,7 @@ pip install -e ".[verify]"
 pytest -v
 ```
 
-Linux / macOS:
+bash:
 
 ```bash
 cd tools/oracle

@@ -35,19 +35,15 @@
           ]
         },
         {
-          "path": "ui.theme",
-          "base": "string",
-          "is_union": true,
-          "string_literals": [
-            "light",
-            "dark",
-            "system"
+          "path": "server.port",
+          "base": "int",
+          "constraints": [
+            {
+              "kind": "range",
+              "min_int": 1,
+              "max_int": 65535
+            }
           ]
-        },
-        {
-          "path": "ui.banner",
-          "base": "string",
-          "optional": true
         },
         {
           "path": "ui.accent",
@@ -61,19 +57,55 @@
           ]
         },
         {
-          "path": "server.port",
-          "base": "int",
-          "constraints": [
-            {
-              "kind": "range",
-              "min_int": 1,
-              "max_int": 65535
-            }
+          "path": "ui.banner",
+          "base": "string",
+          "optional": true
+        },
+        {
+          "path": "ui.theme",
+          "base": "string",
+          "is_union": true,
+          "string_literals": [
+            "light",
+            "dark",
+            "system"
           ]
         }
       ]
     }
   },
+  "reads": [
+    {
+      "schema": "Config",
+      "file": "config.json",
+      "key": "owner",
+      "value": "\"yuzuko\""
+    },
+    {
+      "schema": "Config",
+      "file": "config.json",
+      "key": "server.port",
+      "value": "8080"
+    },
+    {
+      "schema": "Config",
+      "file": "config.json",
+      "key": "ui.accent",
+      "value": "\"#0066cc\""
+    },
+    {
+      "schema": "Config",
+      "file": "config.json",
+      "key": "ui.banner",
+      "value": "\"hello probatio-ire\""
+    },
+    {
+      "schema": "Config",
+      "file": "config.json",
+      "key": "ui.theme",
+      "value": "\"light\""
+    }
+  ],
   "plan": [
     {
       "flow": "applyTheme",
@@ -86,7 +118,32 @@
       ],
       "old": "\"light\"",
       "new": "\"dark\"",
-      "origin": "app.ire:57"
+      "origin": "app.ire:57",
+      "witness_refs": [
+        "w2"
+      ]
+    }
+  ],
+  "witnesses": [
+    {
+      "id": "w1",
+      "tag": "Loaded",
+      "flow": "loadSummary",
+      "file_sha256": {
+        "config.json": "f72421f14d7ebe86d90945bf0d809210840b616a575f61bf2a52a53833a59598"
+      },
+      "reads": {
+        "Config.owner": "\"yuzuko\"",
+        "Config.server.port": "8080",
+        "Config.ui.banner": "\"hello probatio-ire\"",
+        "Config.ui.theme": "\"light\""
+      },
+      "scope": "d=0|12:Config.owner=0;18:Config.server.port=0;16:Config.ui.banner=0;15:Config.ui.theme=0;"
+    },
+    {
+      "id": "w2",
+      "tag": "Validated",
+      "flow": "resolveNextTheme"
     }
   ]
 }

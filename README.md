@@ -5,7 +5,7 @@
 
 [日本語](./README.md) | [English](./README.en.md)
 
-変数だけでなく、**関数とファイル I/O にも型定義があったら面白そう**という発想から作った、Go 1.27 へコンパイルする言語・ツールチェーンです。`.ire` ソースと対象設定ファイルを受け取り、値域制約・純粋性・I/O 権限・処理順タグ・算術安全性を静的検査したうえで、隔離された Go モジュールやネイティブ実行ファイル、変更計画 JSON を生成します。
+変数だけでなく、**関数とファイル I/O にも型定義があったら面白そう**という発想から作った、Go 1.27 へコンパイルする言語・ツールチェーンです。`.ire` ソースと対象設定ファイルを受け取り、値域制約・純粋性・I/O 権限・処理順タグ・算術安全性を静的検査します。検査を通過すると、隔離された Go モジュールやネイティブ実行ファイル、変更計画 JSON を生成します。手動チェックや設定更新スクリプトで起きやすい検証漏れ・権限逸脱・ファイル破損を、コンパイル時と適用時に防ぎたい場面に向きます。
 
 変数・関数・ファイル I/O に厳格な型を持たせる設計は形式検証とも相性がよさそうだと思い、区間解析やモデル検査、SMT ソルバ連携といった機能もサブ要素として組み込んでいます。
 
@@ -51,37 +51,39 @@ entry flow main() -> Result<Unit, Error>
 
 ### 1. ビルド
 
-`probatio-ire` をビルドします（補助バイナリ `probatio-apply` / `probatio-verify` を含めた構成は [`docs/DEVELOPMENT.md`](./docs/DEVELOPMENT.md) に記載しています）。
-
-bash:
+`probatio-ire` をビルドします。補助バイナリ `probatio-apply` と `probatio-verify` を含めたビルド手順やテスト方法は [`docs/DEVELOPMENT.md`](./docs/DEVELOPMENT.md) にまとめています。
 
 ```bash
 go build -o probatio-ire ./cmd/probatio-ire
 ```
 
-PowerShell:
+<details>
+<summary>PowerShell</summary>
 
 ```powershell
 go build -o probatio-ire.exe ./cmd/probatio-ire
 ```
 
+</details>
+
 ### 2. `.ire` を Go コードへ変換して実行する
 
-設定ファイルなしの [`examples/formal_stdlib/main.ire`](./examples/formal_stdlib/main.ire) を Go コードへ変換（`emit-go`）し、そのままコンパイルして実行（`run`）します。
-
-bash:
+設定ファイルなしの [`examples/formal_stdlib/main.ire`](./examples/formal_stdlib/main.ire) をコンパイルして実行（`run`）し、生成される Go コードを `emit-go` で確認します（`emit-go` は出力先を省略すると標準出力へ全文を出すため、ファイルに保存する場合は `-o` を付けます）。
 
 ```bash
-./probatio-ire emit-go examples/formal_stdlib
 ./probatio-ire run examples/formal_stdlib
+./probatio-ire emit-go -o /tmp/formal_stdlib.go examples/formal_stdlib
 ```
 
-PowerShell:
+<details>
+<summary>PowerShell</summary>
 
 ```powershell
-.\probatio-ire.exe emit-go examples/formal_stdlib
 .\probatio-ire.exe run examples/formal_stdlib
+.\probatio-ire.exe emit-go -o "$env:TEMP\formal_stdlib.go" examples/formal_stdlib
 ```
+
+</details>
 
 `run` の出力:
 
@@ -101,15 +103,14 @@ total=100 bigSq=81000000000000000000000000000000000000 fmt=100
 
 3 ファイル構成の [`examples/theme_app/`](./examples/theme_app) に対して静的検査（`check`）と変更計画のドライラン（`plan`）を実行します。あわせて契約違反を集めた [`examples/bad_cases/`](./examples/bad_cases) も試せます。
 
-bash:
-
 ```bash
 ./probatio-ire check examples/theme_app
 (cd examples/theme_app && ../../probatio-ire plan . -- dark)
 ./probatio-ire check --json examples/bad_cases
 ```
 
-PowerShell:
+<details>
+<summary>PowerShell</summary>
 
 ```powershell
 .\probatio-ire.exe check examples/theme_app
@@ -119,14 +120,21 @@ Pop-Location
 .\probatio-ire.exe check --json examples/bad_cases
 ```
 
-<details>
-<summary>plan・check --json の出力見本（sample/theme_app_plan.json・sample/bad_cases_diag.json）</summary>
+</details>
 
 - `check examples/theme_app` は `ok` を返して終了コード `0` で終了します。
-- `plan` は対象ファイルを書き換えず、変更差分と検証用スキーマを含む JSON（実出力見本: [`sample/theme_app_plan.json`](./sample/theme_app_plan.json)）を出力します。
-- `check --json examples/bad_cases` は 12 件の構造化診断 JSON（実出力見本: [`sample/bad_cases_diag.json`](./sample/bad_cases_diag.json)）を返して終了コード `1` で終了します。
+- `plan` は対象ファイルを書き換えず、変更差分と検証用スキーマ・証人記録を含む JSON（実出力見本: [`sample/theme_app_plan.json`](./sample/theme_app_plan.json)）を出力します。
+- `check --json examples/bad_cases` は 12 件の構造化診断 JSON を返して終了コード `1` で終了します（全文見本: [`sample/bad_cases_diag.json`](./sample/bad_cases_diag.json)）。
 
-</details>
+```json
+{
+  "ok": false,
+  "count": 12,
+  "diagnostics": [
+    { "code": "E_ACCEPT_FAIL", "category": "code_fix", "symbol": "Mode", ... }
+  ]
+}
+```
 
 ## 名前の由来
 
@@ -138,7 +146,7 @@ Pop-Location
 | サンプル | ファイル数 | 内容 |
 | :--- | ---: | :--- |
 | [`examples/theme_app/`](./examples/theme_app) | 3 | 最小構成のチュートリアル用アプリ |
-| [`examples/release_gate/`](./examples/release_gate) | 7 | 2 ファイルをまたぐリリース＆フィーチャーフラグ管理 CLI |
+| [`examples/release_gate/`](./examples/release_gate) | 7 | 2 ファイルをまたぐリリース＆フィーチャーフラグ管理 CLI（手順: [`examples/release_gate/README.md`](./examples/release_gate/README.md)） |
 | [`examples/dogfood_baseline/`](./examples/dogfood_baseline) | 5 | テスト結果とマニフェスト差分で更新をゲートする CLI |
 | [`examples/formal_stdlib/`](./examples/formal_stdlib) | 1 | `consumes`・区間解析安全 `int64`・`from error`・`BigInt`・`std/*` 確認用 |
 | [`examples/bad_cases/`](./examples/bad_cases) | 1 | 12 種の契約違反と JSON 診断出力の確認用 |
@@ -147,7 +155,14 @@ Pop-Location
 
 ## 詳細ドキュメント
 
-全 CLI コマンド仕様、構文リファレンス、4 層隔離モジュールや `probatio-apply` / `probatio-verify` の内部設計、設計上の境界、テストや検証ツールの詳細は [`docs/DEVELOPMENT.md`](./docs/DEVELOPMENT.md) にまとめています。
+目的に応じて以下のドキュメントに分けています。
+
+| ドキュメント | 内容 | 対象読者 |
+| :--- | :--- | :--- |
+| [`docs/LANGUAGE.md`](./docs/LANGUAGE.md) | `.ire` の型・制約・`schema`・`flow`・証明タグ・`extern` の仕様 | `.ire` を書く人 |
+| [`docs/CLI.md`](./docs/CLI.md) | 実行時依存の切り分け、`probatio-ire` 全 17 サブコマンド、`probatio-apply`・`probatio-verify` のフラグと終了コード | ツール・CI で実行する人 |
+| [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | 全体パイプライン、`CoreProgram`、4 層隔離モジュール、`puritycore`、レンズ・トランザクション、信頼境界とディレクトリ構成 | 設計・監査・保守する人 |
+| [`docs/DEVELOPMENT.md`](./docs/DEVELOPMENT.md) | リポジトリを clone してビルド・テスト・ワークフロー追試・CI 確認を行う手順 | 開発・検証に参加する人 |
 
 ## LICENSE
 

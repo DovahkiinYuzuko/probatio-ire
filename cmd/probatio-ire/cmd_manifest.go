@@ -88,7 +88,7 @@ func cmdManifest(args []string) int {
 		}
 	}
 	if len(pos) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: probatio-ire manifest [--format json|text|mermaid|policy|dag|dag-json|tools-schema] [--binary <bin>] [--binary-sha256 <hex>] [--require-tag <TagA,TagB>]... [--json] <path>")
+		fmt.Fprintln(os.Stderr, "usage: probatio-ire manifest [--format json|text|mermaid|policy|dag|dag-json|tools-schema] [--baseline-manifest <manifest.json>] [--binary <bin>] [--binary-sha256 <hex>] [--require-tag <TagA,TagB>]... [--json] <path>")
 		return 2
 	}
 	if (binaryPath != "" || binarySHA != "" || len(requiredTags) > 0) && format != "policy" {

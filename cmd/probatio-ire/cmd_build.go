@@ -334,6 +334,10 @@ func cmdBuild(args []string) int {
 }
 
 func cmdRun(args []string, forceDryRun bool) int {
+	cmdName := "run"
+	if forceDryRun {
+		cmdName = "plan"
+	}
 	dryRun := forceDryRun
 	planOut := ""
 	traceLock := ""
@@ -359,7 +363,7 @@ func cmdRun(args []string, forceDryRun bool) int {
 			dryRun = true
 		case a == "--plan-out" || (forceDryRun && (a == "-o" || a == "--out")):
 			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, "probatio-ire: missing argument for --plan-out")
+				fmt.Fprintf(os.Stderr, "probatio-ire %s: missing argument for %s\n", cmdName, a)
 				return 2
 			}
 			i++
@@ -370,7 +374,7 @@ func cmdRun(args []string, forceDryRun bool) int {
 			dryRun = true
 		case a == "--trace-lock":
 			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, "probatio-ire run: missing argument for --trace-lock")
+				fmt.Fprintf(os.Stderr, "probatio-ire %s: missing argument for --trace-lock\n", cmdName)
 				return 2
 			}
 			i++
@@ -379,7 +383,7 @@ func cmdRun(args []string, forceDryRun bool) int {
 			traceLock = a[len("--trace-lock="):]
 		case a == "--proof-lock":
 			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, "probatio-ire run: missing argument for --proof-lock")
+				fmt.Fprintf(os.Stderr, "probatio-ire %s: missing argument for --proof-lock\n", cmdName)
 				return 2
 			}
 			i++
@@ -388,7 +392,7 @@ func cmdRun(args []string, forceDryRun bool) int {
 			proofLock = strings.TrimPrefix(a, "--proof-lock=")
 		case a == "--proof-lock-pub":
 			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, "probatio-ire run: missing argument for --proof-lock-pub")
+				fmt.Fprintf(os.Stderr, "probatio-ire %s: missing argument for --proof-lock-pub\n", cmdName)
 				return 2
 			}
 			i++
@@ -397,7 +401,7 @@ func cmdRun(args []string, forceDryRun bool) int {
 			proofLockPub = strings.TrimPrefix(a, "--proof-lock-pub=")
 		case a == "--baseline-manifest":
 			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, "probatio-ire run: missing argument for --baseline-manifest")
+				fmt.Fprintf(os.Stderr, "probatio-ire %s: missing argument for --baseline-manifest\n", cmdName)
 				return 2
 			}
 			i++
@@ -407,19 +411,23 @@ func cmdRun(args []string, forceDryRun bool) int {
 		case a == "--json":
 			asJSON = true
 		case strings.HasPrefix(a, "-"):
-			fmt.Fprintf(os.Stderr, "probatio-ire run: unknown flag %q\n", a)
+			fmt.Fprintf(os.Stderr, "probatio-ire %s: unknown flag %q\n", cmdName, a)
 			return 2
 		default:
 			target = a
 		}
 	}
 	if target == "" {
-		fmt.Fprintln(os.Stderr, "usage: probatio-ire run [--dry-run] [--plan-out <file>] [--trace-lock <file>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path> [-- args...]")
+		if forceDryRun {
+			fmt.Fprintln(os.Stderr, "usage: probatio-ire plan [-o|--out|--plan-out <file>] [--trace-lock <file>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path> [-- args...]")
+		} else {
+			fmt.Fprintln(os.Stderr, "usage: probatio-ire run [--dry-run] [--plan-out <file>] [--trace-lock <file>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path> [-- args...]")
+		}
 		return 2
 	}
 	pol, err := loadProofLockPolicyFromPub(proofLockPub)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "probatio-ire run: --proof-lock-pub: %v\n", err)
+		fmt.Fprintf(os.Stderr, "probatio-ire %s: --proof-lock-pub: %v\n", cmdName, err)
 		return 1
 	}
 	code, ds := driver.RunWithOptions(target, driver.RunOptions{

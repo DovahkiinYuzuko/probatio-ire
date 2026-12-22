@@ -122,7 +122,7 @@ func cmdProve(args []string) int {
 		}
 	}
 	if len(pos) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: probatio-ire prove [--json] [--solver <bin>] [--proof-lock-out <file>] [--goal <flow|tag>] [--forbid <TagA,TagB>]... [--max-steps <N>] [--max-states <N>] <path>")
+		fmt.Fprintln(os.Stderr, "usage: probatio-ire prove [--json] [--solver <bin>] [--proof-lock-out <file>] [--proof-lock-sign-key <priv.json>] [--goal <flow|tag>] [--forbid <TagA,TagB>]... [--max-steps <N>] [--max-states <N>] <path>")
 		return 2
 	}
 	if proofLockOut != "" && strings.TrimSpace(opts.Solver) == "" {

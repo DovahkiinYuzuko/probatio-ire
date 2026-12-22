@@ -10,8 +10,14 @@
 # .gitignores/docs.gitignore
 # Public developer documentation (explicit files only)
 !docs/
+!docs/ARCHITECTURE.md
+!docs/ARCHITECTURE.en.md
+!docs/CLI.md
+!docs/CLI.en.md
 !docs/DEVELOPMENT.md
 !docs/DEVELOPMENT.en.md
+!docs/LANGUAGE.md
+!docs/LANGUAGE.en.md
 # .gitignores/examples.gitignore
 # Example programs and fixtures
 !examples/
