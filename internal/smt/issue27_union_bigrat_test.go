@@ -150,6 +150,20 @@ fn scaleAndDividePreserves(a: BigRat) -> bool {
   return true
 }
 
+fn fractionalScaleAndDividePreserves(a: BigRat) -> bool {
+  let factor = bigNewRat(3, 2)
+  let scaled = a.mul(factor)
+  let restored = match scaled.quo(factor) {
+    Ok(v) => v,
+    Err(_) => a,
+  }
+  if restored.cmp(a) != 0 {
+    let _boom = bigNewRat(1, 0)
+    return false
+  }
+  return true
+}
+
 fn divideByZeroTakesErrBranch(a: BigRat) -> bool {
   let zero = bigNewRat(0, 1)
   let ok = match a.quo(zero) {
@@ -175,7 +189,7 @@ fn mixedIntAndBigRat(a: BigRat, x: int) -> bool {
 `
 	cp := mustCheckIssue27(t, src)
 
-	for _, name := range []string{"zeroSum", "badZeroSum", "scaleAndDivide", "scaleAndDividePreserves", "divideByZeroTakesErrBranch", "badNewRatZeroDenom"} {
+	for _, name := range []string{"zeroSum", "badZeroSum", "scaleAndDivide", "scaleAndDividePreserves", "fractionalScaleAndDividePreserves", "divideByZeroTakesErrBranch", "badNewRatZeroDenom"} {
 		u, err := smt.EmitFunction(cp, name)
 		if err != nil {
 			t.Fatalf("EmitFunction(%s): %v", name, err)
@@ -189,6 +203,9 @@ fn mixedIntAndBigRat(a: BigRat, x: int) -> bool {
 		script := smt.StandaloneScript(u)
 		if strings.Contains(script, "BitVec") {
 			t.Fatalf("QF_LRA script for %s must not contain BitVec:\n%s", name, script)
+		}
+		if strings.Contains(script, "(* param_a let_") || strings.Contains(script, "(/ let_scaled_") && strings.Contains(script, "(/ 3.0 2.0)") {
+			t.Fatalf("QF_LRA script for %s must use literal numeric coefficients without symbol*symbol or nested `/`:\n%s", name, script)
 		}
 	}
 
@@ -208,7 +225,7 @@ fn mixedIntAndBigRat(a: BigRat, x: int) -> bool {
 		byName[r.Name] = r
 	}
 
-	for _, okName := range []string{"zeroSum", "scaleAndDivide", "scaleAndDividePreserves", "divideByZeroTakesErrBranch", "mixedIntAndBigRat"} {
+	for _, okName := range []string{"zeroSum", "scaleAndDivide", "scaleAndDividePreserves", "fractionalScaleAndDividePreserves", "divideByZeroTakesErrBranch", "mixedIntAndBigRat"} {
 		if byName[okName].Status != "PROVED" {
 			t.Fatalf("expected %s PROVED, got %+v", okName, byName[okName])
 		}

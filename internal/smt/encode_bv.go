@@ -52,6 +52,40 @@ func ratLitSMT(r *big.Rat) string {
 	return body
 }
 
+func intRealLit(n *big.Int) string {
+	if n.Sign() < 0 {
+		return fmt.Sprintf("(- %s.0)", new(big.Int).Abs(n).String())
+	}
+	return n.String() + ".0"
+}
+
+// scaleRealSMT emits a syntactically strict SMT-LIB2 QF_LRA linear scaling
+// expression (term * coeff) using only numeric literals as coefficients and
+// positive integer literals as denominators (never symbol*symbol or nested `/`).
+func scaleRealSMT(term string, coeff *big.Rat) string {
+	if coeff == nil || coeff.Sign() == 0 {
+		return "0.0"
+	}
+	num := coeff.Num()
+	den := coeff.Denom() // always > 0 for big.Rat
+	if den.Cmp(big.NewInt(1)) == 0 {
+		if num.Cmp(big.NewInt(1)) == 0 {
+			return term
+		}
+		if num.Cmp(big.NewInt(-1)) == 0 {
+			return fmt.Sprintf("(- %s)", term)
+		}
+		return fmt.Sprintf("(* %s %s)", intRealLit(num), term)
+	}
+	if num.Cmp(big.NewInt(1)) == 0 {
+		return fmt.Sprintf("(/ %s %s.0)", term, den.String())
+	}
+	if num.Cmp(big.NewInt(-1)) == 0 {
+		return fmt.Sprintf("(/ (- %s) %s.0)", term, den.String())
+	}
+	return fmt.Sprintf("(/ (* %s %s) %s.0)", intRealLit(num), term, den.String())
+}
+
 func cloneBigRat(r *big.Rat) *big.Rat {
 	if r == nil {
 		return nil
@@ -1064,9 +1098,14 @@ func (e *encoder) encodeBigRatMethod(s *checker.CoreStmt, _ string, st *state) {
 			e.unsup(fmt.Sprintf("non-linear BigRat multiplication (variable * variable) at line %d is outside QF_LRA; reserved for future QF_NRA / Lean 4", s.Pos.Line))
 			return
 		}
-		st.temps[s.Dest] = fmt.Sprintf("(* %s %s)", l, r)
 		if lIsConst && rIsConst {
-			st.ratConstTemps[s.Dest] = new(big.Rat).Mul(lc, rc)
+			prod := new(big.Rat).Mul(lc, rc)
+			st.temps[s.Dest] = ratLitSMT(prod)
+			st.ratConstTemps[s.Dest] = prod
+		} else if lIsConst {
+			st.temps[s.Dest] = scaleRealSMT(r, lc)
+		} else {
+			st.temps[s.Dest] = scaleRealSMT(l, rc)
 		}
 	case "quo":
 		// QF_LRA linearity boundary: divisor must be a known rational constant.
@@ -1080,12 +1119,13 @@ func (e *encoder) encodeBigRatMethod(s *checker.CoreStmt, _ string, st *state) {
 			st.resTemps[s.Dest] = resultVal{ok: "false", val: "0.0"}
 			return
 		}
-		qExpr := fmt.Sprintf("(/ %s %s)", l, ratLitSMT(rc))
-		var qConst *big.Rat
 		if lIsConst {
-			qConst = new(big.Rat).Quo(lc, rc)
+			qConst := new(big.Rat).Quo(lc, rc)
+			st.resTemps[s.Dest] = resultVal{ok: "true", val: ratLitSMT(qConst), constVal: qConst}
+			return
 		}
-		st.resTemps[s.Dest] = resultVal{ok: "true", val: qExpr, constVal: qConst}
+		inv := new(big.Rat).Inv(rc)
+		st.resTemps[s.Dest] = resultVal{ok: "true", val: scaleRealSMT(l, inv)}
 	case "cmp":
 		// Defer BitVec materialization so `a.cmp(b) <op> 0` stays in pure QF_LRA.
 		st.ratCmpTemps[s.Dest] = ratCmpPair{lhs: l, rhs: r}
