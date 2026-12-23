@@ -56,10 +56,18 @@ type ModelCheckStats struct {
 	DeadlockStateCount  int      `json:"deadlock_state_count"`
 }
 
+// VerificationScope explicitly documents what `probatio-ire prove` verified
+// in this run and what remains outside its verification boundary.
+type VerificationScope struct {
+	Checked    []string `json:"checked"`
+	NotChecked []string `json:"not_checked"`
+}
+
 // Report is the full structured output of `probatio-ire prove`.
 type Report struct {
 	Target         string                     `json:"target"`
 	Verdict        string                     `json:"verdict"` // "PASS", "FAIL", "UNVERIFIED"
+	Scope          VerificationScope          `json:"scope"`
 	ModelCheck     ModelCheckStats            `json:"model_check"`
 	TerminalStates int                        `json:"terminal_states,omitempty"`
 	Interval       IntervalSummary            `json:"interval"`
@@ -257,7 +265,31 @@ func Run(ctx context.Context, target string, cp *checker.CheckedProgram, opts Op
 	default:
 		rep.Verdict = "PASS"
 	}
+	rep.Scope = buildVerificationScope(rep)
 	return rep
+}
+
+func buildVerificationScope(rep Report) VerificationScope {
+	checked := []string{
+		"declared tag order, affine consumption, and reachability (model-check)",
+		"int64 interval arithmetic",
+	}
+	if len(rep.TagProofs) > 0 {
+		checked = append(checked, "tag proves predicates")
+	}
+	if rep.Solver != "" {
+		checked = append(checked, fmt.Sprintf("SMT pure-function VCs (%s)", rep.Solver))
+	}
+	notChecked := []string{
+		"whether each flow can succeed with Ok at runtime (model-check assumes declared produces on Ok)",
+	}
+	if rep.Solver == "" {
+		notChecked = append(notChecked, "external SMT solver checks (--solver not set)")
+	}
+	return VerificationScope{
+		Checked:    checked,
+		NotChecked: notChecked,
+	}
 }
 
 func prereqsSatisfied(held map[string]bool, refs []string) bool {
@@ -387,6 +419,16 @@ func FormatText(rep Report) string {
 		} else {
 			fmt.Fprintf(&b, "  goal (%s): unreachable\n", gp.Goal)
 		}
+	}
+	scope := rep.Scope
+	if len(scope.Checked) == 0 && len(scope.NotChecked) == 0 {
+		scope = buildVerificationScope(rep)
+	}
+	if len(scope.Checked) > 0 {
+		fmt.Fprintf(&b, "  checked: %s\n", strings.Join(scope.Checked, "; "))
+	}
+	if len(scope.NotChecked) > 0 {
+		fmt.Fprintf(&b, "  not-checked: %s\n", strings.Join(scope.NotChecked, "; "))
 	}
 	for _, f := range rep.Findings {
 		fmt.Fprintf(&b, "  [%s] %s (%s): %s\n", f.Severity, f.Code, f.Subject, f.Message)
