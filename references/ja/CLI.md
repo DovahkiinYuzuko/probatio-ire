@@ -20,8 +20,8 @@
 
 | 区分 | 対象コマンド | 実行時の外部依存 |
 | :--- | :--- | :--- |
-| **配布バイナリ単体で動作** | `probatio-ire`: `check`（`--solver` 未指定時）, `emit-go`, `validate`, `manifest`, `diff`, `trace-check`, `prove`（組み込み検査のみ）, `synthesize`, `emit-smt`, `agent-tools`, `audit-gaps`（`--solver` 未指定時）, `diagnose`（`--solver` 未指定時）, `witness`<br>`probatio-apply`（`--replay-bin` 未指定時） | なし |
-| **Go 1.27 以上が必要** | `probatio-ire`: `build`, `run`, `plan`, `scan-purity`<br>`probatio-verify` | 内部で `go build` / `go list` / `go env`（`scan-purity` と `--purity-lock` 時は `$GOROOT/src`）を参照 |
+| **配布バイナリ単体で動作** | `probatio-ire`: `check`（`--solver` 未指定時）, `emit-go`, `plan` / `run --dry-run`（既定 `--backend=auto` かつ対応済み標準 `extern` のみ使用時）, `validate`, `manifest`, `diff`, `trace-check`, `prove`（組み込み検査のみ）, `synthesize`, `emit-smt`, `agent-tools`, `audit-gaps`（`--solver` 未指定時）, `diagnose`（`--solver` 未指定時）, `witness`<br>`probatio-apply`（`--replay-bin` 未指定時） | なし |
+| **Go 1.27 以上が必要** | `probatio-ire`: `build`, `run`（本番書込み実行時、または `--backend=go` / 未対応 `extern` フォールバック時）, `plan`（`--backend=go` または未対応 `extern` フォールバック時）, `scan-purity`<br>`probatio-verify` | 内部で `go build` / `go list` / `go env`（`scan-purity` と `--purity-lock` 時は `$GOROOT/src`）を参照 |
 | **任意で外部 Z3 が必要** | `probatio-ire`: `check --solver <bin>`, `prove --solver <bin>`, `audit-gaps --solver <bin>`, `diagnose --solver <bin>` | 指定した `z3` バイナリ（または [tools/pyz3shim](../../tools/pyz3shim/README.md)） |
 
 ## `probatio-ire` サブコマンド一覧
@@ -38,8 +38,8 @@
 | `check` | `check [--json] [--require-proof] [--solver <bin>] <path>` | `--require-proof` 既定 `false`。`UNVERIFIED` は通常警告のみで通過し、`--require-proof` 指定時は失敗。 | `0`=OK<br>`1`=診断・`COUNTEREXAMPLE`・(`--require-proof` 時 `UNVERIFIED`)<br>`2`=usage |
 | `emit-go` | `emit-go [-o\|--out <file> \| --out-dir <dir>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path>` | 出力先未指定時は標準出力へ `main.go`。`-o`/`--out` と `--out-dir` は排他。`--out=` は未対応。 | `0`=成功<br>`1`=公開鍵読込・診断・書込エラー<br>`2`=usage |
 | `build` | `build [-o\|--out <bin>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path>` | 既定出力名は入力ベース名（`.` 等は `probatio-ire-app`、Windows は `.exe` 自動付与）。`--out=` は未対応。 | `0`=成功<br>`1`=公開鍵読込・ビルド・診断エラー<br>`2`=usage |
-| `run` | `run [--dry-run] [--plan-out <file>] [--trace-lock <file>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path> [-- args...]` | `--plan-out` 指定時は暗黙に `--dry-run`。`--trace-lock` は `trace-check` の入力となる実行トレース JSON を出力。 | `1`=公開鍵読込・コンパイルエラー<br>`2`=usage<br>実行時はアプリ終了コード |
-| `plan` | `plan [-o\|--out\|--plan-out <file>] [--trace-lock <file>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path> [-- args...]` | `run --dry-run` の短縮形。`-o`/`--out` は `--plan-out` の別名（`-o=`/`--out=` は未対応）。未指定時は標準出力へ Plan JSON。 | `1`=エラー<br>`2`=usage<br>実行時はアプリ終了コード |
+| `run` | `run [--dry-run] [--plan-out <file>] [--backend <auto\|eval\|go>] [--trace-lock <file>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path> [-- args...]` | `--plan-out` 指定時は暗黙に `--dry-run`。`--backend` 既定 `auto`（`--dry-run` / `--plan-out` 時は Core IR 直接実行を優先し、未対応 `extern` がある場合のみ Go ビルドへ自動切替。本番書込み `run` は常に Go ビルド実行で `--backend=eval` は終了コード `2`、`eval` 指定時の未対応 `extern` は終了コード `1`）。`--trace-lock` は `trace-check` の入力となる実行トレース JSON を出力。 | `1`=公開鍵読込・コンパイル・未対応 `extern` エラー<br>`2`=usage・不正 `--backend`<br>実行時はアプリ終了コード |
+| `plan` | `plan [-o\|--out\|--plan-out <file>] [--backend <auto\|eval\|go>] [--trace-lock <file>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path> [-- args...]` | `run --dry-run` の短縮形。既定 `--backend=auto` で `go build` なしの Core IR 直接実行を優先（未対応 `extern` 時は Go ビルドへ自動切替）。`-o`/`--out` は `--plan-out` の別名（`-o=`/`--out=` は未対応）。未指定時は標準出力へ Plan JSON。 | `1`=エラー<br>`2`=usage・不正 `--backend`<br>実行時はアプリ終了コード |
 | `validate` | `validate [--data <file>] [--json] <path>` | JSON（既定）・`.env`・`.toml`・`.yaml`/`.yml` に対応。スキーマ 0 件でエラー、`--data` はスキーマ 1 件時のみ有効。 | `0`=ok<br>`1`=検証エラー<br>`2`=usage |
 
 ### 契約・差分・統合診断

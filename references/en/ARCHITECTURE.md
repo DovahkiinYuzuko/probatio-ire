@@ -20,10 +20,12 @@ This document describes the compiler pipeline, standalone verifier and applier d
 
 ```mermaid
 flowchart LR
-  SRC[".ire + schema config"] --> CHK["parser / checker -> CoreProgram (ANF Core IR)"]
+  SRC[".ire + schema config"] --> CHK["parser / checker / query -> CoreProgram (ANF Core IR)"]
   CHK --> SMT["interval / prove / smt / diagnose"]
+  CHK --> EVAL["eval (Core IR interpreter -> Plan JSON)"]
   CHK --> GEN["codegen (4-layer isolated Go module)"]
   CHK --> MAN["manifest.json / policy.json (v2)"]
+  EVAL --> APP
   GEN --> BIN["compiled app -> Plan JSON"]
   GEN --> VER["probatio-verify (AST / template / puritycore)"]
   MAN --> VER
@@ -35,9 +37,9 @@ The sections below walk through static checking and Core IR, isolated modules an
 
 ## Static Checking and Core IR Unification
 
-`internal/checker` checks types, constraints, purity, I/O capabilities, and proof tags, then lowers and validates the program into the ANF intermediate representation `CoreProgram` (`core_ir.go`, `core_lower.go`, `core_validate.go`). Downstream stages — code generation (`internal/codegen`), model checking (`internal/prove`), and SMT encoding/predicate discharge (`internal/smt`) — all consume `CoreProgram` directly.
+`internal/checker` checks types, constraints, purity, I/O capabilities, and proof tags, then lowers and validates the program into the ANF intermediate representation `CoreProgram` (`core_ir.go`, `core_lower.go`, `core_validate.go`). Downstream stages — direct Core IR evaluation (`internal/eval`), code generation (`internal/codegen`), model checking (`internal/prove`), and SMT encoding/predicate discharge (`internal/smt`) — all consume `CoreProgram` directly.
 
-Single-function local rechecking (`recheck_func.go`) narrows re-verification scope when only an individual function needs re-analysis.
+Single-function local rechecking (`recheck_func.go`) and the Salsa-style function-granularity incremental query engine (`internal/query`) narrow re-verification scope so edits that preserve declarations only recompute affected functions.
 
 ## Four-Layer Isolated Modules and Shared TCB
 
@@ -83,6 +85,8 @@ The two standalone binaries import zero `probatio-ire/internal/*` packages:
 
 ## Performance Design
 
+- **Direct Core IR interpreter** (`internal/eval/`): executes `CoreProgram` directly for `plan` and `run --dry-run` without `go build`, sharing `runtime/rt` `Tx`, witnesses, and two-state invariants for parity with compiled Go execution (under `--backend=auto`, automatically falls back to Go compilation only when unsupported external Go `extern`s are referenced).
+- **Salsa-style function-granularity incremental queries** (`internal/query/`): combines declaration fingerprints, structural function-body AST hashes, and reverse call-graph dependencies to reuse unchanged function checks, tag proofs, and contract mutation audits via an L1 in-memory cache and an L2 disk cache (`os.UserCacheDir()/probatio-ire/query-cache/v1`, controlled by `PROBATIO_IRE_NO_CACHE` and `PROBATIO_IRE_CACHE_DIR`).
 - **`SolverPool`** (`internal/smt/solver_pool.go`): reuses solver sessions per command/context to reduce process startup overhead (including Windows Job Object child cleanup).
 - **Tarjan SCC-based BFS** (`internal/prove/bfs_global.go`): groups strongly connected components to avoid redundant model-checking work.
 - **Bitset-encoded `tagCodec`** (`internal/prove/synth.go`): packs tag sets into dense bitsets to lower search memory and comparison cost.
@@ -96,8 +100,8 @@ The two standalone binaries import zero `probatio-ire/internal/*` packages:
 | CLI | `cmd/probatio-apply` | Standalone plan verification, apply, rollback, replay, and rebase CLI |
 | CLI | `cmd/probatio-verify` | Standalone Go module AST, template, and purity auditor CLI |
 | Compiler & Analysis | `internal/lexer`, `internal/parser`, `internal/ast` | Lexer, parser, AST definitions, and deterministic expression formatting |
-| Compiler & Analysis | `internal/types`, `internal/interval`, `internal/checker` | Type system, interval analysis, static checks, and `CoreProgram` (ANF Core IR) |
-| Compiler & Analysis | `internal/codegen`, `internal/driver`, `internal/diag` | 4-layer module emission, binary cache and pipeline driver, structured diagnostics |
+| Compiler & Analysis | `internal/types`, `internal/interval`, `internal/checker`, `internal/query` | Type system, interval analysis, static checks, `CoreProgram` (ANF Core IR), and Salsa-style incremental queries with L1/L2 caches |
+| Compiler & Analysis | `internal/eval`, `internal/codegen`, `internal/driver`, `internal/diag` | Direct Core IR interpreter, 4-layer module emission, binary cache and pipeline driver, structured diagnostics |
 | Compiler & Analysis | `internal/manifest`, `internal/diagnose` | `manifest` / `policy` (v2) / DAG / `tools-schema`, monotonic lock, CEGIS integrated diagnostics |
 | Compiler & Analysis | `internal/prove`, `internal/smt`, `internal/witness` | BFS model checking, synthesis, gap/mutation audits, `QF_BV`, `SolverPool`, `proof.lock.json`, detached tickets |
 | Compiler & Analysis | `internal/purity`, `puritycore` | Thin purity wrapper and shared standalone TCB purity engine |
@@ -121,7 +125,7 @@ The two standalone binaries import zero `probatio-ire/internal/*` packages:
 
 ### Dependencies and Reflection
 
-- **Zero core Go dependencies vs. helper tools**: The root `go.mod` has zero external Go dependencies, while `build`, `run`, `plan`, `scan-purity`, and `probatio-verify` require Go 1.27+ at runtime. Independent Python oracle tests live in [`tools/oracle/`](../../tools/oracle/README.en.md), and the Python-backed Z3 shim lives in [`tools/pyz3shim/`](../../tools/pyz3shim/README.en.md).
+- **Zero core Go dependencies vs. helper tools**: The root `go.mod` has zero external Go dependencies, while `build`, mutating `run`, `scan-purity`, and `probatio-verify` (plus `plan` under `--backend=go` or unsupported `extern` fallback) require Go 1.27+ at runtime. Independent Python oracle tests live in [`tools/oracle/`](../../tools/oracle/README.en.md), and the Python-backed Z3 shim lives in [`tools/pyz3shim/`](../../tools/pyz3shim/README.en.md).
 - **Use of `reflect` in tag-key canonicalization**: Reflection is forbidden in generated application code, whereas `rt.CanonicalTagKey` uses `fmt.Sprintf("%T", ...)` (which relies on `reflect` internally) in its generic fallback path and inside `TagKey()` on `Option`, `Result`, `List`, and `Map`.
 
 ## Related Documentation

@@ -16,6 +16,7 @@ import (
 	"probatio-ire/internal/driver"
 	"probatio-ire/internal/manifest"
 	"probatio-ire/internal/prove"
+	"probatio-ire/internal/query"
 	"probatio-ire/internal/smt"
 )
 
@@ -107,8 +108,11 @@ func Run(ctx context.Context, target string, opts Options) (Report, error) {
 		},
 	}
 
-	// Stage 1: parse + check
-	cp, ds := driver.Check(target)
+	eng := query.FromContext(ctx)
+	ctx = query.WithEngine(ctx, eng)
+
+	// Stage 1: parse + incremental function-granularity check
+	cp, ds := driver.CheckWithEngine(eng, target)
 	if cp == nil {
 		rep.Check.OK = false
 		rep.Check.Diagnostics = ds

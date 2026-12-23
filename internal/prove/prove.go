@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"probatio-ire/internal/checker"
+	"probatio-ire/internal/query"
 	"probatio-ire/internal/smt"
 	"sort"
 	"strings"
@@ -153,7 +154,7 @@ func Run(ctx context.Context, target string, cp *checker.CheckedProgram, opts Op
 		defer pool.Close()
 		ctx = smt.WithSolverPool(ctx, pool)
 	}
-	rep.TagProofs = smt.CheckTagProofs(ctx, cp, opts.Solver)
+	rep.TagProofs = query.FromContext(ctx).CheckTagProofs(ctx, cp, opts.Solver)
 	for _, tp := range rep.TagProofs {
 		switch tp.Status {
 		case "COUNTEREXAMPLE":

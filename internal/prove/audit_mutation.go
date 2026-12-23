@@ -10,7 +10,7 @@ import (
 	"probatio-ire/internal/ast"
 	"probatio-ire/internal/checker"
 	"probatio-ire/internal/diag"
-	"probatio-ire/internal/smt"
+	"probatio-ire/internal/query"
 	"probatio-ire/internal/types"
 )
 
@@ -332,6 +332,9 @@ func runProvesMutationAudit(ctx context.Context, cp *checker.CheckedProgram, fi 
 	if !flowHasProvesTag(cp, fi) {
 		return nil
 	}
+	eng := query.FromContext(ctx)
+	declFP := query.DeclFingerprint(cp)
+
 	// Only mutate if all produced proves tags for this flow currently verify as PROVED.
 	// Reuse Stage 2 PrecomputedTagProofs when available; otherwise verify only this flow.
 	baselineProved := false
@@ -351,10 +354,10 @@ func runProvesMutationAudit(ctx context.Context, cp *checker.CheckedProgram, fi 
 		if sawAny {
 			baselineProved = allOK
 		} else {
-			baselineProved = smt.CheckFlowTagProofsAllProved(ctx, cp, fi.Decl.Name, opts.Solver)
+			baselineProved = eng.CheckFlowTagProofsAllProved(ctx, cp, fi.Decl.Name, opts.Solver, declFP, "")
 		}
 	} else {
-		baselineProved = smt.CheckFlowTagProofsAllProved(ctx, cp, fi.Decl.Name, opts.Solver)
+		baselineProved = eng.CheckFlowTagProofsAllProved(ctx, cp, fi.Decl.Name, opts.Solver, declFP, "")
 	}
 	if !baselineProved {
 		return nil
@@ -395,6 +398,7 @@ func runProvesMutationAudit(ctx context.Context, cp *checker.CheckedProgram, fi 
 		branchIdx int
 		mutIdx    int
 		kind      string
+		bodyFP    string
 		mCP       *checker.CheckedProgram
 	}
 
@@ -429,10 +433,12 @@ func runProvesMutationAudit(ctx context.Context, cp *checker.CheckedProgram, fi 
 				break
 			}
 			mutationsRun++
-			mCP, mDiags := func() (*checker.CheckedProgram, []diag.Diagnostic) {
+			mCP, mDiags, mutBodyFP := func() (*checker.CheckedProgram, []diag.Diagnostic, string) {
 				br.Cond = m.expr
 				defer func() { br.Cond = origCond }()
-				return checker.RecheckFunc(cp, fi.Decl.Name)
+				bfp := query.FlowClosureBodyFingerprint(cp, fi.Decl.Name)
+				rcp, rdiags := eng.RecheckFunc(cp, fi.Decl.Name, declFP, bfp)
+				return rcp, rdiags, bfp
 			}()
 			if len(mDiags) > 0 || mCP == nil {
 				// Mutation broke type-checking/contract: guard is load-bearing.
@@ -442,6 +448,7 @@ func runProvesMutationAudit(ctx context.Context, cp *checker.CheckedProgram, fi 
 				branchIdx: bIdx,
 				mutIdx:    mIdx,
 				kind:      m.kind,
+				bodyFP:    mutBodyFP,
 				mCP:       mCP,
 			})
 		}
@@ -464,7 +471,7 @@ func runProvesMutationAudit(ctx context.Context, cp *checker.CheckedProgram, fi 
 				if ctx.Err() != nil {
 					break
 				}
-				taskSurvived[i] = smt.CheckFlowTagProofsAllProved(ctx, tk.mCP, fi.Decl.Name, opts.Solver)
+				taskSurvived[i] = eng.CheckFlowTagProofsAllProved(ctx, tk.mCP, fi.Decl.Name, opts.Solver, declFP, tk.bodyFP)
 			}
 		} else {
 			jobs := make(chan int, len(tasks))
@@ -482,7 +489,7 @@ func runProvesMutationAudit(ctx context.Context, cp *checker.CheckedProgram, fi 
 							continue
 						}
 						tk := tasks[idx]
-						taskSurvived[idx] = smt.CheckFlowTagProofsAllProved(ctx, tk.mCP, fi.Decl.Name, opts.Solver)
+						taskSurvived[idx] = eng.CheckFlowTagProofsAllProved(ctx, tk.mCP, fi.Decl.Name, opts.Solver, declFP, tk.bodyFP)
 					}
 				}()
 			}
