@@ -2,14 +2,14 @@ package smt_test
 
 import (
 	"context"
-	"os/exec"
 	"testing"
 
 	"probatio-ire/internal/smt"
+	"probatio-ire/internal/testutil"
 )
 
 func TestIssue3MatchSideEffectsNotFalselyProved(t *testing.T) {
-	z3Path, _ := exec.LookPath("z3")
+	z3Path := testutil.OptionalZ3(t)
 	ctx := context.Background()
 
 	cases := []struct {
@@ -173,10 +173,7 @@ flow sneakyEmbedded(m: Mode) -> Result<Unit, Error>
 }
 
 func TestIssue3OverApproximationsDoNotEmitFalseCounterexample(t *testing.T) {
-	z3Path, _ := exec.LookPath("z3")
-	if z3Path == "" {
-		t.Skip("z3 not installed")
-	}
+	z3Path := testutil.RequireZ3(t)
 	ctx := context.Background()
 
 	soundCases := []struct {

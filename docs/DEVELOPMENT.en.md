@@ -59,7 +59,7 @@ go run ./cmd/probatio-ire scan-purity --out purity.lock.json
 go run ./cmd/probatio-ire prove examples/release_gate
 ```
 
-For the independent Python (`z3-solver` + `hypothesis` + `pytest`) oracle suite, see [`tools/oracle/README.en.md`](../tools/oracle/README.en.md); for the wrapper shim without a native `z3` binary, see [`tools/pyz3shim/README.en.md`](../tools/pyz3shim/README.en.md).
+For the independent Python (`z3-solver` + `hypothesis` + `pytest`) oracle suite, see [`tools/oracle/README.en.md`](../tools/oracle/README.en.md); for the wrapper shim without a native `z3` binary, see [`tools/pyz3shim/README.en.md`](../tools/pyz3shim/README.en.md). Z3-dependent Go tests skip by default when the `z3` CLI is unavailable; set `PROBATIO_REQUIRE_Z3=1` to fail instead of skipping when `z3` is missing.
 
 ## End-to-End Production Workflow
 
@@ -117,7 +117,7 @@ For trying individual `examples/release_gate` subcommands (`status`, `release`, 
 
 | Workflow | Environments & Triggers | Summary |
 | :--- | :--- | :--- |
-| [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | `push` (`banana`, `issue-*`) / `pull_request` / `workflow_dispatch`<br>`ubuntu-latest`, `windows-latest` | `go-test`: `go vet`, `go test -count=1 ./...`, building all 3 binaries, `check` / `prove` on 4 examples, `release_gate` smoke checks (including `validate .` and `scan-purity --out purity.lock.json`; `probatio-verify` accepts exit codes `0` and `2`), and 10s `FuzzParseStrictJSON` on Unix.<br>`oracle-verify`: `ubuntu-latest` running `uv sync --frozen --extra verify` and `uv run pytest -v` under `tools/oracle`. |
+| [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | `push` (`banana`, `issue-*`) / `pull_request` / `workflow_dispatch`<br>`ubuntu-latest`, `windows-latest` | `go-test`: `go vet`, `go test -count=1 ./...`, building all 3 binaries, `check` / `prove` on 4 examples, `release_gate` smoke checks (including `validate .` and `scan-purity --out purity.lock.json`; `probatio-verify` accepts exit codes `0` and `2`), and 10s `FuzzParseStrictJSON` on Unix.<br>`go-test-z3`: `ubuntu-latest` installing the `z3` CLI and running `PROBATIO_REQUIRE_Z3=1 go test -count=1 ./...` plus `probatio-ire prove --solver z3` smoke checks on 4 examples (`dogfood_baseline` and `formal_stdlib` require exit `0`; `theme_app` and `release_gate` accept `0` or `2`).<br>`oracle-verify`: `ubuntu-latest` running `uv sync --frozen --extra verify` and `uv run pytest -v` under `tools/oracle`. |
 | [`.github/workflows/release.yml`](../.github/workflows/release.yml) | `v*` tags / `workflow_dispatch`<br>`ubuntu-latest` | After `verify` passes, follows [`release-manifest.txt`](../release-manifest.txt) to cross-build the 3 binaries with `CGO_ENABLED=0` for 6 targets (`linux`/`darwin`/`windows` × `amd64`/`arm64`) under `bin/`, bundles `LICENSE.MIT`, `README.md`, `README.en.md`, `references/{ja,en}/`, `examples/`, `sample/`, and `stdlib/**/*.ire`, and attaches `install.ps1`, `install.sh`, and `checksums.txt` (`workflow_dispatch` uploads `dev-<sha7>` artifacts only; `v*` tags create a GitHub Release). |
 
 ## Repository Conventions

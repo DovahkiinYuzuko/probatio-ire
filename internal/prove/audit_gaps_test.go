@@ -3,7 +3,6 @@ package prove
 import (
 	"context"
 	"encoding/json"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +11,7 @@ import (
 	"probatio-ire/internal/checker"
 	"probatio-ire/internal/driver"
 	"probatio-ire/internal/parser"
+	"probatio-ire/internal/testutil"
 )
 
 func checkProveSource(t *testing.T, src string, allowCheckErrs bool) *checker.CheckedProgram {
@@ -240,7 +240,7 @@ flow bad_short_circuit(flag: bool) -> Result<Unit, Error> {
 
 // Task 4: Red-team audit-gaps detector (static + Z3 + examples/release_gate).
 func TestRunAuditGaps(t *testing.T) {
-	z3, _ := exec.LookPath("z3")
+	z3 := testutil.OptionalZ3(t)
 	ctx := context.Background()
 
 	src := `

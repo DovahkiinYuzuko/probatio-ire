@@ -11,6 +11,7 @@ import (
 	"probatio-ire/internal/ast"
 	"probatio-ire/internal/checker"
 	"probatio-ire/internal/parser"
+	"probatio-ire/internal/testutil"
 )
 
 func subStatusFor(t *testing.T, src string) string {
@@ -153,14 +154,14 @@ func TestTwoVarDifferenceConstraintsSoundness(t *testing.T) {
 		},
 	}
 
-	z3Bin, hasZ3 := exec.LookPath("z3")
+	z3Bin := testutil.OptionalZ3(t)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := subStatusFor(t, tc.src)
 			if got != tc.want {
 				t.Fatalf("got status %s, want %s", got, tc.want)
 			}
-			if got == "PROVED" && hasZ3 == nil && tc.z3Expr != "" {
+			if got == "PROVED" && z3Bin != "" && tc.z3Expr != "" {
 				script := fmt.Sprintf(`(set-logic QF_BV)
 (define-fun min_i64_128 () (_ BitVec 128) #xffffffffffffffff8000000000000000)
 (define-fun max_i64_128 () (_ BitVec 128) #x00000000000000007fffffffffffffff)

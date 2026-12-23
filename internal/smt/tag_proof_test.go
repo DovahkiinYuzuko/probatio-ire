@@ -2,7 +2,6 @@ package smt_test
 
 import (
 	"context"
-	"os/exec"
 	"testing"
 
 	"probatio-ire/internal/ast"
@@ -10,6 +9,7 @@ import (
 	"probatio-ire/internal/manifest"
 	"probatio-ire/internal/parser"
 	"probatio-ire/internal/smt"
+	"probatio-ire/internal/testutil"
 )
 
 func mustCheck(t *testing.T, src string) *checker.CheckedProgram {
@@ -26,7 +26,7 @@ func mustCheck(t *testing.T, src string) *checker.CheckedProgram {
 }
 
 func TestTagProvesBuiltinAndSolver(t *testing.T) {
-	z3Path, _ := exec.LookPath("z3")
+	z3Path := testutil.OptionalZ3(t)
 
 	t.Run("builtin_discharges_guarded_gate", func(t *testing.T) {
 		cp := mustCheck(t, `
@@ -128,9 +128,7 @@ flow freezeByMistake() -> Result<Unit, Error>
 	})
 
 	t.Run("parameterized_arithmetic_proves_with_z3", func(t *testing.T) {
-		if z3Path == "" {
-			t.Skip("z3 not found in PATH")
-		}
+		z3Path := testutil.RequireZ3(t)
 		cp := mustCheck(t, `
 schema Cfg @ "cfg.json" {
   cap: int
