@@ -242,7 +242,79 @@ func formatSMTValue(val, sortName string) (string, bool) {
 		}
 		return strconv.Quote(s), true
 	}
+	if sortName == "Real" {
+		return formatSMTRealValue(val)
+	}
 	return "", false
+}
+
+func formatSMTRealValue(val string) (string, bool) {
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return "", false
+	}
+	if strings.HasPrefix(val, "(") && strings.HasSuffix(val, ")") {
+		parts := splitTopLevelSexps(val)
+		if len(parts) == 2 && parts[0] == "-" {
+			inner, ok := formatSMTRealValue(parts[1])
+			if !ok {
+				return "", false
+			}
+			if strings.HasPrefix(inner, "-") {
+				return strings.TrimPrefix(inner, "-"), true
+			}
+			return "-" + inner, true
+		}
+		if len(parts) == 3 && parts[0] == "/" {
+			num, ok1 := formatSMTRealValue(parts[1])
+			den, ok2 := formatSMTRealValue(parts[2])
+			if !ok1 || !ok2 {
+				return "", false
+			}
+			return num + "/" + den, true
+		}
+		return "", false
+	}
+	// Accept decimal/integer numerals such as "0", "0.0", "1.5".
+	hasDigit := false
+	dotCount := 0
+	for i := 0; i < len(val); i++ {
+		c := val[i]
+		if c >= '0' && c <= '9' {
+			hasDigit = true
+			continue
+		}
+		if c == '.' {
+			dotCount++
+			if dotCount > 1 {
+				return "", false
+			}
+			continue
+		}
+		return "", false
+	}
+	if !hasDigit {
+		return "", false
+	}
+	return val, true
+}
+
+func decodeCounterexample(ce map[string]string, enumDecode map[string]map[int64]string) map[string]string {
+	if len(ce) == 0 || len(enumDecode) == 0 {
+		return ce
+	}
+	for name, raw := range ce {
+		tbl := enumDecode[name]
+		if len(tbl) == 0 {
+			continue
+		}
+		if id, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			if lit, ok := tbl[id]; ok {
+				ce[name] = strconv.Quote(lit)
+			}
+		}
+	}
+	return ce
 }
 
 func parseGetValue(out string, smtNames, origNames, sorts []string) map[string]string {
