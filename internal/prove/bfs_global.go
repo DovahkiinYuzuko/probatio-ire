@@ -12,6 +12,14 @@ type bfsParent struct {
 	step string
 }
 
+func formatDeadlockHint(baseSig string) string {
+	if baseSig == "" {
+		return "if {} is an intentional terminal state, declare `terminal;` at top level; otherwise add a flow transition out of this state"
+	}
+	declTags := strings.ReplaceAll(baseSig, ",", ", ")
+	return fmt.Sprintf("if {%s} is an intentional terminal state, declare `terminal %s` at top level; otherwise add a flow transition out of this state", baseSig, declTags)
+}
+
 func runGlobalTagBFS(cp *checker.CheckedProgram, opts Options, rep *Report) {
 	runGlobalTagBFSFrom(cp, opts, nil, rep)
 }
@@ -389,6 +397,7 @@ func runGlobalTagBFSFrom(cp *checker.CheckedProgram, opts Options, initTags []st
 						Code:     "DEADLOCK_STATE",
 						Subject:  "{" + baseSig + "}",
 						Message:  "reached state with no enabled flow transitions",
+						Hint:     formatDeadlockHint(baseSig),
 						Trace:    reconstructTrace(sk),
 					})
 				}

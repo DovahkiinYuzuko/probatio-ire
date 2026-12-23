@@ -120,6 +120,27 @@ flow commitRelease(next: SemVer)
 - **Propagation and invalidation**: `let alias = next` preserves proofs. Reassigning a `var`, merging branches with differing values, mutating inside loops, or running writes / write-capable `flow` calls overlapping a tag's read keys invalidates the proof.
 - **Entrypoint rule**: `entry flow main()` has no caller to satisfy preconditions, so it cannot declare unproved `requires`.
 
+### Terminal State Declarations (`terminal`)
+
+During global state exploration, `probatio-ire prove` reports any reachable state with no enabled outgoing `flow` transitions as `DEADLOCK_STATE` by default. When a protocol has intentional terminal states, declare them at top level with `terminal`:
+
+```ire
+tag Start
+tag Done
+tag Audited
+
+// Accept the empty tag set {} as a valid terminal state (`terminal`, `terminal ()`, `terminal ();` are equivalent)
+terminal;
+
+// Accept the tag set {Audited, Done} as a valid terminal state (parentheses and trailing semicolon are optional)
+terminal Done, Audited
+terminal (Done, Audited);
+```
+
+- **Normalization and static checks**: Tag lists in `terminal` declarations are deduplicated and sorted into canonical sets (tag order and duplicates do not change the declared state). Referencing an undeclared tag fails type checking with `E_UNKNOWN_TAG`.
+- **Model-checking behavior**: When a stuck state matches a declared `terminal` set, `prove` counts it under `terminal_states` instead of emitting `DEADLOCK_STATE`. Undeclared stuck states emit `DEADLOCK_STATE` with a `hint` showing the corresponding `terminal` declaration.
+- **Contextual keyword**: `terminal` is recognized only in top-level declaration position and remains usable as a variable, parameter, struct field, or `flow` identifier.
+
 ## Structured Diagnostic Categories
 
 Structured JSON diagnostics from `probatio-ire check --json` and `diagnose --json` (see [`references/en/CLI.md`](./CLI.md)) are classified into three categories:

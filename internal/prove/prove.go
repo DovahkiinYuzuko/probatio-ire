@@ -34,6 +34,7 @@ type Finding struct {
 	Code     string   `json:"code"`     // GATE_BYPASS, DOUBLE_CONSUME, UNREACHABLE_TAG, UNREACHABLE_FLOW, DEADLOCK_STATE, SEARCH_BOUNDED, SMT_COUNTEREXAMPLE
 	Subject  string   `json:"subject"`
 	Message  string   `json:"message"`
+	Hint     string   `json:"hint,omitempty"`
 	Trace    []string `json:"trace,omitempty"`
 }
 
@@ -433,6 +434,9 @@ func FormatText(rep Report) string {
 	}
 	for _, f := range rep.Findings {
 		fmt.Fprintf(&b, "  [%s] %s (%s): %s\n", f.Severity, f.Code, f.Subject, f.Message)
+		if f.Hint != "" {
+			fmt.Fprintf(&b, "    hint: %s\n", f.Hint)
+		}
 		for i, step := range f.Trace {
 			fmt.Fprintf(&b, "    %d. %s\n", i+1, step)
 		}

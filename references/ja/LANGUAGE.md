@@ -120,6 +120,27 @@ flow commitRelease(next: SemVer)
 - **証明の引き継ぎと失効**: `let alias = next` は証明を引き継ぎます。一方、`var` への再代入、異なる値を持つ分岐の合流、ループ内の再代入や書き込み、先行タグの読み取りキーと重なる書き込み・権限付き `flow` 呼び出しが起きると、その証明は無効化されます。
 - **エントリポイントの制約**: `entry flow main()` は呼び出し元を持たず前提を外部から満たせないため、未証明の `requires` を宣言できません。
 
+### 正常終了状態の宣言 (`terminal`)
+
+`probatio-ire prove` のグローバル状態探索は、後続遷移可能な `flow` が存在しない到達可能状態を見つけると既定で `DEADLOCK_STATE` として失敗します。意図した正常終了状態がある場合は、トップレベルに `terminal` 宣言を記述して受理対象を明示します。
+
+```ire
+tag Start
+tag Done
+tag Audited
+
+// 空のタグ集合 {} を正常終了状態として許可する（`terminal` / `terminal ()` / `terminal ();` も可）
+terminal;
+
+// 指定したタグ集合 {Audited, Done} を正常終了状態として許可する（括弧や末尾セミコロンは省略可）
+terminal Done, Audited
+terminal (Done, Audited);
+```
+
+- **正規化と静的検査**: `terminal` に並べたタグ集合は重複排除のうえ辞書順で正規化されます（順序違い・重複指定は同じ状態集合として扱われます）。未宣言のタグ名を書くと型チェック時に `E_UNKNOWN_TAG` で失敗します。
+- **モデル検査上の扱い**: 行き止まり状態が宣言済みの `terminal` と一致した場合、`DEADLOCK_STATE` は発生せず `terminal_states` として集計されます。未宣言の行き止まり状態では `DEADLOCK_STATE` となり、該当状態向けの `terminal` 宣言ヒントが出力されます。
+- **文脈キーワード**: `terminal` はトップレベル宣言でのみキーワードとして解釈されるため、変数名・引数名・構造体フィールド名・`flow` 名としても使用できます。
+
 ## 構造化診断の分類
 
 `probatio-ire check --json` や `diagnose --json`（詳細は [`references/ja/CLI.md`](./CLI.md)）が返す各診断は、以下の 3 分類を持ちます。

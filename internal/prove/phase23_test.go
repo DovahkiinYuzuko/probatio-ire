@@ -310,3 +310,81 @@ flow terminal() -> Result<Unit, Error> {
 		_, _ = mustParseAndCheck(t, src)
 	})
 }
+
+func TestDeadlockStateHint(t *testing.T) {
+	t.Run("empty_state_deadlock_emits_semicolon_terminal_hint_in_text_and_json", func(t *testing.T) {
+		src := `
+tag Gate
+flow guarded() requires Gate { print("ok") }
+`
+		_, cp := mustParseAndCheck(t, src)
+		rep := Run(context.Background(), "dead_empty.ire", cp, Options{})
+		df, ok := findCode(rep.Findings, "DEADLOCK_STATE")
+		if !ok {
+			t.Fatalf("expected DEADLOCK_STATE finding, got %+v", rep.Findings)
+		}
+		if !strings.Contains(df.Hint, "terminal;") {
+			t.Fatalf("expected empty deadlock hint to suggest `terminal;`, got %q", df.Hint)
+		}
+
+		txt := FormatText(rep)
+		if !strings.Contains(txt, "    hint: "+df.Hint+"\n") {
+			t.Fatalf("expected FormatText to include deadlock hint line, got:\n%s", txt)
+		}
+
+		raw, err := json.Marshal(rep)
+		if err != nil {
+			t.Fatalf("json.Marshal: %v", err)
+		}
+		var parsed struct {
+			Findings []map[string]any `json:"findings"`
+		}
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			t.Fatalf("json.Unmarshal: %v", err)
+		}
+		var sawDeadlock, sawOther bool
+		for _, item := range parsed.Findings {
+			code, _ := item["code"].(string)
+			_, hasHint := item["hint"]
+			if code == "DEADLOCK_STATE" {
+				sawDeadlock = true
+				hintVal, _ := item["hint"].(string)
+				if !strings.Contains(hintVal, "terminal;") {
+					t.Fatalf("expected JSON hint to suggest `terminal;`, got %v", item["hint"])
+				}
+			} else {
+				sawOther = true
+				if hasHint {
+					t.Fatalf("expected non-deadlock finding %q to omit hint in JSON, got %v", code, item["hint"])
+				}
+			}
+		}
+		if !sawDeadlock || !sawOther {
+			t.Fatalf("expected both DEADLOCK_STATE and non-deadlock findings, got %+v", parsed.Findings)
+		}
+	})
+
+	t.Run("nonempty_state_deadlock_emits_tag_list_terminal_hint", func(t *testing.T) {
+		src := `
+tag Done
+tag Audited
+flow finish() produces Done, Audited { print("done") }
+`
+		_, cp := mustParseAndCheck(t, src)
+		rep := Run(context.Background(), "dead_tags.ire", cp, Options{})
+		df, ok := findCode(rep.Findings, "DEADLOCK_STATE")
+		if !ok {
+			t.Fatalf("expected DEADLOCK_STATE finding, got %+v", rep.Findings)
+		}
+		if df.Subject != "{Audited,Done}" {
+			t.Fatalf("expected subject {Audited,Done}, got %q", df.Subject)
+		}
+		if !strings.Contains(df.Hint, "terminal Audited, Done") {
+			t.Fatalf("expected non-empty deadlock hint to suggest `terminal Audited, Done`, got %q", df.Hint)
+		}
+		txt := FormatText(rep)
+		if !strings.Contains(txt, "    hint: "+df.Hint+"\n") {
+			t.Fatalf("expected FormatText to include non-empty deadlock hint line, got:\n%s", txt)
+		}
+	})
+}
