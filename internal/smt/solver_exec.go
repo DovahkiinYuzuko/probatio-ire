@@ -655,7 +655,7 @@ func checkUnitIncremental(ctx context.Context, solverBin, kind string, flags []s
 		case r.atom == "sat" && !hadErr && !r.broken:
 			vcr.Status = "COUNTEREXAMPLE"
 			if r.val != "" && !isSMTErrorSexp(r.val) {
-				vcr.Counterexample = parseGetValue(r.val, u.ParamSMT, u.ParamNames, u.ParamTypes)
+				vcr.Counterexample = decodeCounterexample(parseGetValue(r.val, u.ParamSMT, u.ParamNames, u.ParamTypes), u.ParamEnumDecode)
 			}
 			overall = "COUNTEREXAMPLE"
 		default:
@@ -795,7 +795,7 @@ func checkUnitOneShot(ctx context.Context, solverBin, kind string, args []string
 					}
 					break
 				}
-				vcr.Counterexample = parseGetValue(valOut, u.ParamSMT, u.ParamNames, u.ParamTypes)
+				vcr.Counterexample = decodeCounterexample(parseGetValue(valOut, u.ParamSMT, u.ParamNames, u.ParamTypes), u.ParamEnumDecode)
 			}
 			vcr.Status = "COUNTEREXAMPLE"
 			overall = "COUNTEREXAMPLE"
