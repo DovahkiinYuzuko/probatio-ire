@@ -26,6 +26,27 @@ func (ec *envChecker) checkCallExpr(call *ast.CallExpr, expected *types.Type, sc
 				return types.Result(nt)
 			}
 		}
+		// 1b. NamedType.widen(expr) — explicit zero-cost widening under static constraint inclusion.
+		if id, ok := fe.X.(*ast.IdentExpr); ok && fe.Field == "widen" {
+			if nt, isNamed := ec.cp.Types[id.Name]; isNamed {
+				if len(call.Args) != 1 {
+					ec.err(call.Pos, "E_ARITY", "type", diag.CatCodeFix, ec.symName(), "", "%s.widen expects 1 argument, got %d", nt.Name, len(call.Args))
+					return nt
+				}
+				argT := ec.checkExpr(call.Args[0], nil, sc)
+				if argT == nil || argT.Kind == types.KInvalid {
+					return nt
+				}
+				if okSub, reason := types.IsStaticSubtype(argT, nt); !okSub {
+					ec.err(call.Pos, "E_WIDEN_UNSAFE", "type", diag.CatCodeFix, ec.symName(),
+						fmt.Sprintf("Ensure source type constraints are statically contained in %s, or validate at runtime with %s.parse(...)", nt.Name, nt.Name),
+						"unsafe widen to %s: %s", nt.Name, reason)
+					return nt
+				}
+				ec.cp.TypeWidens[call] = &TypeWidenInfo{From: argT, To: nt}
+				return nt
+			}
+		}
 		// 2. Schema.view("k1", "k2", ...)
 		if id, ok := fe.X.(*ast.IdentExpr); ok && fe.Field == "view" && !ec.isLocalOrConst(id.Name, sc) {
 			if schema, isSchema := ec.cp.Schemas[id.Name]; isSchema {

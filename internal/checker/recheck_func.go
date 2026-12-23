@@ -59,6 +59,7 @@ func RecheckFunc(base *CheckedProgram, fnName string) (*CheckedProgram, []diag.D
 		SchemaViews:            make(map[*ast.CallExpr]*SchemaViewInfo),
 		EmitInfos:              make(map[*ast.EmitStmt]*EmitInfo),
 		TypeParses:             make(map[*ast.CallExpr]*types.Type),
+		TypeWidens:             make(map[*ast.CallExpr]*TypeWidenInfo),
 		TryKinds:               make(map[*ast.TryExpr]types.Kind),
 		MatchValueMode:         make(map[*ast.MatchExpr]bool),
 		VarTypes:               make(map[any]*types.Type),

@@ -943,6 +943,21 @@ func (a *ivAnalyzer) execCoreStmt(st *CoreStmt, env *ivEnv) *ivEnv {
 		return env
 
 	case CoreOpCall:
+		if st.CallKind == CoreCallTypeWiden && len(st.Args) == 1 {
+			argIV, argOK := a.evalCoreAtom(st.Args[0], env)
+			if st.Dest != "" {
+				if bound, isInt := interval.FromType(st.Type); isInt {
+					if argOK {
+						env.tempVals[st.Dest] = interval.Meet(argIV, bound)
+					} else {
+						env.tempVals[st.Dest] = bound
+					}
+				} else if argOK {
+					env.tempVals[st.Dest] = argIV
+				}
+			}
+			return env
+		}
 		for _, arg := range st.Args {
 			a.evalCoreAtom(arg, env)
 		}

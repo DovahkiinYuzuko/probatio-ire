@@ -109,6 +109,12 @@ type InvariantInfo struct {
 	NewReads []string
 }
 
+// TypeWidenInfo records a statically verified zero-cost explicit widen from From to To.
+type TypeWidenInfo struct {
+	From *types.Type
+	To   *types.Type
+}
+
 type CheckedProgram struct {
 	Program          *ast.Program
 	Types            map[string]*types.Type
@@ -149,6 +155,7 @@ type CheckedProgram struct {
 	SchemaViews            map[*ast.CallExpr]*SchemaViewInfo
 	EmitInfos              map[*ast.EmitStmt]*EmitInfo
 	TypeParses             map[*ast.CallExpr]*types.Type
+	TypeWidens             map[*ast.CallExpr]*TypeWidenInfo
 	TryKinds               map[*ast.TryExpr]types.Kind
 	MatchValueMode         map[*ast.MatchExpr]bool
 	VarTypes               map[any]*types.Type
@@ -537,6 +544,7 @@ func Check(prog *ast.Program) (*CheckedProgram, []diag.Diagnostic) {
 		SchemaViews:            make(map[*ast.CallExpr]*SchemaViewInfo),
 		EmitInfos:              make(map[*ast.EmitStmt]*EmitInfo),
 		TypeParses:             make(map[*ast.CallExpr]*types.Type),
+		TypeWidens:             make(map[*ast.CallExpr]*TypeWidenInfo),
 		TryKinds:               make(map[*ast.TryExpr]types.Kind),
 		MatchValueMode:         make(map[*ast.MatchExpr]bool),
 		VarTypes:               make(map[any]*types.Type),

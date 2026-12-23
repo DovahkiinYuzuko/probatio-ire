@@ -571,6 +571,12 @@ func (em *emitter) emitCoreCall(st *checker.CoreStmt) string {
 	switch st.CallKind {
 	case checker.CoreCallTypeParse:
 		return fmt.Sprintf("sealed.Parse_%s(%s)", st.TargetType.Name, em.emitCoreAtom(st.Args[0]))
+	case checker.CoreCallTypeWiden:
+		argCode := em.emitCoreAtom(st.Args[0])
+		if st.Args[0].Type != nil && st.Args[0].Type.Name != "" && st.TargetType != nil && st.Args[0].Type.Name != st.TargetType.Name {
+			return fmt.Sprintf("sealed.Widen_%s_To_%s(%s)", st.Args[0].Type.Name, st.TargetType.Name, argCode)
+		}
+		return argCode
 	case checker.CoreCallSchemaView:
 		allow := make([]string, len(st.Allow))
 		for i, k := range st.Allow {
