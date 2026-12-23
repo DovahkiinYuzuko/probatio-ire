@@ -325,6 +325,103 @@ func TestP3ShadowedLenOkErrRejected(t *testing.T) {
 	}
 }
 
+func checkOverlapSchemaIRE(t *testing.T, src string) *checker.CheckedProgram {
+	t.Helper()
+	f, pds := parser.ParseSource("overlap.ire", src)
+	if len(pds) > 0 {
+		t.Fatalf("unexpected parse diagnostics: %+v", pds)
+	}
+	cp, cds := checker.Check(&ast.Program{Files: []*ast.File{f}})
+	if len(cds) == 0 {
+		t.Fatal("expected E_SCHEMA_OVERLAP diagnostic for overlapping schema paths")
+	}
+	for _, d := range cds {
+		if d.Code != "E_SCHEMA_OVERLAP" {
+			t.Fatalf("unexpected checker diagnostic (expected only E_SCHEMA_OVERLAP): %+v", d)
+		}
+	}
+	if cp.Core == nil {
+		t.Fatal("expected Core IR to be built even with E_SCHEMA_OVERLAP")
+	}
+	if verrs := checker.ValidateCoreProgram(cp, cp.Core); len(verrs) > 0 {
+		t.Fatalf("ValidateCoreProgram failed: %v", verrs)
+	}
+	return cp
+}
+
+func TestP3EmitSetHavocsOverlappingSchemaCoreIR(t *testing.T) {
+	// Control case: setting S.cfg.mode without overwriting parent S.cfg proves ModeSafe via builtin path.
+	cleanSrc := `
+schema S @ "s.json" {
+  cfg: string
+  cfg.mode: string
+}
+tag ModeSafe proves (S.cfg.mode == "safe")
+flow overwrite() -> Result<Unit, Error>
+  read S.cfg.mode
+  write S.cfg.mode
+  produces ModeSafe
+{
+  emit S.cfg.mode.set("safe")
+  return Ok(unit())
+}
+`
+	cpClean := checkOverlapSchemaIRE(t, cleanSrc)
+	fiClean := cpClean.Funcs["overwrite"]
+	tdClean := cpClean.TagDecls["ModeSafe"]
+	if triRes, _, _ := tryBuiltinTagProof(cpClean, fiClean, tdClean.Proves, nil); triRes != triTrue {
+		t.Fatalf("control case expected builtin triTrue when only S.cfg.mode is set, got %v", triRes)
+	}
+
+	// Overlapping parent write S.cfg must havoc child S.cfg.mode in both builtin and SMT encoders.
+	overlapSrc := `
+schema S @ "s.json" {
+  cfg: string
+  cfg.mode: string
+}
+tag ModeSafe proves (S.cfg.mode == "safe")
+flow overwrite() -> Result<Unit, Error>
+  read S.cfg.mode
+  write S.cfg.mode, S.cfg
+  produces ModeSafe
+{
+  emit S.cfg.mode.set("safe")
+  emit S.cfg.set("replaced")
+  return Ok(unit())
+}
+`
+	cpOverlap := checkOverlapSchemaIRE(t, overlapSrc)
+	fiOverlap := cpOverlap.Funcs["overwrite"]
+	tdOverlap := cpOverlap.TagDecls["ModeSafe"]
+	if triRes, _, _ := tryBuiltinTagProof(cpOverlap, fiOverlap, tdOverlap.Proves, nil); triRes == triTrue {
+		t.Fatal("builtin evaluator failed to havoc overlapping S.cfg.mode on EmitSet S.cfg")
+	}
+	u, _, unsupNotes, reason := encodeFlowTagProof(cpOverlap, fiOverlap, tdOverlap, nil)
+	if reason != "" {
+		t.Fatalf("encodeFlowTagProof unexpected reason: %s", reason)
+	}
+	hasHavocDecl := false
+	for _, decl := range u.Decls {
+		if strings.Contains(decl, "havoc_S_cfg_mode") {
+			hasHavocDecl = true
+			break
+		}
+	}
+	if !hasHavocDecl {
+		t.Fatalf("expected SMT encoder to introduce havoc_S_cfg_mode declaration, got decls: %v", u.Decls)
+	}
+	hasHavocNote := false
+	for _, note := range unsupNotes {
+		if strings.Contains(note, "schema write havoc") {
+			hasHavocNote = true
+			break
+		}
+	}
+	if !hasHavocNote {
+		t.Fatalf("expected unsupported note recording schema write havoc, got: %v", unsupNotes)
+	}
+}
+
 func TestP3EmitSetHavocsOverlappingSchemaAndPreservesPrev(t *testing.T) {
 	z3 := requireZ3(t)
 	src := `
@@ -347,60 +444,36 @@ flow overwrite(flag: bool) -> Result<Unit, Error>
   return Err(error("unsafe"))
 }
 `
-	f, pds := parser.ParseSource("overlap.ire", src)
-	if len(pds) == 0 {
-		cp, cds := checker.Check(&ast.Program{Files: []*ast.File{f}})
-		if len(cds) == 0 {
-			res := CheckTagProofs(context.Background(), cp, z3)
-			if len(res) != 1 || res[0].Status == "PROVED" {
-				t.Fatalf("expected overlapping emit set S.cfg to invalidate S.cfg.mode, got %+v", res)
-			}
-		}
+	cpCond := checkOverlapSchemaIRE(t, src)
+	resCond := CheckTagProofs(context.Background(), cpCond, z3)
+	if len(resCond) != 1 || resCond[0].Status == "PROVED" {
+		t.Fatalf("expected overlapping emit set S.cfg to invalidate S.cfg.mode, got %+v", resCond)
 	}
 
-	// Also directly test overlapping EmitSet (S.cfg vs S.cfg.mode) on both builtin and SMT paths.
-	pred := &ast.BinaryExpr{
-		Op: "==",
-		X: &ast.FieldExpr{
-			X:     &ast.FieldExpr{X: &ast.IdentExpr{Name: "S"}, Field: "cfg"},
-			Field: "mode",
-		},
-		Y: &ast.LitExpr{Lit: ast.Literal{Kind: ast.LitString, Str: "safe"}},
-	}
-	td := &ast.TagDecl{Name: "ModeSafe", Proves: pred}
-	body := &ast.BlockStmt{
-		Stmts: []ast.Stmt{
-			&ast.EmitStmt{Kind: ast.EmitSet, Schema: "S", Key: "cfg.mode", Value: &ast.LitExpr{Lit: ast.Literal{Kind: ast.LitString, Str: "safe"}}},
-			&ast.EmitStmt{Kind: ast.EmitSet, Schema: "S", Key: "cfg", Value: &ast.LitExpr{Lit: ast.Literal{Kind: ast.LitString, Str: "replaced"}}},
-		},
-	}
-	fi := &checker.FuncInfo{
-		Decl:     &ast.FuncDecl{Name: "overwrite", IsFlow: true, Body: body},
-		Produces: []string{"ModeSafe"},
-		Writes:   []string{"S.cfg.mode", "S.cfg"},
-	}
-	synCP := &checker.CheckedProgram{
-		Schemas: map[string]*checker.SchemaInfo{
-			"S": {
-				Name: "S",
-				FieldMap: map[string]checker.SchemaField{
-					"cfg":      {Path: "cfg", Type: types.TString},
-					"cfg.mode": {Path: "cfg.mode", Type: types.TString},
-				},
-			},
-		},
-		TagDecls:       map[string]*ast.TagDecl{"ModeSafe": td},
-		TagProvesReads: map[string][]string{"ModeSafe": {"S.cfg.mode"}},
-		Funcs:          map[string]*checker.FuncInfo{"overwrite": fi},
-		FuncOrder:      []string{"overwrite"},
-		IdentSymID:     map[*ast.IdentExpr]int{},
-		ExprTypes:      map[ast.Expr]*types.Type{},
-		Consts:         map[string]*checker.ConstInfo{},
-	}
-	if triRes, _, _ := tryBuiltinTagProof(synCP, fi, pred, nil); triRes == triTrue {
+	// Direct sequential overwrite of S.cfg after setting S.cfg.mode on both builtin and SMT paths.
+	seqSrc := `
+schema S @ "s.json" {
+  cfg: string
+  cfg.mode: string
+}
+tag ModeSafe proves (S.cfg.mode == "safe")
+flow overwrite() -> Result<Unit, Error>
+  read S.cfg.mode
+  write S.cfg.mode, S.cfg
+  produces ModeSafe
+{
+  emit S.cfg.mode.set("safe")
+  emit S.cfg.set("replaced")
+  return Ok(unit())
+}
+`
+	cpSeq := checkOverlapSchemaIRE(t, seqSrc)
+	fiSeq := cpSeq.Funcs["overwrite"]
+	tdSeq := cpSeq.TagDecls["ModeSafe"]
+	if triRes, _, _ := tryBuiltinTagProof(cpSeq, fiSeq, tdSeq.Proves, nil); triRes == triTrue {
 		t.Fatal("builtin evaluator failed to havoc overlapping S.cfg.mode on EmitSet S.cfg")
 	}
-	u, _, _, reason := encodeFlowTagProof(synCP, fi, td, nil)
+	u, _, _, reason := encodeFlowTagProof(cpSeq, fiSeq, tdSeq, nil)
 	if reason != "" {
 		t.Fatalf("encodeFlowTagProof unexpected reason: %s", reason)
 	}

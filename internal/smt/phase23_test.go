@@ -17,6 +17,7 @@ import (
 	"probatio-ire/internal/ast"
 	"probatio-ire/internal/checker"
 	"probatio-ire/internal/parser"
+	"probatio-ire/internal/types"
 )
 
 func requireZ3(t *testing.T) string {
@@ -282,8 +283,8 @@ fn inc(a: int) -> int {
 	if err != nil {
 		t.Fatalf("BuildProofLock failed: %v", err)
 	}
-	if pl.Solver != "z3" {
-		t.Fatalf("expected Solver=z3, got %q", pl.Solver)
+	if normalizeBinaryBase(pl.Solver) != "z3" {
+		t.Fatalf("expected normalized Solver=z3, got %q", pl.Solver)
 	}
 	if !strings.Contains(pl.SolverVersion, "Z3") {
 		t.Fatalf("expected non-empty Z3 SolverVersion, got %q", pl.SolverVersion)
@@ -326,13 +327,46 @@ fn inc(a: int) -> int {
 		t.Fatalf("expected BuildProofLockFromResults fallback metadata, got %+v", fromBare)
 	}
 
-	// Legacy lock JSON without optional solver provenance fields still loads.
+	// Legacy lock JSON without optional solver provenance fields still loads when entries is non-empty.
 	legacyPath := filepath.Join(t.TempDir(), "legacy.lock.json")
-	if err := os.WriteFile(legacyPath, []byte(`{"version":1,"logic":"QF_BV","solver":"z3","entries":[]}`), 0644); err != nil {
+	legacyEntryJSON, err := json.Marshal(pl.Entries[:1])
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadProofLock(legacyPath); err != nil {
+	legacyJSON := fmt.Sprintf(`{"version":1,"logic":"QF_BV","solver":"z3","entries":%s}`, string(legacyEntryJSON))
+	if err := os.WriteFile(legacyPath, []byte(legacyJSON), 0644); err != nil {
+		t.Fatal(err)
+	}
+	loadedLegacy, err := LoadProofLock(legacyPath)
+	if err != nil {
 		t.Fatalf("expected legacy proof lock without metadata fields to load, got %v", err)
+	}
+	if len(loadedLegacy.Entries) != 1 || loadedLegacy.SolverVersion != "" || len(loadedLegacy.SolverFlags) != 0 || loadedLegacy.SolverSeed != nil {
+		t.Fatalf("unexpected legacy proof lock content: %+v", loadedLegacy)
+	}
+}
+
+func TestLoadProofLockLegacyWithoutSolverMetadata(t *testing.T) {
+	dir := t.TempDir()
+	legacyPath := filepath.Join(dir, "legacy.lock.json")
+	legacyJSON := `{"version":1,"logic":"QF_BV","solver":"z3","entries":[{"func":"midpoint","vc_id":"midpoint_vc_1","kind":"overflow","op":"+","file":"mid.ire","line":4,"col":14,"status":"PROVED","vc_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}]}`
+	if err := os.WriteFile(legacyPath, []byte(legacyJSON), 0644); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadProofLock(legacyPath)
+	if err != nil {
+		t.Fatalf("expected legacy proof lock without solver provenance fields to load, got %v", err)
+	}
+	if len(loaded.Entries) != 1 || loaded.SolverVersion != "" || len(loaded.SolverFlags) != 0 || loaded.SolverSeed != nil {
+		t.Fatalf("unexpected legacy proof lock metadata/entries: %+v", loaded)
+	}
+
+	emptyPath := filepath.Join(dir, "empty.lock.json")
+	if err := os.WriteFile(emptyPath, []byte(`{"version":1,"logic":"QF_BV","solver":"z3","entries":[]}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadProofLock(emptyPath); err == nil || !strings.Contains(err.Error(), "entries must be non-empty") {
+		t.Fatalf("expected empty entries rejection, got %v", err)
 	}
 }
 
@@ -985,6 +1019,57 @@ flow check(s: string) -> Result<Unit, Error>
 			wantLogic:  "ALL",
 		},
 		{
+			name: "len_compare_two_strings_qf_slia_proved",
+			src: `
+tag SameLenNotEmpty(a: string, b: string) proves (a != "" || b == "")
+flow check(a: string, b: string) -> Result<Unit, Error>
+  produces SameLenNotEmpty(a, b)
+{
+  if len(a) != len(b) {
+    return Err(error("length mismatch"))
+  }
+  return Ok(unit())
+}
+`,
+			wantStatus: "PROVED",
+			wantMethod: "solver",
+			wantLogic:  "QF_SLIA",
+		},
+		{
+			name: "len_arith_uses_all_proved",
+			src: `
+tag MinThreeArith(s: string) proves (s != "hi" && s != "")
+flow check(s: string) -> Result<Unit, Error>
+  produces MinThreeArith(s)
+{
+  if len(s) + 1 < 4 {
+    return Err(error("too short"))
+  }
+  return Ok(unit())
+}
+`,
+			wantStatus: "PROVED",
+			wantMethod: "solver",
+			wantLogic:  "ALL",
+		},
+		{
+			name: "len_compare_int_param_uses_all_proved",
+			src: `
+tag AboveMin(s: string, limit: int) proves (limit < 3 || s != "hi")
+flow check(s: string, limit: int) -> Result<Unit, Error>
+  produces AboveMin(s, limit)
+{
+  if len(s) < limit {
+    return Err(error("too short"))
+  }
+  return Ok(unit())
+}
+`,
+			wantStatus: "PROVED",
+			wantMethod: "solver",
+			wantLogic:  "ALL",
+		},
+		{
 			name: "unsupported_unicode_property_stays_unverified",
 			src: `
 type Letters = string where pattern("^\\p{L}+$")
@@ -1131,6 +1216,167 @@ flow f() -> Result<Unit, Error>
 			t.Fatalf("pattern %q in goal polarity must be rejected as unsupported, got expr=%q reasons=%v", pat, expr, reasons)
 		}
 	}
+}
+
+func TestTagProofStrLenLogicSelection(t *testing.T) {
+	cases := []struct {
+		name       string
+		src        string
+		wantLogic  string
+		wantInt2BV bool
+	}{
+		{
+			name: "len_cmp_const_stays_qf_slia",
+			src: `
+tag MinThree(s: string) proves (s != "hi")
+flow check(s: string) -> Result<Unit, Error>
+  produces MinThree(s)
+{
+  if len(s) < 3 {
+    return Err(error("too short"))
+  }
+  return Ok(unit())
+}
+`,
+			wantLogic:  "QF_SLIA",
+			wantInt2BV: false,
+		},
+		{
+			name: "len_cmp_two_strings_stays_qf_slia",
+			src: `
+tag SameLen(a: string, b: string) proves (a != "" || b == "")
+flow check(a: string, b: string) -> Result<Unit, Error>
+  produces SameLen(a, b)
+{
+  if len(a) != len(b) {
+    return Err(error("mismatch"))
+  }
+  return Ok(unit())
+}
+`,
+			wantLogic:  "QF_SLIA",
+			wantInt2BV: false,
+		},
+		{
+			name: "len_let_bind_uses_all",
+			src: `
+tag MinFour(s: string) proves (s != "abc")
+flow check(s: string) -> Result<Unit, Error>
+  produces MinFour(s)
+{
+  let n = len(s)
+  if n < 4 {
+    return Err(error("too short"))
+  }
+  return Ok(unit())
+}
+`,
+			wantLogic:  "ALL",
+			wantInt2BV: true,
+		},
+		{
+			name: "len_arith_uses_all",
+			src: `
+tag MinThreeArith(s: string) proves (s != "hi")
+flow check(s: string) -> Result<Unit, Error>
+  produces MinThreeArith(s)
+{
+  if len(s) + 1 < 4 {
+    return Err(error("too short"))
+  }
+  return Ok(unit())
+}
+`,
+			wantLogic:  "ALL",
+			wantInt2BV: true,
+		},
+		{
+			name: "len_cmp_int_param_uses_all",
+			src: `
+tag AboveMin(s: string, limit: int) proves (limit < 3 || s != "hi")
+flow check(s: string, limit: int) -> Result<Unit, Error>
+  produces AboveMin(s, limit)
+{
+  if len(s) < limit {
+    return Err(error("too short"))
+  }
+  return Ok(unit())
+}
+`,
+			wantLogic:  "ALL",
+			wantInt2BV: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cp := parseAndCheckIRE(t, tc.name+".ire", tc.src)
+			fi := cp.Funcs["check"]
+			base := checker.TagBaseName(fi.Produces[0])
+			td := cp.TagDecls[base]
+			subst := map[string]string{}
+			tp := cp.TagParamNames[td.Name]
+			ap := checker.TagArgNames(fi.Produces[0])
+			for i := 0; i < len(tp) && i < len(ap); i++ {
+				subst[tp[i]] = ap[i]
+			}
+			u, _, _, errMsg := encodeFlowTagProof(cp, fi, td, subst)
+			if errMsg != "" {
+				t.Fatalf("unexpected encodeFlowTagProof error: %s", errMsg)
+			}
+			if u.Logic != tc.wantLogic {
+				t.Fatalf("logic mismatch: got %q, want %q", u.Logic, tc.wantLogic)
+			}
+			var combined strings.Builder
+			for _, d := range u.Decls {
+				combined.WriteString(d)
+				combined.WriteByte('\n')
+			}
+			for _, a := range u.Assumptions {
+				combined.WriteString(a)
+				combined.WriteByte('\n')
+			}
+			for _, vc := range u.VCs {
+				combined.WriteString(vc.Formula)
+				combined.WriteByte('\n')
+			}
+			smtText := combined.String()
+			hasInt2BV := strings.Contains(smtText, "int2bv")
+			if hasInt2BV != tc.wantInt2BV {
+				t.Fatalf("int2bv presence mismatch: got %v, want %v\nSMT:\n%s", hasInt2BV, tc.wantInt2BV, smtText)
+			}
+			if !tc.wantInt2BV && strings.Contains(smtText, "BitVec") {
+				t.Fatalf("QF_SLIA encoding must not reference BitVec:\n%s", smtText)
+			}
+		})
+	}
+
+	t.Run("lazy_int2bv_sets_usesBV_directly", func(t *testing.T) {
+		fe := &flowEncoder{useNativeStrings: true}
+		st := &flowState{
+			temps: map[string]string{},
+			tempMeta: map[string]coreTempMeta{
+				"$t_len": {strLenArg: "param_s"},
+				"$t_ok":  {isOk: true},
+			},
+		}
+		expr, meta := fe.encodeCoreAtom(checker.CoreAtom{Kind: checker.CoreAtomTemp, Name: "$t_len"}, st, nil)
+		if expr != "((_ int2bv 64) (str.len param_s))" || meta.strLenArg != "param_s" {
+			t.Fatalf("unexpected lazy int2bv result: expr=%q meta=%+v", expr, meta)
+		}
+		if !fe.usesBV {
+			t.Fatal("expected lazy int2bv materialization to set fe.usesBV = true")
+		}
+		if st.temps["$t_len"] != expr {
+			t.Fatalf("expected lazy int2bv expression cached in st.temps, got %q", st.temps["$t_len"])
+		}
+		// Non-strLen metadata temp must not materialize int2bv.
+		fe2 := &flowEncoder{useNativeStrings: true}
+		expr2, _ := fe2.encodeCoreAtom(checker.CoreAtom{Kind: checker.CoreAtomTemp, Name: "$t_ok"}, st, types.TBool)
+		if strings.Contains(expr2, "int2bv") || fe2.usesBV {
+			t.Fatalf("unexpected int2bv materialization for non-strLen temp: expr=%q usesBV=%v", expr2, fe2.usesBV)
+		}
+	})
 }
 
 func TestSolverSpecDetectionAndBoundedWorkerPool(t *testing.T) {

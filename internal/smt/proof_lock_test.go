@@ -114,18 +114,27 @@ fn midpoint(a: int, b: int) -> int {
 		t.Fatal("expected error on non-PROVED status")
 	}
 
+	validEntryJSON, err := json.Marshal(pl.Entries[:1])
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	// Tamper 3: unknown JSON field.
 	unkPath := filepath.Join(tmp, "unk.lock.json")
-	_ = os.WriteFile(unkPath, []byte(`{"version":1,"logic":"QF_BV","solver":"z3","extra":true,"entries":[]}`), 0644)
+	_ = os.WriteFile(unkPath, []byte(`{"version":1,"logic":"QF_BV","solver":"z3","extra":true,"entries":`+string(validEntryJSON)+`}`), 0644)
 	if _, err := smt.ApplyProofLock(checkIRE(t, "mid.ire", src), unkPath); err == nil {
 		t.Fatal("expected error on unknown JSON field")
+	} else if !strings.Contains(err.Error(), `unknown field "extra"`) {
+		t.Fatalf("expected unknown field error before entries check, got %v", err)
 	}
 
 	// Tamper 4: duplicate JSON key.
 	dupPath := filepath.Join(tmp, "dup.lock.json")
-	_ = os.WriteFile(dupPath, []byte(`{"version":1,"version":1,"logic":"QF_BV","solver":"z3","entries":[]}`), 0644)
+	_ = os.WriteFile(dupPath, []byte(`{"version":1,"version":1,"logic":"QF_BV","solver":"z3","entries":`+string(validEntryJSON)+`}`), 0644)
 	if _, err := smt.ApplyProofLock(checkIRE(t, "mid.ire", src), dupPath); err == nil {
 		t.Fatal("expected error on duplicate JSON key")
+	} else if !strings.Contains(err.Error(), `duplicate JSON key "version"`) {
+		t.Fatalf("expected duplicate JSON key error before entries check, got %v", err)
 	}
 
 	// Tamper 5: modified source expression invalidates existing lock.

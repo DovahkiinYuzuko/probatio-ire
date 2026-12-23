@@ -416,10 +416,8 @@ func (e *flowEncoder) encodeCoreStmts(stmts []checker.CoreStmt, pc string, st *f
 			if s.CallKind == checker.CoreCallBuiltin {
 				if e.useNativeStrings && s.Text == "len" && len(s.Args) == 1 && s.Args[0].Type != nil && s.Args[0].Type.PrimitiveKind() == types.KString {
 					sSym, _ := e.encodeCoreAtom(s.Args[0], st, s.Args[0].Type)
-					e.usesBV = true
 					e.assertUnderCurAct(fmt.Sprintf("(<= (str.len %s) 9223372036854775807)", sSym))
 					if s.Dest != "" {
-						st.temps[s.Dest] = fmt.Sprintf("((_ int2bv 64) (str.len %s))", sSym)
 						st.tempMeta[s.Dest] = coreTempMeta{strLenArg: sSym}
 					}
 					continue
@@ -623,6 +621,14 @@ func (e *flowEncoder) encodeCoreAtom(a checker.CoreAtom, st *flowState, hint *ty
 	case checker.CoreAtomTemp:
 		if sym, has := st.temps[a.Name]; has {
 			return sym, st.tempMeta[a.Name]
+		}
+		if meta := st.tempMeta[a.Name]; meta.strLenArg != "" {
+			if e.useNativeStrings {
+				e.usesBV = true
+			}
+			bvExpr := fmt.Sprintf("((_ int2bv 64) (str.len %s))", meta.strLenArg)
+			st.temps[a.Name] = bvExpr
+			return bvExpr, meta
 		}
 	}
 	t := hint
