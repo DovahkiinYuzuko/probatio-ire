@@ -238,6 +238,13 @@ func emitOpaqueType(w *bufWriter, ot *types.Type, alias string) {
 			w.linef("func (w %s) String() string { return clone_%s(w.v).String() }", gn, ot.Name)
 			if full == "math/big.Rat" {
 				w.linef("func (w %s) RatString() string { return clone_%s(w.v).RatString() }", gn, ot.Name)
+				w.linef("func (w %s) Quo(o %s) rt.Result[%s] {", gn, gn, gn)
+				w.indent++
+				w.linef("d := clone_%s(o.v)", ot.Name)
+				w.linef("if d.Sign() == 0 { return rt.Err[%s](\"division by zero\") }", gn)
+				w.linef("return rt.Ok[%s](%s{v: new(%s).Quo(clone_%s(w.v), d), ok: true})", gn, gn, baseRef, ot.Name)
+				w.indent--
+				w.line("}")
 			}
 		}
 		switch full {
