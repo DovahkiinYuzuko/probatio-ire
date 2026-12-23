@@ -2,10 +2,10 @@
 name: probatio-ire
 description: >
   Use when authoring, checking, proving, diagnosing, compiling, or auditing Probatio Ire
-  (.ire) contracts, schemas, flows, proof tags, extern bindings, emitted Go modules, or
-  purity locks; projecting agent-tools capabilities; handling detached witness tickets;
-  or staging, verifying, applying, rebasing, and rolling back dry-run Plan JSON files
-  with pre-installed probatio-ire, probatio-verify, and probatio-apply CLIs.
+  (.ire) contracts, schemas, flows, proof tags, terminal states, extern bindings, emitted
+  Go modules, or purity locks; projecting agent-tools capabilities; handling detached
+  witness tickets; or staging, verifying, applying, rebasing, and rolling back dry-run
+  Plan JSON files with pre-installed probatio-ire, probatio-verify, and probatio-apply CLIs.
 license: MIT
 compatibility: >
   Requires pre-installed probatio-ire, probatio-verify, and probatio-apply binaries on PATH.
@@ -55,7 +55,7 @@ These constraints override convenience and speed:
 
 Read only the reference files needed for the current task:
 
-- **Writing or fixing `.ire` syntax, types, schemas, flows, tags, `extern`, or `std/*`**: read [references/language.md](references/language.md).
+- **Writing or fixing `.ire` syntax, types, schemas, flows, tags, `terminal` declarations, `extern`, or `std/*`**: read [references/language.md](references/language.md).
 - **Running `check`, `validate`, `diagnose`, `prove`, `synthesize`, `audit-gaps`, `emit-smt`, `manifest`, `diff`, `trace-check`, `emit-go`, `build`, `scan-purity`, or `probatio-verify`**: read [references/cli-verify.md](references/cli-verify.md).
 - **Running `plan`, `run`, `agent-tools`, `witness`, or `probatio-apply` (including `--policy`, `--rollback`, `--rebase`, `--replay-bin`)**: read [references/plan-apply.md](references/plan-apply.md).
 

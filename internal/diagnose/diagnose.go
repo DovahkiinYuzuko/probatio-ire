@@ -214,6 +214,13 @@ func Run(ctx context.Context, target string, opts Options) (Report, error) {
 		case "UNREACHABLE_TAG", "UNREACHABLE_FLOW":
 			cat = diag.CatContractChange
 			hint = "Check the protocol tag graph: either add a reachable producer flow or remove the dead tag/flow from the contract."
+		case "DEADLOCK_STATE":
+			cat = diag.CatContractChange
+			if f.Hint != "" {
+				hint = f.Hint
+			} else {
+				hint = "If this state is an intentional terminal state, declare `terminal <Tag...>` (or `terminal;`) at top level; otherwise add a flow transition out of this state."
+			}
 		case "SEARCH_BOUNDED", "SMT_UNVERIFIED", "TAG_PROOF_UNVERIFIED", "GOAL_SEARCH_BOUNDED":
 			hint = "Provide --solver <bin> or increase --max-steps/--max-states to complete verification."
 		}

@@ -111,6 +111,10 @@ flow commitRelease(next: SemVer)
   - `let alias = next` preserves bound proofs.
   - Reassigning a `var`, diverging branch merges, loop mutations, or writes / write-capable `flow` calls overlapping a tag's read keys invalidate the proof.
 - **Entrypoint rule**: `entry flow main()` cannot declare unproved `requires`.
+- **Terminal state declarations (`terminal`)**: Declare intentional stuck states at top level so `probatio-ire prove` counts them under `terminal_states` instead of failing with `DEADLOCK_STATE`:
+  - Empty state `{}`: `terminal;`, `terminal`, `terminal ()`, or `terminal ();`.
+  - Non-empty tag set: `terminal Done, Audited` or `terminal (Done, Audited);` (deduplicated and sorted; undeclared tags fail with `E_UNKNOWN_TAG`).
+  - `terminal` is a contextual keyword (valid as variable, parameter, struct field, or `flow` identifier).
 
 ## 5. Go Stdlib Interop (`extern`) and `std/*`
 
@@ -138,3 +142,4 @@ Always inspect `category` (`code_fix`, `contract_change`, `internal_compiler_err
 | `E_OVERFLOW` / `E_DIV_ZERO` | Interval/difference analysis could not prove `int64` arithmetic or divisor non-zero | Narrow input types (`where min..max`), add explicit guard checks, or use `math/big`. |
 | `E_TAG_PROOF_FAILED` | Counterexample violates `tag ... proves (...)` | Add the missing guard check before returning `Ok(...)` in the producer `flow`. |
 | `E_TAG_PROOF_UNVERIFIED` | Predicate could not be discharged automatically (fails when `--require-proof` is set) | Re-run with `--solver <z3>` or simplify the predicate/guard so intervals can discharge it. |
+| `DEADLOCK_STATE` (`prove`/`diagnose`) | Reachable tag set has no enabled outgoing `flow` and is not declared `terminal` | Classified as `contract_change`. Follow the `hint`: ask the user before declaring `terminal;` / `terminal <Tag...>` for an intentional end state, or add the missing outgoing `flow` transition. |

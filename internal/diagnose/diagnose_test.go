@@ -172,3 +172,41 @@ entry flow main() -> Result<Unit, Error> {
 		t.Fatalf("unexpected FormatText output:\n%s", txt)
 	}
 }
+
+func TestDiagnoseDeadlockStateHint(t *testing.T) {
+	dir := t.TempDir()
+	src := `
+tag Done
+tag Audited
+flow finish() produces Done, Audited {
+  print("done")
+}
+entry flow main() -> Result<Unit, Error> {
+  finish()
+  return Ok(unit())
+}
+`
+	p := filepath.Join(dir, "deadlock.ire")
+	if err := os.WriteFile(p, []byte(src), 0644); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := diagnose.Run(context.Background(), p, diagnose.Options{})
+	if err != nil {
+		t.Fatalf("diagnose error: %v", err)
+	}
+	var found bool
+	for _, it := range rep.Items {
+		if it.Source == "prove" && it.Code == "DEADLOCK_STATE" {
+			found = true
+			if it.Category != "contract_change" {
+				t.Errorf("expected DEADLOCK_STATE category contract_change, got %q", it.Category)
+			}
+			if !strings.Contains(it.Hint, "terminal Audited, Done") {
+				t.Errorf("expected DEADLOCK_STATE hint to mention `terminal Audited, Done`, got %q", it.Hint)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected DEADLOCK_STATE item in diagnose report, got %+v", rep.Items)
+	}
+}
