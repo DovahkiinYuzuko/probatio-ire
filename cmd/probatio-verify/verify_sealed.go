@@ -173,6 +173,7 @@ func (v *verifier) verifySealed(cp *checkedPkg) {
 				}
 				if full == "math/big.Rat" {
 					addMethod(gn, "RatString")
+					addMethod(gn, "Quo")
 				}
 			}
 		}
@@ -188,6 +189,8 @@ func (v *verifier) verifySealed(cp *checkedPkg) {
 					"Add":       true,
 					"Sub":       true,
 					"Mul":       true,
+					"Quo":       true,
+					"Sign":      true,
 					"Cmp":       true,
 					"String":    true,
 					"RatString": true,

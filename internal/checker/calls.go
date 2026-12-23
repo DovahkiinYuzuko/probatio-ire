@@ -487,6 +487,10 @@ func (ec *envChecker) checkMethodCall(call *ast.CallExpr, recv *types.Type, meth
 			switch method {
 			case "add", "sub", "mul":
 				return ec.checkSingleArg(call, recv, recv, sc)
+			case "quo":
+				if full == "math/big.Rat" {
+					return ec.checkSingleArg(call, recv, types.Result(recv), sc)
+				}
 			case "cmp":
 				return ec.checkSingleArg(call, recv, types.TInt, sc)
 			case "string":
