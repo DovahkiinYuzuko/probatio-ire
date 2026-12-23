@@ -4,7 +4,6 @@ import (
 	"context"
 	"math"
 	"math/big"
-	"os/exec"
 	"strings"
 	"testing"
 
@@ -16,6 +15,7 @@ import (
 	"probatio-ire/internal/parser"
 	"probatio-ire/internal/prove"
 	"probatio-ire/internal/smt"
+	"probatio-ire/internal/testutil"
 )
 
 func parseAndCheck(t *testing.T, src string) (*checker.CheckedProgram, []diag.Diagnostic) {
@@ -330,10 +330,7 @@ flow f3() requires T2 produces T3 { print("3") }
 	})
 
 	t.Run("real_z3_proofs_and_counterexamples", func(t *testing.T) {
-		z3Path, err := exec.LookPath("z3")
-		if err != nil {
-			t.Skip("z3 binary not installed on PATH")
-		}
+		z3Path := testutil.RequireZ3(t)
 		src := `
 type Pct = int where 0..100
 

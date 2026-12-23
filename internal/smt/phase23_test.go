@@ -17,19 +17,13 @@ import (
 	"probatio-ire/internal/ast"
 	"probatio-ire/internal/checker"
 	"probatio-ire/internal/parser"
+	"probatio-ire/internal/testutil"
 	"probatio-ire/internal/types"
 )
 
 func requireZ3(t *testing.T) string {
 	t.Helper()
-	p, err := exec.LookPath("z3")
-	if err != nil {
-		if _, stErr := os.Stat("/usr/local/bin/z3"); stErr == nil {
-			return "/usr/local/bin/z3"
-		}
-		t.Skip("z3 not installed")
-	}
-	return p
+	return testutil.RequireZ3(t)
 }
 
 func parseAndCheckIRE(t *testing.T, file, src string) *checker.CheckedProgram {

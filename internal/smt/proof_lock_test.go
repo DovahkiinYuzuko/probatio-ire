@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,6 +13,7 @@ import (
 	"probatio-ire/internal/codegen"
 	"probatio-ire/internal/parser"
 	"probatio-ire/internal/smt"
+	"probatio-ire/internal/testutil"
 )
 
 func checkIRE(t *testing.T, file, src string) *checker.CheckedProgram {
@@ -31,10 +31,7 @@ func checkIRE(t *testing.T, file, src string) *checker.CheckedProgram {
 }
 
 func TestProofLockRoundTripAndTamperRejection(t *testing.T) {
-	solver, err := exec.LookPath("z3")
-	if err != nil {
-		t.Skip("z3 not installed")
-	}
+	solver := testutil.RequireZ3(t)
 	// Plain intervals cannot prove `a + (b - a) / 2` does not overflow for arbitrary non-negative a <= b,
 	// because interval(a)=[0, MaxInt64] and interval((b-a)/2)=[0, MaxInt64/2]. Z3 QF_BV discharges it.
 	src := `

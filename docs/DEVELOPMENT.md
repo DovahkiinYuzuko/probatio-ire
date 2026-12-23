@@ -59,7 +59,7 @@ go run ./cmd/probatio-ire scan-purity --out purity.lock.json
 go run ./cmd/probatio-ire prove examples/release_gate
 ```
 
-Python 側（`z3-solver` + `hypothesis` + `pytest`）の独立オラクル検証手順は [`tools/oracle/README.md`](../tools/oracle/README.md) に、ネイティブ `z3` なしの検証ラッパーは [`tools/pyz3shim/README.md`](../tools/pyz3shim/README.md) に記載しています。
+Python 側（`z3-solver` + `hypothesis` + `pytest`）の独立オラクル検証手順は [`tools/oracle/README.md`](../tools/oracle/README.md) に、ネイティブ `z3` なしの検証ラッパーは [`tools/pyz3shim/README.md`](../tools/pyz3shim/README.md) に記載しています。なお、Z3 依存の Go テストは `z3` CLI が未導入の環境では既定でスキップされますが、`PROBATIO_REQUIRE_Z3=1` を指定すると未導入時にスキップせず失敗します。
 
 ## 本番想定エンドツーエンド・ワークフロー
 
@@ -117,7 +117,7 @@ Pop-Location
 
 | ワークフロー | 対象環境・トリガー | 主な内容 |
 | :--- | :--- | :--- |
-| [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | `push` (`banana`, `issue-*`) / `pull_request` / `workflow_dispatch`<br>`ubuntu-latest`, `windows-latest` | `go-test`: `go vet`, `go test -count=1 ./...`, 3 バイナリビルド, 4 サンプルの `check` / `prove`, `release_gate` スモーク（`validate .`・`scan-purity --out purity.lock.json` を含み、`probatio-verify` は終了コード `0` と `2` を許容）, Unix のみ `FuzzParseStrictJSON` 10 秒。<br>`oracle-verify`: `ubuntu-latest` で `tools/oracle` の `uv sync --frozen --extra verify` + `uv run pytest -v`。 |
+| [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | `push` (`banana`, `issue-*`) / `pull_request` / `workflow_dispatch`<br>`ubuntu-latest`, `windows-latest` | `go-test`: `go vet`, `go test -count=1 ./...`, 3 バイナリビルド, 4 サンプルの `check` / `prove`, `release_gate` スモーク（`validate .`・`scan-purity --out purity.lock.json` を含み、`probatio-verify` は終了コード `0` と `2` を許容）, Unix のみ `FuzzParseStrictJSON` 10 秒。<br>`go-test-z3`: `ubuntu-latest` で `z3` CLI を導入し、`PROBATIO_REQUIRE_Z3=1 go test -count=1 ./...` および 4 サンプルの `probatio-ire prove --solver z3` スモーク（`dogfood_baseline`・`formal_stdlib` は `0` 必須、`theme_app`・`release_gate` は `0`/`2` を許容）を実行。<br>`oracle-verify`: `ubuntu-latest` で `tools/oracle` の `uv sync --frozen --extra verify` + `uv run pytest -v`。 |
 | [`.github/workflows/release.yml`](../.github/workflows/release.yml) | `v*` タグ / `workflow_dispatch`<br>`ubuntu-latest` | `verify` 通過後、[`release-manifest.txt`](../release-manifest.txt) の定義に従い `linux` / `darwin` / `windows` × `amd64` / `arm64` の 6 ターゲット向けに 3 バイナリを `CGO_ENABLED=0` でクロスビルド（`bin/` 配下）。`LICENSE.MIT`・`README.md`・`README.en.md`・`references/{ja,en}/`・`examples/`・`sample/`・`stdlib/**/*.ire` を同梱し、`install.ps1`・`install.sh`・`checksums.txt` を添付（`workflow_dispatch` 時は `dev-<sha7>` の artifact アップロードのみ、`v*` タグ時に GitHub Release を作成）。 |
 
 ## リポジトリ運用上の注意

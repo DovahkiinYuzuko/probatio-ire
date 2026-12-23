@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 
 	"probatio-ire/internal/driver"
 	"probatio-ire/internal/prove"
 	"probatio-ire/internal/smt"
+	"probatio-ire/internal/testutil"
 )
 
 func TestS2SuppressedStaticErrorsOverrideUnverifiedAndSkipProofLock(t *testing.T) {
@@ -52,10 +52,7 @@ flow main() -> Result<Unit, Error> {
 }
 
 func TestP3DriverWithProofLockPolicyHelpers(t *testing.T) {
-	z3, err := exec.LookPath("z3")
-	if err != nil {
-		t.Skip("z3 not installed")
-	}
+	z3 := testutil.RequireZ3(t)
 	dir := t.TempDir()
 	src := `
 type Small = int where 0..10
