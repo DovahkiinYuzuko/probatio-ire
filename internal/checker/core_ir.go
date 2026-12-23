@@ -97,6 +97,7 @@ const (
 	CoreCallBuiltin
 	CoreCallMethod
 	CoreCallTypeParse
+	CoreCallTypeWiden
 	CoreCallSchemaView
 )
 

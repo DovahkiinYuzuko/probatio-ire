@@ -981,6 +981,23 @@ func (e *encoder) encodeCoreCall(s *checker.CoreStmt, act string, st *state) {
 		}
 		e.unsup(fmt.Sprintf("unsupported extern call %q at line %d", s.Text, s.Pos.Line))
 
+	case checker.CoreCallTypeWiden:
+		if len(s.Args) != 1 {
+			e.unsup(fmt.Sprintf("invalid widen call at line %d", s.Pos.Line))
+			return
+		}
+		if isStringLiteralUnion(s.TargetType) {
+			e.registerStringUnion(s.TargetType)
+		}
+		v := e.encodeCoreAtom(s.Args[0], st)
+		if len(e.reasons) > 0 {
+			return
+		}
+		st.temps[s.Dest] = v
+		if iv, ok := e.tryConstIntAtom(s.Args[0], st); ok {
+			st.intConstTemps[s.Dest] = iv
+		}
+
 	case checker.CoreCallMethod:
 		if len(s.Args) == 2 && isBigRatType(s.Args[0].Type) {
 			e.encodeBigRatMethod(s, act, st)

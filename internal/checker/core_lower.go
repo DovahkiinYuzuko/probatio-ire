@@ -535,6 +535,29 @@ func (l *coreLowerer) lowerExpr(e ast.Expr) (CoreAtom, []CoreStmt) {
 				})
 				return CoreAtom{Kind: CoreAtomTemp, Name: tmp, Type: et, Pos: pos, SourceExpr: x}, pre
 			}
+			if wi, ok := l.cp.TypeWidens[x]; ok && wi != nil && wi.To != nil {
+				var pre []CoreStmt
+				args := make([]CoreAtom, 0, len(x.Args))
+				for _, a := range x.Args {
+					aa, apre := l.lowerExpr(a)
+					pre = append(pre, apre...)
+					args = append(args, aa)
+				}
+				tmp := l.nextTemp()
+				pre = append(pre, CoreStmt{
+					Op:         CoreOpCall,
+					Pos:        pos,
+					Dest:       tmp,
+					Text:       wi.To.Name,
+					CallKind:   CoreCallTypeWiden,
+					TargetType: wi.To,
+					Coercion:   coerc,
+					Args:       args,
+					Type:       et,
+					SourceExpr: x,
+				})
+				return CoreAtom{Kind: CoreAtomTemp, Name: tmp, Type: et, Pos: pos, SourceExpr: x}, pre
+			}
 			if sv, ok := l.cp.SchemaViews[x]; ok && sv != nil {
 				var pre []CoreStmt
 				args := make([]CoreAtom, 0, len(x.Args))

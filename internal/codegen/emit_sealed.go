@@ -102,6 +102,9 @@ func (em *emitter) emitSealedPkg() ([]byte, error) {
 	for _, name := range em.cp.TypeOrder {
 		emitNamedType(&w, em.cp.Types[name])
 	}
+	for _, pair := range em.collectWidenPairs() {
+		emitWidenFunc(&w, pair[0], pair[1])
+	}
 	for _, name := range em.cp.StructOrder {
 		emitStructType(&w, em.cp.Structs[name])
 	}
@@ -113,6 +116,40 @@ func (em *emitter) emitSealedPkg() ([]byte, error) {
 		emitTagType(&w, name)
 	}
 	return w.formatGo("sealed.go")
+}
+
+func (em *emitter) collectWidenPairs() [][2]string {
+	seen := make(map[[2]string]bool)
+	var pairs [][2]string
+	for _, wi := range em.cp.TypeWidens {
+		if wi == nil || wi.From == nil || wi.To == nil || wi.From.Name == "" || wi.To.Name == "" {
+			continue
+		}
+		if wi.From.Name == wi.To.Name {
+			continue
+		}
+		key := [2]string{wi.From.Name, wi.To.Name}
+		if !seen[key] {
+			seen[key] = true
+			pairs = append(pairs, key)
+		}
+	}
+	sort.Slice(pairs, func(i, j int) bool {
+		if pairs[i][0] != pairs[j][0] {
+			return pairs[i][0] < pairs[j][0]
+		}
+		return pairs[i][1] < pairs[j][1]
+	})
+	return pairs
+}
+
+func emitWidenFunc(w *bufWriter, fromName, toName string) {
+	w.linef("func Widen_%s_To_%s(x Probatio_%s) Probatio_%s {", fromName, toName, fromName, toName)
+	w.indent++
+	w.linef("return Probatio_%s{v: x.Value(), ok: true}", toName)
+	w.indent--
+	w.line("}")
+	w.line("")
 }
 
 func emitNamedType(w *bufWriter, t *types.Type) {

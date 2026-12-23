@@ -847,6 +847,9 @@ func (r *runner) execCall(fr *frame, st *checker.CoreStmt) any {
 	case checker.CoreCallTypeParse:
 		return parseNamed(st.TargetType, r.evalAtom(fr, st.Args[0]))
 
+	case checker.CoreCallTypeWiden:
+		return r.evalAtom(fr, st.Args[0])
+
 	case checker.CoreCallSchemaView:
 		allow := schemaCapKeys(fr.fn.Reads, st.Schema)
 		for _, k := range st.Allow {

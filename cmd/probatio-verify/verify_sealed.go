@@ -138,7 +138,9 @@ func (v *verifier) verifySealed(cp *checkedPkg) {
 		allowedMethods[recv][m] = true
 	}
 
+	manifestTypeMap := make(map[string]manifestType, len(v.manifest.Types))
 	for _, t := range v.manifest.Types {
+		manifestTypeMap[t.Name] = t
 		gn := "Probatio_" + t.Name
 		allowedTypes[gn] = true
 		allowedFuncs["Parse_"+t.Name] = true
@@ -221,6 +223,7 @@ func (v *verifier) verifySealed(cp *checkedPkg) {
 	regexpPats := make(map[*types.Var]string)
 	parseFuncs := make(map[string]*ast.FuncDecl)
 	mustFuncs := make(map[string]*ast.FuncDecl)
+	var widenFuncs []*ast.FuncDecl
 	valueMethods := make(map[string]*ast.FuncDecl)
 	cloneFuncs := make(map[string]*ast.FuncDecl)
 
@@ -343,7 +346,9 @@ func (v *verifier) verifySealed(cp *checkedPkg) {
 						valueMethods[rn] = d
 					}
 				} else {
-					if !allowedFuncs[d.Name.Name] {
+					if strings.HasPrefix(d.Name.Name, "Widen_") {
+						widenFuncs = append(widenFuncs, d)
+					} else if !allowedFuncs[d.Name.Name] {
 						v.addFail("FORBIDDEN_SEALED_DECL", v.locOf(d.Pos()), "undeclared function sealed.%s is forbidden", d.Name.Name)
 					}
 					switch {
@@ -425,6 +430,9 @@ func (v *verifier) verifySealed(cp *checkedPkg) {
 		v.verifySealedValueMethod(cp, valueMethods["Probatio_"+t.Name], t)
 		v.verifySealedParseFunc(cp, parseFuncs["Parse_"+t.Name], t, regexpPats, rtImport)
 		v.verifySealedMustFunc(cp, mustFuncs["Must_"+t.Name], t)
+	}
+	for _, wf := range widenFuncs {
+		v.verifySealedWidenFunc(cp, wf, manifestTypeMap)
 	}
 	for _, s := range v.manifest.Structs {
 		if _, ok := cp.pkg.Scope().Lookup("Probatio_" + s.Name).(*types.TypeName); !ok {
