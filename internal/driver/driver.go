@@ -14,8 +14,10 @@ import (
 	"probatio-ire/internal/checker"
 	"probatio-ire/internal/codegen"
 	"probatio-ire/internal/diag"
+	"probatio-ire/internal/eval"
 	"probatio-ire/internal/manifest"
 	"probatio-ire/internal/parser"
+	"probatio-ire/internal/query"
 	"probatio-ire/internal/smt"
 	"probatio-ire/internal/types"
 	runtimeembed "probatio-ire/runtime"
@@ -40,6 +42,15 @@ func Check(target string) (*checker.CheckedProgram, []diag.Diagnostic) {
 		return cp, cdiags
 	}
 	return cp, nil
+}
+
+// CheckWithEngine performs Salsa-style function-granularity incremental checking
+// using eng (falling back to Check when eng is nil).
+func CheckWithEngine(eng *query.Engine, target string) (*checker.CheckedProgram, []diag.Diagnostic) {
+	if eng == nil {
+		return Check(target)
+	}
+	return eng.IncrementalCheck(target)
 }
 
 // EmitGo parses, checks, and compiles target to formatted main.go source.
@@ -128,18 +139,18 @@ func CheckBaselineManifestBuild(cp *checker.CheckedProgram, baselinePath string)
 	return nil, out
 }
 
-func prepareModuleWithOptions(target string, opts CompileOptions, requireMain bool) (map[string][]byte, []diag.Diagnostic) {
+func prepareCheckedProgram(target string, opts CompileOptions, requireMain bool) (*checker.CheckedProgram, *manifest.Manifest, []diag.Diagnostic) {
 	cp, ds := Check(target)
 	if len(ds) > 0 {
-		return nil, ds
+		return nil, nil, ds
 	}
 	prebuiltM, bds := CheckBaselineManifestBuild(cp, opts.BaselineManifest)
 	if len(bds) > 0 {
-		return nil, bds
+		return nil, nil, bds
 	}
 	if opts.ProofLock != "" {
 		if _, err := smt.ApplyProofLockWithPolicy(cp, opts.ProofLock, opts.ProofLockPolicy); err != nil {
-			return nil, []diag.Diagnostic{{
+			return nil, nil, []diag.Diagnostic{{
 				Code:     "E_PROOF_LOCK",
 				Rule:     "proof_lock",
 				Category: diag.CatCodeFix,
@@ -150,7 +161,7 @@ func prepareModuleWithOptions(target string, opts CompileOptions, requireMain bo
 	}
 	if requireMain {
 		if _, hasMain := cp.Funcs["main"]; !hasMain {
-			return nil, []diag.Diagnostic{{
+			return nil, nil, []diag.Diagnostic{{
 				Code:     "PIRE501",
 				Rule:     "missing_entry",
 				Category: diag.CatCodeFix,
@@ -160,6 +171,10 @@ func prepareModuleWithOptions(target string, opts CompileOptions, requireMain bo
 			}}
 		}
 	}
+	return cp, prebuiltM, nil
+}
+
+func emitCheckedModule(cp *checker.CheckedProgram, prebuiltM *manifest.Manifest) (map[string][]byte, []diag.Diagnostic) {
 	files, err := codegen.EmitModuleWithManifest(cp, generatedModulePath, prebuiltM)
 	if err != nil {
 		return nil, []diag.Diagnostic{{
@@ -172,6 +187,14 @@ func prepareModuleWithOptions(target string, opts CompileOptions, requireMain bo
 		}}
 	}
 	return files, nil
+}
+
+func prepareModuleWithOptions(target string, opts CompileOptions, requireMain bool) (map[string][]byte, []diag.Diagnostic) {
+	cp, prebuiltM, ds := prepareCheckedProgram(target, opts, requireMain)
+	if len(ds) > 0 {
+		return nil, ds
+	}
+	return emitCheckedModule(cp, prebuiltM)
 }
 
 // EmitModuleWithProofLockPolicy parses, checks, optionally verifies proofLock against
@@ -307,9 +330,20 @@ func BuildWithOptions(target, outBin string, opts CompileOptions) []diag.Diagnos
 	return nil
 }
 
-// Run builds target into a temporary executable and runs it in the caller's
-// working directory with optional --dry-run and --trace-lock flags.
-// RunOptions configures temporary build-and-execute runs invoked via driver.
+// BackendMode selects the execution engine for `plan` / `run --dry-run`.
+type BackendMode string
+
+const (
+	// BackendAuto uses the zero-build Core IR interpreter for dry-run/plan when all
+	// referenced externs are supported, falling back automatically to Go compilation.
+	BackendAuto BackendMode = "auto"
+	// BackendEval requires the zero-build Core IR interpreter and rejects fallback.
+	BackendEval BackendMode = "eval"
+	// BackendGo forces Go code generation and compilation.
+	BackendGo BackendMode = "go"
+)
+
+// RunOptions configures execution via driver (Core IR interpreter or Go binary).
 type RunOptions struct {
 	DryRun           bool
 	PlanOut          string
@@ -318,10 +352,11 @@ type RunOptions struct {
 	ProofLock        string
 	ProofLockPolicy  smt.ProofLockPolicy
 	BaselineManifest string
+	Backend          BackendMode
 }
 
-// Run builds target into a temporary executable and runs it in the caller's
-// working directory with optional --dry-run and --trace-lock flags.
+// Run executes target in the caller's working directory with optional --dry-run
+// and --trace-lock flags.
 func Run(target string, dryRun bool, traceLock string, userArgs []string, stdout, stderr io.Writer) (int, []diag.Diagnostic) {
 	return RunWithOptions(target, RunOptions{
 		DryRun:    dryRun,
@@ -330,14 +365,81 @@ func Run(target string, dryRun bool, traceLock string, userArgs []string, stdout
 	}, stdout, stderr)
 }
 
-// RunWithOptions builds target (reusing the content-addressed binary cache when enabled)
-// and runs it with the full set of runtime flags.
+// RunWithOptions executes target. For dry-run / plan runs, BackendAuto (default)
+// uses the zero-build Core IR interpreter when possible and falls back to the
+// content-addressed Go binary cache when unsupported externs are present.
+// Non-dry-run mutating executions always use the compiled Go binary path.
 func RunWithOptions(target string, opts RunOptions, stdout, stderr io.Writer) (int, []diag.Diagnostic) {
-	files, ds := prepareModuleWithOptions(target, CompileOptions{
+	backend := opts.Backend
+	if backend == "" {
+		backend = BackendAuto
+	}
+	switch backend {
+	case BackendAuto, BackendEval, BackendGo:
+	default:
+		return 2, []diag.Diagnostic{{
+			Code:     "E_INVALID_BACKEND",
+			Rule:     "backend_mode",
+			Category: diag.CatCodeFix,
+			Message:  fmt.Sprintf("unknown execution backend %q (expected auto, eval, or go)", backend),
+		}}
+	}
+
+	isDryPlan := opts.DryRun || opts.PlanOut != ""
+	if backend == BackendEval && !isDryPlan {
+		return 2, []diag.Diagnostic{{
+			Code:     "E_EVAL_DRY_RUN_ONLY",
+			Rule:     "backend_mode",
+			Category: diag.CatCodeFix,
+			Message:  "--backend=eval is only supported for `plan` and `run --dry-run` (mutating `run` uses compiled Go binaries)",
+			Hint:     "Pass --dry-run / --plan-out, use `probatio-ire plan`, or switch to --backend=go.",
+		}}
+	}
+
+	cp, prebuiltM, ds := prepareCheckedProgram(target, CompileOptions{
 		ProofLock:        opts.ProofLock,
 		ProofLockPolicy:  opts.ProofLockPolicy,
 		BaselineManifest: opts.BaselineManifest,
 	}, true)
+	if len(ds) > 0 {
+		return 1, ds
+	}
+
+	if isDryPlan && backend != BackendGo {
+		canEval, unsupported := eval.CanInterpret(cp)
+		if canEval {
+			code, err := eval.Run(cp, eval.Options{
+				DryRun:           true,
+				PlanOut:          opts.PlanOut,
+				TraceLock:        opts.TraceLock,
+				UserArgs:         opts.UserArgs,
+				PrebuiltManifest: prebuiltM,
+				Stdout:           stdout,
+				Stderr:           stderr,
+			})
+			if err != nil {
+				return 1, []diag.Diagnostic{{
+					Code:            "PIRE902",
+					Rule:            "core_eval",
+					Category:        diag.CatInternalCompilerError,
+					Message:         "Core IR interpreter failed: " + err.Error(),
+					DoNotWorkaround: true,
+				}}
+			}
+			return code, nil
+		}
+		if backend == BackendEval {
+			return 1, []diag.Diagnostic{{
+				Code:     "E_EVAL_UNSUPPORTED_EXTERN",
+				Rule:     "backend_mode",
+				Category: diag.CatCodeFix,
+				Message:  "Core IR interpreter cannot execute unsupported extern(s): " + strings.Join(unsupported, ", "),
+				Hint:     "Use --backend=auto (default) or --backend=go to execute programs referencing custom Go externs.",
+			}}
+		}
+	}
+
+	files, ds := emitCheckedModule(cp, prebuiltM)
 	if len(ds) > 0 {
 		return 1, ds
 	}
@@ -348,7 +450,7 @@ func RunWithOptions(target string, opts RunOptions, stdout, stderr io.Writer) (i
 	defer cleanup()
 
 	var args []string
-	if opts.DryRun || opts.PlanOut != "" {
+	if isDryPlan {
 		args = append(args, "--dry-run")
 	}
 	if opts.PlanOut != "" {

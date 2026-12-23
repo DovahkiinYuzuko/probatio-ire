@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"probatio-ire/internal/diag"
 	"probatio-ire/internal/driver"
+	"probatio-ire/internal/query"
 	"probatio-ire/internal/smt"
 	"probatio-ire/internal/witness"
 	"runtime"
@@ -47,12 +48,13 @@ func cmdCheck(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: probatio-ire check [--json] [--require-proof] [--solver <bin>] <path>")
 		return 2
 	}
-	cp, ds := driver.Check(pos[0])
+	eng := query.DefaultEngine()
+	cp, ds := driver.CheckWithEngine(eng, pos[0])
 	if len(ds) > 0 {
 		emitDiagnostics(ds, asJSON)
 		return 1
 	}
-	tagProofs := smt.CheckTagProofs(context.Background(), cp, solverBin)
+	tagProofs := eng.CheckTagProofs(context.Background(), cp, solverBin)
 	var proofDiags []diag.Diagnostic
 	var unverified []smt.TagProofResult
 	for _, tp := range tagProofs {
@@ -344,6 +346,7 @@ func cmdRun(args []string, forceDryRun bool) int {
 	proofLock := ""
 	proofLockPub := ""
 	baselineManifest := ""
+	backend := driver.BackendAuto
 	asJSON := false
 	target := ""
 	var userArgs []string
@@ -408,6 +411,15 @@ func cmdRun(args []string, forceDryRun bool) int {
 			baselineManifest = args[i]
 		case strings.HasPrefix(a, "--baseline-manifest="):
 			baselineManifest = strings.TrimPrefix(a, "--baseline-manifest=")
+		case a == "--backend":
+			if i+1 >= len(args) {
+				fmt.Fprintf(os.Stderr, "probatio-ire %s: missing argument for --backend\n", cmdName)
+				return 2
+			}
+			i++
+			backend = driver.BackendMode(args[i])
+		case strings.HasPrefix(a, "--backend="):
+			backend = driver.BackendMode(strings.TrimPrefix(a, "--backend="))
 		case a == "--json":
 			asJSON = true
 		case strings.HasPrefix(a, "-"):
@@ -419,10 +431,16 @@ func cmdRun(args []string, forceDryRun bool) int {
 	}
 	if target == "" {
 		if forceDryRun {
-			fmt.Fprintln(os.Stderr, "usage: probatio-ire plan [-o|--out|--plan-out <file>] [--trace-lock <file>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path> [-- args...]")
+			fmt.Fprintln(os.Stderr, "usage: probatio-ire plan [-o|--out|--plan-out <file>] [--backend <auto|eval|go>] [--trace-lock <file>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path> [-- args...]")
 		} else {
-			fmt.Fprintln(os.Stderr, "usage: probatio-ire run [--dry-run] [--plan-out <file>] [--trace-lock <file>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path> [-- args...]")
+			fmt.Fprintln(os.Stderr, "usage: probatio-ire run [--dry-run] [--plan-out <file>] [--backend <auto|eval|go>] [--trace-lock <file>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path> [-- args...]")
 		}
+		return 2
+	}
+	switch backend {
+	case driver.BackendAuto, driver.BackendEval, driver.BackendGo:
+	default:
+		fmt.Fprintf(os.Stderr, "probatio-ire %s: invalid --backend %q (expected auto, eval, or go)\n", cmdName, backend)
 		return 2
 	}
 	pol, err := loadProofLockPolicyFromPub(proofLockPub)
@@ -438,6 +456,7 @@ func cmdRun(args []string, forceDryRun bool) int {
 		ProofLock:        proofLock,
 		ProofLockPolicy:  pol,
 		BaselineManifest: baselineManifest,
+		Backend:          backend,
 	}, os.Stdout, os.Stderr)
 	if len(ds) > 0 {
 		emitDiagnostics(ds, asJSON)

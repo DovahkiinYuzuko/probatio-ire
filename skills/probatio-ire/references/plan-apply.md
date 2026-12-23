@@ -4,19 +4,20 @@ Operational contracts for dry-run planning, capability-projected tool calls, det
 
 ## 1. Staging Plans (`plan` / `run`) and Runtime Flags
 
-Both `plan` and `run` require Go 1.27+ on `PATH`.
+By default (`--backend=auto`), `plan` and `run --dry-run` execute directly on the Core IR interpreter without invoking `go build` when all referenced `extern`s are supported stdlib functions. Mutating `run` (without `--dry-run`), `--backend=go`, and fallback for custom Go `extern`s require Go 1.27+ on `PATH`.
 
 ```bash
-probatio-ire plan [-o|--out|--plan-out <file>] [--trace-lock <file>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path> [-- args...]
-probatio-ire run [--dry-run] [--plan-out <file>] [--trace-lock <file>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path> [-- args...]
+probatio-ire plan [-o|--out|--plan-out <file>] [--backend <auto|eval|go>] [--trace-lock <file>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path> [-- args...]
+probatio-ire run [--dry-run] [--plan-out <file>] [--backend <auto|eval|go>] [--trace-lock <file>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path> [-- args...]
 ```
 
 - `plan` is shorthand for `run --dry-run`. Omitting `-o`/`--out`/`--plan-out` prints Plan JSON to stdout.
 - `--plan-out` always implies `--dry-run` (no target files are modified).
+- `--backend <auto|eval|go>`: `auto` (default) uses Core IR evaluation for dry-run/plan and falls back to Go compilation only on unsupported `extern`s; `eval` forbids fallback (exit `1` on unsupported `extern`s, exit `2` on mutating `run`); `go` forces compiled Go execution.
 - Do NOT use `-o=` or `--out=` on `plan`; use space-separated `-o <file>` or `--plan-out <file>`.
 - **Working directory**: `schema ... @ "relative.json"` resolves relative to the current working directory. Run `plan` from the directory containing target config files (or pass `--dir <base-dir>` to `probatio-apply`).
 - **Compiled executables** (from `probatio-ire build`) accept the same runtime flags: `--dry-run`, `--plan-out <file>`, `--trace-lock <file>`, and `-- <args...>` (forwarded to `envArg(i)`).
-- **Exit codes**: `1`=compile/pubkey error, `2`=usage, otherwise the compiled application's runtime exit code.
+- **Exit codes**: `1`=compile/pubkey/unsupported-extern error, `2`=usage or invalid `--backend`, otherwise the runtime application exit code.
 
 ## 2. Capability-Aware Tool Projection (`agent-tools`)
 

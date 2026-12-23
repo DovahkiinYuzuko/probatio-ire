@@ -20,10 +20,12 @@
 
 ```mermaid
 flowchart LR
-  SRC[".ire + schema config"] --> CHK["parser / checker -> CoreProgram (ANF Core IR)"]
+  SRC[".ire + schema config"] --> CHK["parser / checker / query -> CoreProgram (ANF Core IR)"]
   CHK --> SMT["interval / prove / smt / diagnose"]
+  CHK --> EVAL["eval (Core IR interpreter -> Plan JSON)"]
   CHK --> GEN["codegen (4-layer isolated Go module)"]
   CHK --> MAN["manifest.json / policy.json (v2)"]
+  EVAL --> APP
   GEN --> BIN["compiled app -> Plan JSON"]
   GEN --> VER["probatio-verify (AST / template / puritycore)"]
   MAN --> VER
@@ -35,9 +37,9 @@ flowchart LR
 
 ## 静的検証と Core IR 一本化
 
-`internal/checker` が型・制約・純粋性・I/O 権限・証明タグを検査し、ANF 形式の中間表現 `CoreProgram`（`core_ir.go` / `core_lower.go` / `core_validate.go`）へ降下・構造検証します。後段のコード生成（`internal/codegen`）、モデル検査（`internal/prove`）、SMT 変換・証人述語放電（`internal/smt`）はいずれもこの `CoreProgram` を共通入力として消費します。
+`internal/checker` が型・制約・純粋性・I/O 権限・証明タグを検査し、ANF 形式の中間表現 `CoreProgram`（`core_ir.go` / `core_lower.go` / `core_validate.go`）へ降下・構造検証します。後段の Core IR 直接インタプリタ（`internal/eval`）、コード生成（`internal/codegen`）、モデル検査（`internal/prove`）、SMT 変換・証人述語放電（`internal/smt`）はいずれもこの `CoreProgram` を共通入力として消費します。
 
-単一関数のローカル再検査（`recheck_func.go`）も備えており、検査・診断のやり直し範囲を抑えています。
+単一関数のローカル再検査（`recheck_func.go`）と Salsa 式の関数単位増分クエリ基盤（`internal/query`）を備えており、宣言テーブルが未変更の編集では変更影響関数のみを再検査・再証明してやり直し範囲を抑えています。
 
 ## 4 層隔離モジュールと共有 TCB 層
 
@@ -83,6 +85,8 @@ flowchart TD
 
 ## 性能設計
 
+- **Core IR 直接インタプリタ**（`internal/eval/`）: `plan` / `run --dry-run` 時に `go build` を挟まず `CoreProgram` を直接実行し、`runtime/rt` の `Tx` / Witness / 2 状態不変条件と共通経路で Go コンパイル実行と同一の Plan JSON・Witness・Trace を生成します（未対応の外部 Go `extern` がある場合のみ `--backend=auto` で Go ビルドへ自動フォールバック）。
+- **Salsa 式関数単位増分クエリ基盤**（`internal/query/`）: 宣言テーブルハッシュと関数本体 AST 構造ハッシュ・逆依存グラフにより、未変更関数の再検査・タグ証明・契約ミューテーション検査を L1 メモリキャッシュおよび L2 ディスクキャッシュ（`os.UserCacheDir()/probatio-ire/query-cache/v1`、`PROBATIO_IRE_NO_CACHE` / `PROBATIO_IRE_CACHE_DIR` で制御可能）から再利用します。
 - **`SolverPool`**（`internal/smt/solver_pool.go`）: コマンド／コンテキスト単位でソルバセッションを再利用し、プロセス起動オーバーヘッドを抑えます（Windows Job Object による子プロセス管理を含む）。
 - **Tarjan SCC ベース BFS**（`internal/prove/bfs_global.go`）: 強連結成分単位で状態をまとめ、モデル検査の重複探索を削減します。
 - **`tagCodec` の bitset 化**（`internal/prove/synth.go`）: タグ集合の表現を密なビット列にして、探索時のメモリ消費と比較コストを抑えます。
@@ -96,8 +100,8 @@ flowchart TD
 | CLI | `cmd/probatio-apply` | 独立 Plan 検証・適用・ロールバック・リプレイ・Rebase CLI |
 | CLI | `cmd/probatio-verify` | 独立 Go モジュール AST・テンプレート・純粋性監査 CLI |
 | コンパイラ・解析コア | `internal/lexer`, `internal/parser`, `internal/ast` | 字句解析、構文解析、AST と決定的式フォーマット |
-| コンパイラ・解析コア | `internal/types`, `internal/interval`, `internal/checker` | 型システム、区間解析、静的検査と `CoreProgram`（ANF Core IR） |
-| コンパイラ・解析コア | `internal/codegen`, `internal/driver`, `internal/diag` | 4 層隔離モジュール生成、バイナリキャッシュ・全体統括、構造化診断 |
+| コンパイラ・解析コア | `internal/types`, `internal/interval`, `internal/checker`, `internal/query` | 型システム、区間解析、静的検査と `CoreProgram`（ANF Core IR）、Salsa 式関数単位増分クエリ・L1/L2 キャッシュ |
+| コンパイラ・解析コア | `internal/eval`, `internal/codegen`, `internal/driver`, `internal/diag` | Core IR 直接インタプリタ、4 層隔離モジュール生成、バイナリキャッシュ・全体統括、構造化診断 |
 | コンパイラ・解析コア | `internal/manifest`, `internal/diagnose` | `manifest` / `policy` (v2) / DAG / `tools-schema`、非緩和ロック、CEGIS 統合診断 |
 | コンパイラ・解析コア | `internal/prove`, `internal/smt`, `internal/witness` | BFS モデル検査・合成・ギャップ/ミューテーション監査、`QF_BV`・`SolverPool`・`proof.lock.json`、分離チケット |
 | コンパイラ・解析コア | `internal/purity`, `puritycore` | 純粋性スキャナの薄いラッパー層と独立共有 TCB エンジン |
@@ -121,7 +125,7 @@ flowchart TD
 
 ### 依存とリフレクション
 
-- **コアのゼロ依存と周辺ツール**: ルート `go.mod` の外部依存はゼロですが、`build` / `run` / `plan` / `scan-purity` / `probatio-verify` は実行環境に Go 1.27 以上を要求します。Python 側の独立オラクル検証は [`tools/oracle/`](../../tools/oracle/README.md) に、ネイティブ `z3` なしの検証シムは [`tools/pyz3shim/`](../../tools/pyz3shim/README.md) に分離しています。
+- **コアのゼロ依存と周辺ツール**: ルート `go.mod` の外部依存はゼロですが、`build` / 本番 `run` / `scan-purity` / `probatio-verify`（および未対応 `extern` や `--backend=go` 時の `plan`）は実行環境に Go 1.27 以上を要求します。Python 側の独立オラクル検証は [`tools/oracle/`](../../tools/oracle/README.md) に、ネイティブ `z3` なしの検証シムは [`tools/pyz3shim/`](../../tools/pyz3shim/README.md) に分離しています。
 - **タグキー正規化での `reflect` 利用**: 生成アプリ本体のリフレクションは禁止していますが、`rt.CanonicalTagKey` の汎用フォールバック部および `Option` / `Result` / `List` / `Map` の `TagKey()` では、型タグ文字列生成のために `fmt.Sprintf("%T", ...)`（内部で `reflect` を利用）を使用しています。
 
 ## 関連ドキュメント
