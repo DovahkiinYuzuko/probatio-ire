@@ -195,6 +195,22 @@ func loadPolicy(path string) (*policyDoc, error) {
 				return nil, fmt.Errorf("policy.require_proof_lock_sha256 must be 64 lowercase hex chars")
 			}
 			pol.RequireProofLockSHA256 = s
+		case "require_proof_lock_signed":
+			b, err := expectBool(f.Node, "policy.require_proof_lock_signed")
+			if err != nil {
+				return nil, err
+			}
+			pol.HasRequireProofSigned = true
+			pol.RequireProofLockSigned = b
+		case "require_proof_lock_key_id":
+			s, err := expectString(f.Node, "policy.require_proof_lock_key_id")
+			if err != nil {
+				return nil, err
+			}
+			if s != "" && !rt.IsLowerKeyIDHex(s) {
+				return nil, fmt.Errorf("policy.require_proof_lock_key_id must be 32 lowercase hex chars")
+			}
+			pol.RequireProofLockKeyID = s
 		default:
 			return nil, fmt.Errorf("policy: unknown field %q", f.Key)
 		}
@@ -218,6 +234,12 @@ func checkPolicyMonotonicLock(base, cur *policyDoc) []string {
 	}
 	if base.RequireProofLockSHA256 != "" && cur.RequireProofLockSHA256 != base.RequireProofLockSHA256 {
 		out = append(out, fmt.Sprintf("require_proof_lock_sha256 changed from %q to %q", base.RequireProofLockSHA256, cur.RequireProofLockSHA256))
+	}
+	if base.RequireProofLockSigned && !cur.RequireProofLockSigned {
+		out = append(out, "require_proof_lock_signed relaxed from true to false")
+	}
+	if base.RequireProofLockKeyID != "" && cur.RequireProofLockKeyID != base.RequireProofLockKeyID {
+		out = append(out, fmt.Sprintf("require_proof_lock_key_id changed from %q to %q", base.RequireProofLockKeyID, cur.RequireProofLockKeyID))
 	}
 	for f := range cur.AllowedFiles {
 		if !base.AllowedFiles[f] {

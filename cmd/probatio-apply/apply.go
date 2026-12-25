@@ -82,6 +82,11 @@ func applyPlanWithOptions(planPath string, opts applyOptions) (applyResult, erro
 		pol = p
 	}
 
+	lockIn, pubIn, err := loadProofLockInputs(opts, pol)
+	if err != nil {
+		return res, err
+	}
+
 	raw, err := os.ReadFile(planPath)
 	if err != nil {
 		return res, fmt.Errorf("read plan %s: %w", planPath, err)
@@ -110,15 +115,10 @@ func applyPlanWithOptions(planPath string, opts applyOptions) (applyResult, erro
 			return res, fmt.Errorf("policy manifest_sha256 mismatch: plan=%s policy=%s", doc.ManifestSHA256, pol.ManifestSHA256)
 		}
 	}
-	if err := validatePlanProofMetaAgainstPolicy(planPath, doc, pol); err != nil {
+	if err := verifyPlanProofBinding(planPath, doc, pol, lockIn, pubIn); err != nil {
 		return res, err
 	}
-	if doc.ProofMeta != nil {
-		res.ProofVerifier = doc.ProofMeta.Verifier
-		res.ProofLockSHA256 = doc.ProofMeta.ProofLockSHA256
-		res.ProofVCs = doc.ProofMeta.VerifiedVCs
-		res.ProofKernelChecked = doc.ProofMeta.KernelChecked
-	}
+	populateProofResultFields(&res, doc.ProofMeta, pubIn)
 	wantReplaySHA := opts.ReplaySHA256
 	if pol != nil && pol.BinarySHA256 != "" {
 		if opts.ReplayBin == "" {
@@ -336,6 +336,12 @@ func applyPlanWithOptions(planPath string, opts applyOptions) (applyResult, erro
 		entries = append(entries, pathCollisionEntry{label: "plan", canonPath: canonPlanPath, info: planInfo})
 		if canonPolicyPath != "" {
 			entries = append(entries, pathCollisionEntry{label: "policy", canonPath: canonPolicyPath, info: policyInfo})
+		}
+		if lockIn != nil {
+			entries = append(entries, pathCollisionEntry{label: "proof lock", canonPath: lockIn.canonPath, info: lockIn.info})
+		}
+		if pubIn != nil {
+			entries = append(entries, pathCollisionEntry{label: "proof lock public key", canonPath: pubIn.canonPath, info: pubIn.info})
 		}
 		for _, name := range schemaNames {
 			tf := bySchema[name]

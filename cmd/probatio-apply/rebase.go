@@ -819,6 +819,11 @@ func applyRebasePlansWithOptions(planPaths []string, opts applyOptions) (applyRe
 		pol = p
 	}
 
+	lockIn, pubIn, err := loadProofLockInputs(opts, pol)
+	if err != nil {
+		return res, err
+	}
+
 	wantReplaySHA := opts.ReplaySHA256
 	if pol != nil && pol.BinarySHA256 != "" {
 		if opts.ReplayBin == "" {
@@ -891,6 +896,9 @@ func applyRebasePlansWithOptions(planPaths []string, opts applyOptions) (applyRe
 		if err != nil {
 			return res, err
 		}
+		if err := verifyPlanProofBinding("prior "+priorLoaded.path, priorLoaded.doc, pol, lockIn, pubIn); err != nil {
+			return res, err
+		}
 		if priorLoaded.doc.HasBaseFiles {
 			priorBaseBySchema = make(map[string]planFile, len(priorLoaded.doc.BaseFiles))
 			for _, bf := range priorLoaded.doc.BaseFiles {
@@ -926,6 +934,9 @@ func applyRebasePlansWithOptions(planPaths []string, opts applyOptions) (applyRe
 		label := fmt.Sprintf("plan[%d](%s)", idx, lp.path)
 		filesMap, err := validatePlanMetadataAgainstPolicy(label, lp.doc, pol, false)
 		if err != nil {
+			return res, err
+		}
+		if err := verifyPlanProofBinding(label, lp.doc, pol, lockIn, pubIn); err != nil {
 			return res, err
 		}
 		for sname, pf := range filesMap {
@@ -1042,6 +1053,12 @@ func applyRebasePlansWithOptions(planPaths []string, opts applyOptions) (applyRe
 		}
 		if canonPolicyPath != "" {
 			entries = append(entries, pathCollisionEntry{label: "policy", canonPath: canonPolicyPath, info: policyInfo})
+		}
+		if lockIn != nil {
+			entries = append(entries, pathCollisionEntry{label: "proof lock", canonPath: lockIn.canonPath, info: lockIn.info})
+		}
+		if pubIn != nil {
+			entries = append(entries, pathCollisionEntry{label: "proof lock public key", canonPath: pubIn.canonPath, info: pubIn.info})
 		}
 		for _, name := range schemaNames {
 			tf := bySchema[name]
@@ -1492,12 +1509,7 @@ func applyRebasePlansWithOptions(planPaths []string, opts applyOptions) (applyRe
 		}
 		res.RollbackFile = opts.RollbackOut
 	}
-	if pm := commonProofMeta(priorLoaded, plans); pm != nil {
-		res.ProofVerifier = pm.Verifier
-		res.ProofLockSHA256 = pm.ProofLockSHA256
-		res.ProofVCs = pm.VerifiedVCs
-		res.ProofKernelChecked = pm.KernelChecked
-	}
+	populateProofResultFields(&res, commonProofMeta(priorLoaded, plans), pubIn)
 
 	res.OK = true
 	return res, nil
