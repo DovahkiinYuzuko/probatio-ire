@@ -3,179 +3,34 @@
 ![Go 1.27+](https://img.shields.io/badge/Go-1.27%2B-00ADD8?style=flat-square&logo=go&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square&logo=opensourceinitiative&logoColor=white)](./LICENSE.MIT)
 
-[日本語](./README.md) | [English](./README.en.md) | [WASM Playground（ブラウザで試す）](https://dovahkiinyuzuko.github.io/probatio-ire/?lang=ja)
+[日本語](./README.md) | [English](./README.en.md)
 
-変数だけでなく、**関数とファイル I/O にも型定義があったら面白そう**という発想から作った、外部モジュール依存ゼロ（Go 標準ライブラリのみ）の Go / WebAssembly ドメインコア言語・ツールチェーンです。`.ire` ソースを受け取り、値域制約・純粋性・I/O 権限・処理順タグ・算術安全性をコンパイル時に静的検査します。検査を通過すると、組み込み Go ライブラリ、ブラウザや Node.js で動く WebAssembly モジュール、独立実行ファイル、または変更計画 JSON を出力します。
+変数だけでなく、**関数とファイル I/O にも型定義があったら面白そう**という発想から作った、外部モジュール依存ゼロ（Go 標準ライブラリのみ）の Go / WebAssembly ドメインコア言語・ツールチェーンです。`.ire` ソースを受け取り、値域制約、純粋性、算術安全性、I/O 権限と、手順の前提や消費順を表すタグをコンパイル時に静的検査します。検査を通過すると、組み込み Go ライブラリ、ブラウザや Node.js で動く WebAssembly モジュール、独立実行ファイル、または変更計画 JSON を出力します。
 
-値域チェックや手順の抜け漏れ、AI エージェントや自動化スクリプトによる権限逸脱を防ぎたいドメインロジックの中核に向きます。設定ファイルの安全な更新も、その I/O 権限型を使った応用例の 1 つです。変数・関数・ファイル I/O に厳格な型を持たせる設計は形式検証とも相性がよさそうだと思い、区間解析や状態空間のモデル検査、SMT ソルバ連携といった機能もサブ要素として組み込んでいます。
+値域チェックや手順の抜け漏れ、AI エージェントや自動化スクリプトによる権限逸脱を防ぎたいドメインロジックの中核に向きます。設定ファイルの安全な更新も、その I/O 権限型を使った応用例の 1 つです。変数・関数・ファイル I/O に厳格な型を持たせる設計は、形式検証とも相性がよさそうだと思い、区間解析や状態空間のモデル検査、SMT ソルバ連携といった機能もサブ要素として組み込んでいます。
 
 ## 目次
 
-- [設定ファイルゼロの純粋ドメインコア](#設定ファイルゼロの純粋ドメインコア)
-- [同じ仕組みで解く「状態遷移」と「AI エージェント制御」](#同じ仕組みで解く状態遷移とai-エージェント制御)
 - [使い方](#使い方)
+- [普通の Go と組み合わせる例](#普通の-go-と組み合わせる例)
+- [必要な環境・検証範囲・設計上の制約](#必要な環境検証範囲設計上の制約)
 - [エージェントスキル](#エージェントスキル)
-- [名前の由来](#名前の由来)
-- [同梱サンプルと出力見本](#同梱サンプルと出力見本)
+- [サンプルと出力見本](#サンプルと出力見本)
 - [詳細ドキュメント](#詳細ドキュメント)
+- [名前の由来](#名前の由来)
 - [LICENSE](#license)
-
-## 設定ファイルゼロの純粋ドメインコア
-
-外部ファイル（`schema`）を一切持たず、値域付きの型（`type`）と純粋関数（`fn`）だけでドメインの計算ルールを書けます。以下は [`examples/pure_ledger/main.ire`](./examples/pure_ledger/main.ire) の型定義と全 4 関数です。
-
-```ire
-type Balance = int where 0..10000000
-  accept(0, 25000, 10000000)
-  reject(-1, 10000001)
-
-type Amount = int where 1..1000000
-  accept(1, 15000, 1000000)
-  reject(0, -10, 1000001)
-
-type Parts = int where 1..100
-  accept(1, 4, 100)
-  reject(0, 101)
-
-fn calcRemaining(bal: Balance, amt: Amount) -> int {
-  return bal - amt
-}
-
-fn calcReceived(bal: Balance, amt: Amount) -> int {
-  return bal + amt
-}
-
-fn calcPerShare(amt: Amount, parts: Parts) -> int {
-  return amt / parts
-}
-
-fn checkConservation(beforeA: Balance, beforeB: Balance, afterA: Balance, afterB: Balance) -> bool {
-  return (beforeA + beforeB) == (afterA + afterB)
-}
-```
-
-- `Parts` が `1..100` に絞られているため `calcPerShare` でゼロ除算が起きないこと、`Balance`・`Amount`・`Parts` の各値域により全 4 関数・5 箇所の整数演算で 64 ビット整数のオーバーフローが起きないことを、コンパイル時に証明できます。
-- 範囲外の値（たとえば `parts = 0` や `amount = 1000001`）を外部の Go コードや JavaScript から渡した場合は、計算本体に入る前の生成ラッパ境界で拒否されます。
-
-以下のコマンドはリポジトリ直下でビルドした `./probatio-ire`（[インストール](#インストール) で `PATH` へ導入済みの場合は `probatio-ire`）を使った実行と SMT ソルバ（Z3）による証明例です。Z3 を導入していない環境では `--solver z3` を省くと、区間解析とモデル検査のみ実行されます。
-
-bash:
-
-```bash
-./probatio-ire run examples/pure_ledger
-./probatio-ire prove --solver z3 examples/pure_ledger
-```
-
-PowerShell:
-
-```powershell
-.\probatio-ire.exe run examples/pure_ledger
-.\probatio-ire.exe prove --solver z3 examples/pure_ledger
-```
-
-`run` と `prove --solver z3` の実出力（JSON 全文見本: [`sample/pure_ledger_prove.json`](./sample/pure_ledger_prove.json)）:
-
-```text
-remaining=35000 received=40000 perShare=3750 (4 parts)
-
-probatio-ire prove: PASS (examples/pure_ledger)
-  model-check: states=1 max_depth=0 bounded=false reachable_tags=0 unreachable_tags=0 reachable_flows=0 unreachable_flows=0 deadlocks=0
-  interval int64: proved=5 runtime_checked=0 failed=0
-  smt (z3): proved=4 counterexample=0 unverified=0
-  checked: declared tag order, affine consumption, and reachability (model-check); int64 interval arithmetic; SMT pure-function VCs (z3)
-  not-checked: whether each flow can succeed with Ok at runtime (model-check assumes declared produces on Ok)
-```
-
-同じ `.ire` ソースから、外部モジュール依存ゼロの組み込み Go ライブラリや WebAssembly モジュールを生成できます（`build --target wasm` は `--no-wasm-exec` を付けない限り出力先フォルダへ `wasm_exec.js` もコピーします）。
-
-bash:
-
-```bash
-./probatio-ire emit-go --target lib --package pureledger --module example.com/pureledger --out-dir /tmp/pure_lib examples/pure_ledger
-./probatio-ire build --target wasm --js-namespace ProbatioLedger -o /tmp/pure_ledger.wasm examples/pure_ledger
-```
-
-PowerShell:
-
-```powershell
-.\probatio-ire.exe emit-go --target lib --package pureledger --module example.com/pureledger --out-dir "$env:TEMP\pure_lib" examples/pure_ledger
-.\probatio-ire.exe build --target wasm --js-namespace ProbatioLedger -o "$env:TEMP\pure_ledger.wasm" examples/pure_ledger
-```
-
-環境構築なしで試したい場合は、[WASM Playground](https://dovahkiinyuzuko.github.io/probatio-ire/?lang=ja) で `calcPerShare(15000, 0)` の入口拒否と、次の 2 つの実例をブラウザ上でそのまま動かせます。
-
-## 同じ仕組みで解く「状態遷移」と「AI エージェント制御」
-
-Probatio Ire のタグ機構（`requires`・`produces`・`consumes`・`scoped under`・`terminal`）は、一見まったく別の分野に見える「ゲームの進行ルール」と「AI エージェントへの段階的な権限付与」を、同一の型検査とモデル検査で扱えます。
-
-### 1. デッドロックのない脱出ゲーム（[`examples/dungeon_escape/`](./examples/dungeon_escape)）
-
-松明（`TorchLit`）に火をつけて隠し通路（`SecretFound scoped under TorchLit`）を見つけ、真鍮の鍵（`BrassKey`）を 1 回限り消費して扉を開け、宝を取って脱出するモデルです。松明が消えると従属タグ `SecretFound` も自動で連動失効するため、暗闇で鍵を拾う経路は成立しません。`terminal Escaped` を宣言して `prove` と `synthesize` を実行すると、プロトコル上のデッドロックが 0 件であることの証明と最短クリア手順の自動合成を得られます（実出力見本: [`sample/dungeon_escape_synthesize.mmd`](./sample/dungeon_escape_synthesize.mmd)）。
-
-```mermaid
-flowchart LR
-  S0["{}"]
-  S1["{TorchLit}"]
-  S0 -->|"lightTorch()"| S1
-  S2["{SecretFound, TorchLit}"]
-  S1 -->|"inspectSecretWall()"| S2
-  S3["{BrassKey, SecretFound, TorchLit}"]
-  S2 -->|"pickupBrassKey()"| S3
-  S4["{DoorUnlocked, TorchLit}"]
-  S3 -->|"unlockVaultDoor()"| S4
-  S5["{TorchLit, TreasureTaken}"]
-  S4 -->|"takeTreasure()"| S5
-  S6["{Escaped}"]
-  S5 -->|"escapeDungeon()"| S6
-```
-
-上の図は次の `synthesize` コマンドの実出力です。
-
-bash:
-
-```bash
-./probatio-ire prove examples/dungeon_escape
-./probatio-ire synthesize --goal Escaped --format mermaid examples/dungeon_escape
-```
-
-PowerShell:
-
-```powershell
-.\probatio-ire.exe prove examples/dungeon_escape
-.\probatio-ire.exe synthesize --goal Escaped --format mermaid examples/dungeon_escape
-```
-
-### 2. AI エージェントへの段階的ツール公開（[`examples/agent_gate/`](./examples/agent_gate)）
-
-ダンジョンの鍵とまったく同じ仕組みを記事公開パイプラインへ適用した例です。`agent-tools` サブコマンドに現在の保有タグを渡すと、前提を満たしたツールだけを AI エージェント向けの JSON Schema として公開し、未達成のツールは不足タグと最短達成手順付きで遮断します。
-
-| 保有タグ（`--held`） | AI へ公開されるツール | 遮断されるツール | 実出力見本 |
-| :--- | :--- | :--- | :--- |
-| なし（初期状態） | `inspectDraft` のみ | `checkEditorialPolicy`, `acceptHumanApproval`, `publishArticle` | [`sample/agent_gate_tools_before.json`](./sample/agent_gate_tools_before.json) |
-| `DraftInspected,PolicyPassed,HumanApproved` | 全 4 ツール（`publishArticle` 解禁） | なし | [`sample/agent_gate_tools_after.json`](./sample/agent_gate_tools_after.json) |
-| `Published`（公開実行後） | `inspectDraft` のみ（前提 3 タグ消費済み） | `checkEditorialPolicy`, `acceptHumanApproval`, `publishArticle` | — |
-
-保有タグによる公開・遮断の差分は次のコマンドで確認できます。
-
-bash:
-
-```bash
-./probatio-ire agent-tools --json examples/agent_gate
-./probatio-ire agent-tools --held DraftInspected,PolicyPassed,HumanApproved --json examples/agent_gate
-```
-
-PowerShell:
-
-```powershell
-.\probatio-ire.exe agent-tools --json examples/agent_gate
-.\probatio-ire.exe agent-tools --held DraftInspected,PolicyPassed,HumanApproved --json examples/agent_gate
-```
 
 ## 使い方
 
+### ブラウザで試す（インストール不要）
+
+インストールなしで動作を見たいときは、[WASM Playground](https://dovahkiinyuzuko.github.io/probatio-ire/?lang=ja) を開くとブラウザ上で動かせます。値の境界拒否、脱出ゲームの状態遷移と連動失効、AI ツール公開制御の 3 本を試せます。
+
+- Playground のソースとローカルビルドスクリプト → [`playground/`](./playground)
+
 ### インストール
 
-GitHub Releases の最新アーカイブ（`probatio-ire`・`probatio-apply`・`probatio-verify`）を `checksums.txt` で SHA-256 検証し、`$HOME/.probatio/probatio-ire/bin/` へ配置して `PATH` へ重複なしで追加します。親ディレクトリには `LICENSE.MIT`・`README*`・`references/`・`examples/`・`sample/`・`stdlib/` が同梱されます。
+下の 1 コマンドで最新リリースを入れて `PATH` まで通せます（ダウンロード時に SHA-256 検証も自動で走ります）。
 
 bash:
 
@@ -189,150 +44,288 @@ PowerShell:
 irm https://raw.githubusercontent.com/DovahkiinYuzuko/probatio-ire/HEAD/install.ps1 | iex
 ```
 
+`PATH` を反映するには、シェルを再起動するか再読み込みしてください（Windows は実行したウィンドウへ自動で反映されますが、すでに開いている別ウィンドウは再起動が必要です）。
+
 <details>
-<summary>インストールオプション・アンインストール・ソースからのビルド手順</summary>
+<summary>インストール詳細・オプション・アンインストール・ソースからのビルド</summary>
+
+- `checksums.txt` で SHA-256 を検証したあと、`probatio-ire`・`probatio-apply`・`probatio-verify` の 3 バイナリを配置します。
+- 配置先は macOS / Linux が `$HOME/.probatio/probatio-ire/bin/`、Windows が `$HOME\.probatio\probatio-ire\bin`（`HOME` 未設定時は `USERPROFILE` または Windows のユーザープロファイルフォルダ）です。親ディレクトリには `LICENSE.MIT`・`README.md`・`README.en.md`・`references/`・`examples/`・`sample/`・`stdlib/` も一緒に入ります。
+- macOS / Linux では、使っているシェルの設定ファイル（`.zshrc`・`.bashrc`・`.bash_profile`・`config.fish`・`.profile`）へ `PATH` 設定を重複なしで追記します。
 
 | 目的 | macOS / Linux (`sh`) | Windows (`pwsh` / PowerShell) |
 | :--- | :--- | :--- |
-| バージョン指定 | `curl -fsSL https://raw.githubusercontent.com/DovahkiinYuzuko/probatio-ire/HEAD/install.sh \| sh -s -- --version v0.1.0` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/DovahkiinYuzuko/probatio-ire/HEAD/install.ps1))) -Version v0.1.0` |
-| `PATH` を変更しない | `--no-modify-path`（または `PROBATIO_IRE_NO_MODIFY_PATH=1`） | `-NoModifyPath`（または `$env:PROBATIO_IRE_NO_MODIFY_PATH='1'`） |
-| インストール先変更 | `PROBATIO_IRE_HOME=/path/to/dir` | `$env:PROBATIO_IRE_HOME='C:\path\to\dir'` |
-| アンインストール | `--uninstall` | `-Uninstall` |
+| バージョン指定 | `curl -fsSL https://raw.githubusercontent.com/DovahkiinYuzuko/probatio-ire/HEAD/install.sh \| sh -s -- --version v0.4.0` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/DovahkiinYuzuko/probatio-ire/HEAD/install.ps1))) -Version v0.4.0` |
+| `PATH` を変更しない | `curl -fsSL https://raw.githubusercontent.com/DovahkiinYuzuko/probatio-ire/HEAD/install.sh \| sh -s -- --no-modify-path` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/DovahkiinYuzuko/probatio-ire/HEAD/install.ps1))) -NoModifyPath` |
+| インストール先変更 | `curl -fsSL https://raw.githubusercontent.com/DovahkiinYuzuko/probatio-ire/HEAD/install.sh \| PROBATIO_IRE_HOME=/path/to/dir sh` | `$env:PROBATIO_IRE_HOME='C:\path\to\dir'; irm https://raw.githubusercontent.com/DovahkiinYuzuko/probatio-ire/HEAD/install.ps1 \| iex` |
+| アンインストール | `curl -fsSL https://raw.githubusercontent.com/DovahkiinYuzuko/probatio-ire/HEAD/install.sh \| sh -s -- --uninstall` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/DovahkiinYuzuko/probatio-ire/HEAD/install.ps1))) -Uninstall` |
 
-- `PROBATIO_IRE_VERSION` で環境変数からバージョンを指定することもできます。
-- GitHub Releases アセット（`https://github.com/DovahkiinYuzuko/probatio-ire/releases/latest/download/install.sh` および `install.ps1`）からも取得できます。
-- ソースからビルドする場合は Go 1.27 以上を用意し、リポジトリ直下で以下を実行します（補助バイナリ `probatio-apply`・`probatio-verify` とテスト手順は [`docs/DEVELOPMENT.md`](./docs/DEVELOPMENT.md) を参照）。
+- 環境変数でも `PROBATIO_IRE_VERSION`（バージョン指定）や `PROBATIO_IRE_NO_MODIFY_PATH=1`（`PATH` 未変更）を指定できます。
+- GitHub Releases アセットからも取得できます → [install.sh](https://github.com/DovahkiinYuzuko/probatio-ire/releases/latest/download/install.sh) / [install.ps1](https://github.com/DovahkiinYuzuko/probatio-ire/releases/latest/download/install.ps1)
+
+#### ソースからのビルド
+
+Go 1.27 以上があれば、リポジトリ直下で 3 バイナリをビルドできます。
 
 bash:
 
 ```bash
 go build -o probatio-ire ./cmd/probatio-ire
+go build -o probatio-apply ./cmd/probatio-apply
+go build -o probatio-verify ./cmd/probatio-verify
 ```
 
 PowerShell:
 
 ```powershell
 go build -o probatio-ire.exe ./cmd/probatio-ire
+go build -o probatio-apply.exe ./cmd/probatio-apply
+go build -o probatio-verify.exe ./cmd/probatio-verify
+```
+
+- テスト実行・開発手順 → [`docs/DEVELOPMENT.md`](./docs/DEVELOPMENT.md)
+
+</details>
+
+### 導入確認
+
+インストールできたら、Go 未導入の環境でも単体で動く `prove` を同梱サンプル（[`examples/pure_ledger/`](./examples/pure_ledger)）へ実行して動作を確認できます。
+
+bash:
+
+```bash
+probatio-ire prove "$HOME/.probatio/probatio-ire/examples/pure_ledger"
+```
+
+PowerShell:
+
+```powershell
+probatio-ire prove "$env:USERPROFILE\.probatio\probatio-ire\examples\pure_ledger"
+```
+
+<details>
+<summary>出力例を見る（PASS が出れば動作 OK）</summary>
+
+1 行目のカッコ内には指定したパスが表示されます。
+
+```text
+probatio-ire prove: PASS (examples/pure_ledger)
+  model-check: states=1 max_depth=0 bounded=false reachable_tags=0 unreachable_tags=0 reachable_flows=0 unreachable_flows=0 deadlocks=0
+  interval int64: proved=5 runtime_checked=0 failed=0
+  checked: declared tag order, affine consumption, and reachability (model-check); int64 interval arithmetic
+  not-checked: whether each flow can succeed with Ok at runtime (model-check assumes declared produces on Ok); external SMT solver checks (--solver not set)
 ```
 
 </details>
 
-### 生成された Go コードを確認する
+リポジトリを clone してソースビルドした場合は、`./probatio-ire prove examples/pure_ledger` に読み替えてください。`PROBATIO_IRE_HOME` で導入先を変えた場合や、Windows で `$env:HOME` を別に設定している場合は、そのフォルダ配下を指定します。
 
-以下の各コマンドはリポジトリを clone したディレクトリ直下での実行例です（インストーラで `PATH` へ導入済みの場合は `./probatio-ire` を `probatio-ire` に置き換えられます）。設定ファイルなしの [`examples/formal_stdlib/main.ire`](./examples/formal_stdlib/main.ire) を `run` で実行し、`emit-go` で生成される Go ソースを確認できます（出力先を省略すると標準出力へ全文を出すため、ファイル保存時は `-o` または `--out-dir` を付けます）。
+## 普通の Go と組み合わせる例
 
-bash:
+Probatio Ire が出力するのは外部モジュール依存ゼロの普通の Go パッケージです。値域・手順・ファイル権限をコンパイル時に固定したい部分だけを `.ire` に書いて、普通の Go アプリからそのまま `import` して組み合わせられます。
 
-```bash
-./probatio-ire run examples/formal_stdlib
-./probatio-ire emit-go -o /tmp/formal_stdlib.go examples/formal_stdlib
+[`examples/battle_core/`](./examples/battle_core) は、RPG のダメージ計算・必殺技の 1 回消費・セーブデータ JSON の書き換え権限を `.ire` に書き、普通の Go アプリから呼び出す例です。
+
+**普通の Go からの呼び出し**（[`examples/battle_core/main.go`](./examples/battle_core/main.go) の抜粋）:
+
+```go
+import "example.com/battlecore"
+
+// 1. 通常のバトル計算
+dmg, _ := battlecore.CalcDamage(180, 40, 1)
+left, _ := battlecore.RemainingHp(300, dmg)
+
+// 2. 範囲外の攻撃力やゼロ除算は、計算本体に入る前の入口でエラーになる
+_, errCheat := battlecore.CalcDamage(99999, 40, 1)
+_, errZero := battlecore.CalcDamage(180, 40, 0)
+
+// 3. ディスクの save.json を書き換えずに、メモリ上でセーブ変更計画 JSON を取得
+saveBytes, _ := os.ReadFile("save.json")
+res, _ := battlecore.Run(battlecore.RunOptions{
+	Files: map[string][]byte{"save.json": saveBytes},
+})
 ```
 
-PowerShell:
-
-```powershell
-.\probatio-ire.exe run examples/formal_stdlib
-.\probatio-ire.exe emit-go -o "$env:TEMP\formal_stdlib.go" examples/formal_stdlib
-```
-
-`run` の出力:
+**実行結果（`go run .`）**:
 
 ```text
-deploying on port 8080
-total=100 bigSq=81000000000000000000000000000000000000 fmt=100
+normal hit: damage=320 boss_hp_after=0
+cheat atk(99999) rejected: atk: Atk value 99999 outside 1..999
+zero critDiv(0) rejected: critDiv: CritDiv value 0 outside 1..10
+flow stdout: boss defeated! save update staged
+staged save changes (2 ops, save.json untouched):
+  - boss_hp: 300 -> 0
+  - cleared: false -> true
 ```
 
-`emit-go` は各制約型を非公開フィールド構造体（`sealed.Probatio_Percent` 等）に、1 回限り消費（アフィン消費）タグを消費直後にゼロ化される型へ展開した外部モジュール依存ゼロの Go ソースを出力します（全文見本: [`sample/formal_stdlib.go`](./sample/formal_stdlib.go)）。
+- 普通の Go 側から範囲外の攻撃力（`atk=99999`）や `critDiv=0` を渡すと、計算に入る前の入口検証でエラーが返ります。
+- `battlecore.Run` にメモリ上の `save.json` を渡すと、ディスクのファイルは書き換えずに `boss_hp` と `cleared` の変更計画 JSON だけを受け取れます。
+- `save.json` の `hero_hp` には書き込み権限を付けていないため、変更しようとするコードはコンパイル時に拒否されます。
+- `prove` では必殺技タグ（`Charged`）の 1 回限り消費と `Victory` への到達（デッドロック 0 件）、4 箇所の整数演算でオーバーフローやゼロ除算が起きないことを事前に確かめています。
 
-### 応用：ファイル I/O スキーマの検査と安全な変更計画（`plan` / `probatio-apply`）
+<details>
+<summary>ルール側の .ire コードを見る（examples/battle_core/main.ire 抜粋）</summary>
 
-`schema` 宣言を加えると、未管理キーやコメントを保持するレンズ経由で JSON / TOML / YAML / `.env` ファイルの特定キーだけを読み書き許可し、変更計画 JSON を生成できます。3 ファイル構成の [`examples/theme_app/`](./examples/theme_app) と、12 種の契約違反を集めた [`examples/bad_cases/`](./examples/bad_cases) で挙動を確認できます。
+```ire
+type Atk = int where 1..999
+  accept(1, 180, 999)
+  reject(0, -10, 1000)
 
-bash:
+type Def = int where 1..999
+type CritDiv = int where 1..10
+type Hp = int where 0..9999
+type Damage = int where 1..9999
 
-```bash
-./probatio-ire check examples/theme_app
-(cd examples/theme_app && ../../probatio-ire plan . -- dark)
-./probatio-ire check --json examples/bad_cases
-```
+schema Save @ "save.json" {
+  hero_hp: Hp
+  boss_hp: Hp
+  cleared: bool
+}
 
-PowerShell:
+tag Charged
+tag Victory
+terminal Victory
 
-```powershell
-.\probatio-ire.exe check examples/theme_app
-Push-Location examples/theme_app
-..\..\probatio-ire.exe plan . -- dark
-Pop-Location
-.\probatio-ire.exe check --json examples/bad_cases
-```
+fn calcDamage(atk: Atk, def: Def, critDiv: CritDiv) -> int {
+  let base = (atk * 2) / critDiv
+  if base > def {
+    return base - def
+  }
+  return 1
+}
 
-- `check examples/theme_app` は `ok` を返して終了コード `0` で終了します。
-- `plan` は対象ファイルを書き換えず、変更差分・検証用スキーマ・証人記録（各タグや操作の裏付けとなる読み取り値とファイルハッシュの記録）を含む JSON を出力します（実出力見本: [`sample/theme_app_plan.json`](./sample/theme_app_plan.json)）。実ファイルへの反映は独立バイナリ `probatio-apply` がポリシーとハッシュを検証したうえで行います。
-- `check --json examples/bad_cases` は 12 件の構造化診断 JSON を返して終了コード `1` で終了します（全文見本: [`sample/bad_cases_diag.json`](./sample/bad_cases_diag.json)）。
+fn remainingHp(hp: Hp, dmg: Damage) -> int {
+  if dmg >= hp {
+    return 0
+  }
+  return hp - dmg
+}
 
-```json
+// ... (Charged を発行する flow chargeBurst と entry flow main の全文は examples/battle_core/main.ire を参照)
+
+flow finishBoss(atk: Atk, def: Def, critDiv: CritDiv) -> Result<Unit, Error>
+  read Save.boss_hp
+  write Save.boss_hp, Save.cleared
+  consumes Charged
+  produces Victory
 {
-  "ok": false,
-  "count": 12,
-  "diagnostics": [
-    { "code": "E_ACCEPT_FAIL", "category": "code_fix", "symbol": "Mode", ... }
-  ]
+  let bossHp = Save.boss_hp.get()?
+  let dmg = calcDamage(atk, def, critDiv)
+  let nextHp = remainingHp(bossHp, Damage.parse(dmg)?)
+  if nextHp > 0 {
+    return Err(error("boss still standing: ${nextHp} hp left"))
+  }
+  emit Save.boss_hp.set(0)
+  emit Save.cleared.set(true)
+  return Ok(unit())
 }
 ```
 
-### 検証範囲と前提の境界
+</details>
 
-- **`prove` が検証する範囲**: 宣言されたタグ順序・1 回限り消費（アフィン消費）・到達性のモデル検査、64 ビット整数区間解析、および組み込み経路検査による `tag ... proves` 述語検査を実行します。`--solver z3` を指定すると、純粋関数の算術検証条件と組み込み検査で閉じない述語を Z3 で追加検証します。
-- **有界検査と実行時検証の分離**: モデル検査の既定上限は `--max-steps 64`・`--max-states 10000` で、上限超過時は `UNVERIFIED`（終了コード `2`）で終了します。また、静的検査を副作用なしで決定的に保つため、外部ファイルの実データ妥当性や各 `flow` が実行時に `Ok` を返すかどうかは `prove` の対象外とし、`validate`・実行時チェック・`probatio-apply` 側で検証します。
-- **実行時依存の切り分け**: `check`・`prove`（`--solver` なし）・`emit-go`・`plan`（既定バックエンド）・`agent-tools`・`synthesize` は単体バイナリのみで動作します。`build`・実ファイル書き込みを伴う `run`・`scan-purity`・`probatio-verify` は `PATH` 上の Go 1.27 以上を使用し、`prove --solver z3` のみ外部の `z3` バイナリが必要です。生成される Go ライブラリと WebAssembly モジュール自体は外部依存ゼロで動作します。
-- **不向きな領域**: 任意のネットワーク通信やデータベース I/O を自由に行う処理、または動的スキーマを多用するスクリプトでは、通常の Go で直接書く方が簡潔です。Probatio Ire は、境界条件・権限・手順順を厳格に縛りたい中核ロジックを切り出して組み込む用途に適しています。
+<details>
+<summary>手元で試すコマンドと prove の出力を見る</summary>
+
+このリポジトリを clone したルートディレクトリで実行します（bash / PowerShell 共通。最後の `go run .` には Go 1.27 以上が必要です。`emit-go` は無出力で `examples/battle_core/gen/battlecore` を生成します）。
+
+```bash
+probatio-ire prove examples/battle_core
+probatio-ire emit-go --target lib --package battlecore --module example.com/battlecore --out-dir examples/battle_core/gen/battlecore examples/battle_core
+cd examples/battle_core
+go run .
+```
+
+`prove` の出力:
+
+```text
+probatio-ire prove: PASS (examples/battle_core)
+  model-check: states=4 max_depth=3 bounded=false reachable_tags=2 unreachable_tags=0 reachable_flows=2 unreachable_flows=0 deadlocks=0 terminal_states=1
+  interval int64: proved=4 runtime_checked=0 failed=0
+  checked: declared tag order, affine consumption, and reachability (model-check); int64 interval arithmetic
+  not-checked: whether each flow can succeed with Ok at runtime (model-check assumes declared produces on Ok); external SMT solver checks (--solver not set)
+```
+
+</details>
+
+- `.ire` の型・制約・`schema`・タグの構文仕様 → [`references/ja/LANGUAGE.md`](./references/ja/LANGUAGE.md)
+- WebAssembly 出力・Z3 追加証明（`prove --solver z3`）の手順 → [`references/ja/CLI.md`](./references/ja/CLI.md)
+
+## 必要な環境・検証範囲・設計上の制約
+
+| 必要な環境 | 対象コマンド・条件 |
+| :--- | :--- |
+| 単体バイナリのみ | `check`・`prove`・`audit-gaps`・`diagnose`（いずれも `--solver` なし）、`emit-go`、`validate`、`manifest`、`diff`、`trace-check`、`synthesize`、`emit-smt`、`agent-tools`、`witness`、`probatio-apply`（`--replay-bin` なし） |
+| 条件付きで Go 1.27 以上 | `plan`・`run --dry-run`（既定のインタプリタで回る範囲なら Go 不要。`--backend=go` を付けたときや、未対応の外部関数を使うときだけ必要） |
+| `PATH` 上の Go 1.27 以上 | `build`、`--dry-run`・`--plan-out` を付けない通常の `run`、`scan-purity`、`probatio-verify`、生成した Go ライブラリのビルド・実行 |
+| 外部ソルバ（`z3` など） | `prove`・`check`・`audit-gaps`・`diagnose` に `--solver <bin>` を付けたとき |
+
+生成される Go ライブラリと WebAssembly モジュール自体は外部 Go モジュールに依存しません（ブラウザや Node.js で WebAssembly を動かすときは Go 標準のローダ `wasm_exec.js` を使います）。
+
+### 静的検査と実行時検査の境界
+
+**外部ファイルの実データと実行時成否**: `prove` がコンパイル時に検査するのは宣言された手順タグの遷移と整数演算の範囲であり、外部ファイルの中身や各 `flow` が実行時に `Ok` を返すかどうかは対象外です。設定ファイルや実行時入力が変わるたびに再コンパイルや全経路の実行解析を走らせずに済むよう、コンパイル時は宣言された契約の検証に絞り、実行時データに依存する判定と切り分ける設計です。実ファイルの妥当性確認は `validate`、`flow` の実行確認と変更計画の作成は `plan`（または `run --dry-run`）、適用前のポリシー照合と原子適用は `probatio-apply` が受け持ちます。
+
+**状態空間探索の上限**: モデル検査には既定の上限（最大 64 ステップ・最大 10,000 状態）があり、これを超える規模の状態グラフは未確認（`UNVERIFIED`・終了コード `2`）で打ち切られます。状態爆発で検査が終わらなくなるのを防ぎ、探索コストの上限を固定しているためです。既定の上限を超える設計では、`--max-steps` と `--max-states` で上限を引き上げられます。
+
+- 探索上限フラグ・終了コードの詳細 → [`references/ja/CLI.md`](./references/ja/CLI.md)
+
+### ネットワーク・DB・動的スキーマを直接扱わない制約
+
+`.ire` の `schema` が対象とするのは静的に定義された JSON・YAML・TOML・`.env` ファイルに限られ、任意のネットワーク通信、データベース I/O、実行時まで構造が決まらない動的データの処理は `.ire` 単体では書けません。これは、フィールド単位の型制約と宣言外の副作用をコンパイル時に静的に検証・遮断する隔離性を優先し、データ構造と副作用の経路を静的スキーマと許可済みの外部関数（`extern`）だけに絞っているからです。通信・DB・UI を含むアプリでは全体を `.ire` で書かず、値域・手順・権限を固定したい中核だけを `.ire` にして `emit-go --target lib` で出力します。外側の通信や動的処理は普通の Go で書き、上の [`examples/battle_core/`](./examples/battle_core) のように組み合わせて使います。
+
+- 4 層隔離コード生成と信頼境界の設計 → [`references/ja/ARCHITECTURE.md`](./references/ja/ARCHITECTURE.md)
 
 ## エージェントスキル
 
-**Agent Skills 対応環境**では、以下のコマンドで `probatio-ire` ツールチェーンを AI エージェントから扱うためのスキル（[`skills/probatio-ire/`](./skills/probatio-ire)）をインストールできます。事前に `probatio-ire`・`probatio-verify`・`probatio-apply` の 3 バイナリが `PATH` に導入されていることが前提です。
+ツールをインストール済みなら、Agent Skills 対応環境でスキル（[`skills/probatio-ire/`](./skills/probatio-ire)）もそのまま追加して AI から使えます。
 
 ```bash
 npx skills add DovahkiinYuzuko/probatio-ire
 ```
 
-このスキルを導入すると、AI エージェントが安全契約に沿って次の 3 工程を実行できるようになります。
+スキルを入れると、AI は次の 3 段階に沿って処理を進めます。
 
-- `.ire` の作成・静的検査・証明（`check` / `diagnose` / `prove`）
-- 生成コードの独立検証（`emit-go` + `probatio-verify`）
-- 変更計画の作成・適用（`plan` + `probatio-apply`）
+- `.ire` の作成と静的チェック・証明（`check` / `diagnose` / `prove`）
+- 生成された Go コードの独立チェッカーによる検証（`emit-go` + `probatio-verify`）
+- 変更計画の作成とポリシー照合付きの適用（`plan` + `probatio-apply`）
 
-実ファイルを書き換える `probatio-apply` の実行前や、I/O 権限・型境界の緩和を伴う `contract_change` の発生時は、エージェントが処理を止めて人間の確認を求めます。
+実際にファイルを書き換える前や、型・I/O 権限を緩める必要がある場面では、作業を止めて人へ確認を求める手順をスキルに組み込んでいます。
+
+- スキル定義の全文 → [`skills/probatio-ire/SKILL.md`](./skills/probatio-ire/SKILL.md)
+
+## サンプルと出力見本
+
+ほかのサンプルと実出力は `examples/` と `sample/` に分けて置いてあります。
+
+| サンプル | ファイル数 | 内容 | 出力見本（[`sample/`](./sample)） |
+| :--- | ---: | :--- | :--- |
+| [`examples/battle_core/`](./examples/battle_core) | 4 | RPG バトル計算・必殺技 1 回消費・セーブ JSON 権限を `.ire` で書いて、普通の Go アプリから呼ぶ例 | — |
+| [`examples/pure_ledger/`](./examples/pure_ledger) | 1 | 外部ファイルを使わない純粋計算コア（区間解析・Z3 証明・Go ライブラリ / WASM 出力） | [`pure_ledger_prove.json`](./sample/pure_ledger_prove.json) |
+| [`examples/dungeon_escape/`](./examples/dungeon_escape) | 4 | 脱出ゲームの進行ルール・従属状態の連動失効・最短経路の自動合成・3 形式の設定ファイル編集 | [`dungeon_escape_synthesize.mmd`](./sample/dungeon_escape_synthesize.mmd) / [`dungeon_escape_witness.mmd`](./sample/dungeon_escape_witness.mmd) |
+| [`examples/agent_gate/`](./examples/agent_gate) | 3 | 保有タグに応じて AI エージェントへ見せるツールを段階的に絞る記事公開ゲート | [`agent_gate_tools_before.json`](./sample/agent_gate_tools_before.json) / [`agent_gate_tools_after.json`](./sample/agent_gate_tools_after.json) |
+| [`examples/formal_stdlib/`](./examples/formal_stdlib) | 1 | 標準ライブラリ・多倍長整数（`BigInt`）・承認消費・生成 Go コードの確認用 | [`formal_stdlib.go`](./sample/formal_stdlib.go) |
+| [`examples/theme_app/`](./examples/theme_app) | 3 | 設定ファイルの変更計画を作る 3 ファイルの入門例 | [`theme_app_plan.json`](./sample/theme_app_plan.json) |
+| [`examples/release_gate/`](./examples/release_gate) | 7 | 2 ファイルをまたぐリリース＆フィーチャーフラグ管理 CLI（日本語ガイド: [`examples/release_gate/README.md`](./examples/release_gate/README.md)） | — |
+| [`examples/dogfood_baseline/`](./examples/dogfood_baseline) | 5 | テスト結果とマニフェスト差分で更新を判定する CLI | — |
+| [`examples/bad_cases/`](./examples/bad_cases) | 1 | 12 種の契約違反と JSON 診断出力の確認用 | [`bad_cases_diag.json`](./sample/bad_cases_diag.json) |
+
+- ブラウザ用 Playground のソースとローカルビルドスクリプト → [`playground/`](./playground)
+
+## 詳細ドキュメント
+
+目的に合わせて 4 つに分けています。
+
+| ドキュメント | 内容 | 対象読者 |
+| :--- | :--- | :--- |
+| [`references/ja/LANGUAGE.md`](./references/ja/LANGUAGE.md) | 言語仕様（型・制約・ファイル I/O スキーマ・手順タグ・外部関数・診断分類） | `.ire` を書く人 |
+| [`references/ja/CLI.md`](./references/ja/CLI.md) | 全 17 サブコマンド・関連バイナリのフラグ・探索上限・終了コード・実行時依存 | ツール・CI で実行する人 |
+| [`references/ja/ARCHITECTURE.md`](./references/ja/ARCHITECTURE.md) | 全体パイプライン、4 層隔離コード生成、純粋性解析、信頼境界とディレクトリ構成 | 設計・監査・保守する人 |
+| [`docs/DEVELOPMENT.md`](./docs/DEVELOPMENT.md) | リポジトリを clone して全バイナリをビルド・テスト・追試する手順と CI / リリース構成 | 開発・検証に参加する人 |
 
 ## 名前の由来
 
 - **Probatio（プロバティオ）**: ラテン語で「検証・証明・吟味」を意味する名詞です。`Proba`（「試せ・証明せよ・承認せよ」の命令形）と `Stipulatio`（古代ローマ法の厳格な要式契約）を掛け合わせる過程で生まれました。
-- **Ire（イレ）**: ラテン語で「行くこと」を意味する動詞 `eo` の不定法で、コンパイル先の **Go** になぞらえたサブネームです。将来ほかの言語へ展開する際も、`Probatio Rubigo`（Rust＝錆）や `Probatio Anguis`（Python＝蛇）のように並べるシリーズ命名を想定しています。
-
-## 同梱サンプルと出力見本
-
-| サンプル | ファイル数 | 内容 | 出力見本（[`sample/`](./sample)） |
-| :--- | ---: | :--- | :--- |
-| [`examples/pure_ledger/`](./examples/pure_ledger) | 1 | 外部ファイル I/O ゼロの純粋計算コア（区間解析・Z3 完全証明・Go ライブラリ / WASM 出力） | [`pure_ledger_prove.json`](./sample/pure_ledger_prove.json) |
-| [`examples/dungeon_escape/`](./examples/dungeon_escape) | 4 | `scoped under` 連動失効・`consumes`・`terminal`・`synthesize` 自動合成・TOML / YAML / JSON レンズ | [`dungeon_escape_synthesize.mmd`](./sample/dungeon_escape_synthesize.mmd) / [`dungeon_escape_witness.mmd`](./sample/dungeon_escape_witness.mmd) |
-| [`examples/agent_gate/`](./examples/agent_gate) | 3 | `agent-tools` による保有タグ連動ツール絞り込み・`proves`・1 回限り承認消費・`.env` + JSON レンズ | [`agent_gate_tools_before.json`](./sample/agent_gate_tools_before.json) / [`agent_gate_tools_after.json`](./sample/agent_gate_tools_after.json) |
-| [`examples/formal_stdlib/`](./examples/formal_stdlib) | 1 | `consumes`・区間解析安全 `int64`・`from error`・`BigInt`・`std/*` 確認用 | [`formal_stdlib.go`](./sample/formal_stdlib.go) |
-| [`examples/theme_app/`](./examples/theme_app) | 3 | ファイル I/O スキーマの最小チュートリアルアプリ | [`theme_app_plan.json`](./sample/theme_app_plan.json) |
-| [`examples/release_gate/`](./examples/release_gate) | 7 | 2 ファイルをまたぐリリース＆フィーチャーフラグ管理 CLI（手順: [`examples/release_gate/README.md`](./examples/release_gate/README.md)） | — |
-| [`examples/dogfood_baseline/`](./examples/dogfood_baseline) | 5 | テスト結果とマニフェスト差分で更新をゲートする CLI | — |
-| [`examples/bad_cases/`](./examples/bad_cases) | 1 | 12 種の契約違反と JSON 診断出力の確認用 | [`bad_cases_diag.json`](./sample/bad_cases_diag.json) |
-
-ブラウザ用 Playground のソースとローカルビルドスクリプトは [`playground/`](./playground) に置いています。
-
-## 詳細ドキュメント
-
-目的に応じて以下のドキュメントに分けています。
-
-| ドキュメント | 内容 | 対象読者 |
-| :--- | :--- | :--- |
-| [`references/ja/LANGUAGE.md`](./references/ja/LANGUAGE.md) | `.ire` の型・制約・`schema`・`flow`・証明タグ・`extern` の仕様 | `.ire` を書く人 |
-| [`references/ja/CLI.md`](./references/ja/CLI.md) | 実行時依存の切り分け、`probatio-ire` 全 17 サブコマンド、`probatio-apply`・`probatio-verify` のフラグと終了コード | ツール・CI で実行する人 |
-| [`references/ja/ARCHITECTURE.md`](./references/ja/ARCHITECTURE.md) | 全体パイプライン、`CoreProgram`、4 層隔離モジュール、`puritycore`、レンズ・トランザクション、信頼境界とディレクトリ構成 | 設計・監査・保守する人 |
-| [`docs/DEVELOPMENT.md`](./docs/DEVELOPMENT.md) | リポジトリを clone して全バイナリのビルド・テスト・ワークフロー追試・CI / リリース構成を確認する手順 | 開発・検証に参加する人 |
+- **Ire（イレ）**: ラテン語で「行くこと」を意味する動詞 `eo` の不定法で、コンパイル先の **Go** にかけたサブネームです。将来ほかの言語へ広げる際も、`Probatio Rubigo`（Rust＝錆）や `Probatio Anguis`（Python＝蛇）のように並べるシリーズ命名を想定しています。
 
 ## LICENSE
 

@@ -22,6 +22,8 @@
 !examples/**/*.yaml
 !examples/**/*.env
 !examples/**/*.md
+!examples/battle_core/go.mod
+!examples/battle_core/main.go
 # .gitignores/github.gitignore
 # GitHub Actions workflows
 !.github/

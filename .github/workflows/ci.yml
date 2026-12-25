@@ -109,7 +109,7 @@ jobs:
           SMOKE_DIR="${RUNNER_TEMP}/probatio-smoke"
           mkdir -p "$SMOKE_DIR"
 
-          for ex in examples/theme_app examples/release_gate examples/dogfood_baseline examples/formal_stdlib examples/pure_ledger examples/dungeon_escape examples/agent_gate; do
+          for ex in examples/theme_app examples/release_gate examples/dogfood_baseline examples/formal_stdlib examples/pure_ledger examples/dungeon_escape examples/agent_gate examples/battle_core; do
             "${BIN_DIR}/probatio-ire" check "$ex"
             "${BIN_DIR}/probatio-ire" prove "$ex"
           done
@@ -117,6 +117,13 @@ jobs:
           "${BIN_DIR}/probatio-ire" emit-go --target lib --package pureledger --module example.com/pureledger --out-dir "${SMOKE_DIR}/pure_lib" examples/pure_ledger
           "${BIN_DIR}/probatio-ire" manifest --format json examples/pure_ledger > "${SMOKE_DIR}/pure_manifest.json"
           "${BIN_DIR}/probatio-verify" --json "${SMOKE_DIR}/pure_lib" "${SMOKE_DIR}/pure_manifest.json"
+
+          mkdir -p "${SMOKE_DIR}/battle_core_app"
+          cp examples/battle_core/go.mod examples/battle_core/main.go examples/battle_core/save.json "${SMOKE_DIR}/battle_core_app/"
+          "${BIN_DIR}/probatio-ire" emit-go --target lib --package battlecore --module example.com/battlecore --out-dir "${SMOKE_DIR}/battle_core_app/gen/battlecore" examples/battle_core
+          "${BIN_DIR}/probatio-ire" manifest --format json examples/battle_core > "${SMOKE_DIR}/battle_manifest.json"
+          "${BIN_DIR}/probatio-verify" --json "${SMOKE_DIR}/battle_core_app/gen/battlecore" "${SMOKE_DIR}/battle_manifest.json"
+          (cd "${SMOKE_DIR}/battle_core_app" && go run .)
 
           for wasm_spec in "examples/pure_ledger:pure_ledger:ProbatioLedger" "examples/dungeon_escape:dungeon_escape:ProbatioDungeon" "examples/agent_gate:agent_gate:ProbatioAgentGate"; do
             IFS=':' read -r ex_dir slug js_ns <<< "$wasm_spec"
@@ -158,7 +165,7 @@ jobs:
           $apply = Join-Path $binDir 'probatio-apply.exe'
           $verify = Join-Path $binDir 'probatio-verify.exe'
 
-          foreach ($ex in @('examples/theme_app', 'examples/release_gate', 'examples/dogfood_baseline', 'examples/formal_stdlib', 'examples/pure_ledger', 'examples/dungeon_escape', 'examples/agent_gate')) {
+          foreach ($ex in @('examples/theme_app', 'examples/release_gate', 'examples/dogfood_baseline', 'examples/formal_stdlib', 'examples/pure_ledger', 'examples/dungeon_escape', 'examples/agent_gate', 'examples/battle_core')) {
             & $ire check $ex
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             & $ire prove $ex
@@ -173,6 +180,25 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $verify --json $pureLib $pureManifest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $battleApp = Join-Path $smokeDir 'battle_core_app'
+          $battleLib = Join-Path $battleApp 'gen\battlecore'
+          $battleManifest = Join-Path $smokeDir 'battle_manifest.json'
+          New-Item -ItemType Directory -Force -Path $battleApp | Out-Null
+          Copy-Item examples/battle_core/go.mod, examples/battle_core/main.go, examples/battle_core/save.json -Destination $battleApp
+          & $ire emit-go --target lib --package battlecore --module example.com/battlecore --out-dir $battleLib examples/battle_core
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $ire manifest --format json examples/battle_core | Out-File -FilePath $battleManifest -Encoding utf8
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $verify --json $battleLib $battleManifest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location $battleApp
+          try {
+            go run .
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
 
           foreach ($spec in @(
             @{ Dir = 'examples/pure_ledger'; Slug = 'pure_ledger'; Ns = 'ProbatioLedger' },
@@ -510,7 +536,7 @@ jobs:
         run: |
           set -euo pipefail
           BIN_DIR="${RUNNER_TEMP}/probatio-bin"
-          for ex in examples/dogfood_baseline examples/formal_stdlib examples/pure_ledger examples/dungeon_escape examples/agent_gate; do
+          for ex in examples/dogfood_baseline examples/formal_stdlib examples/pure_ledger examples/dungeon_escape examples/agent_gate examples/battle_core; do
             echo "=== prove --solver z3 ${ex} (expect PASS=0) ==="
             "${BIN_DIR}/probatio-ire" prove --solver z3 "$ex"
           done

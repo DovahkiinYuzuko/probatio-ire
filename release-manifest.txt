@@ -30,6 +30,10 @@ file examples/agent_gate/article.json
 file examples/agent_gate/main.ire
 file examples/agent_gate/publish.env
 file examples/bad_cases/violations.ire
+file examples/battle_core/go.mod
+file examples/battle_core/main.go
+file examples/battle_core/main.ire
+file examples/battle_core/save.json
 file examples/dogfood_baseline/baseline_policy.json
 file examples/dogfood_baseline/contract.ire
 file examples/dogfood_baseline/diff_report.json

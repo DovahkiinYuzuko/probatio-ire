@@ -1,0 +1,82 @@
+type Atk = int where 1..999
+  accept(1, 180, 999)
+  reject(0, -10, 1000)
+
+type Def = int where 1..999
+  accept(1, 40, 999)
+  reject(0, 1000)
+
+type CritDiv = int where 1..10
+  accept(1, 2, 10)
+  reject(0, -1, 11)
+
+type Hp = int where 0..9999
+  accept(0, 120, 300, 9999)
+  reject(-1, 10000)
+
+type Damage = int where 1..9999
+  accept(1, 320, 9999)
+  reject(0, 10000)
+
+schema Save @ "save.json" {
+  hero_hp: Hp
+  boss_hp: Hp
+  cleared: bool
+}
+
+tag Charged
+tag Victory
+terminal Victory
+
+fn calcDamage(atk: Atk, def: Def, critDiv: CritDiv) -> int {
+  let base = (atk * 2) / critDiv
+  if base > def {
+    return base - def
+  }
+  return 1
+}
+
+fn remainingHp(hp: Hp, dmg: Damage) -> int {
+  if dmg >= hp {
+    return 0
+  }
+  return hp - dmg
+}
+
+flow chargeBurst() -> Result<Unit, Error>
+  read Save.hero_hp
+  produces Charged
+{
+  let hp = Save.hero_hp.get()?
+  if hp <= 0 {
+    return Err(error("hero is down"))
+  }
+  return Ok(unit())
+}
+
+flow finishBoss(atk: Atk, def: Def, critDiv: CritDiv) -> Result<Unit, Error>
+  read Save.boss_hp
+  write Save.boss_hp, Save.cleared
+  consumes Charged
+  produces Victory
+{
+  let bossHp = Save.boss_hp.get()?
+  let dmg = calcDamage(atk, def, critDiv)
+  let nextHp = remainingHp(bossHp, Damage.parse(dmg)?)
+  if nextHp > 0 {
+    return Err(error("boss still standing: ${nextHp} hp left"))
+  }
+  emit Save.boss_hp.set(0)
+  emit Save.cleared.set(true)
+  return Ok(unit())
+}
+
+entry flow main() -> Result<Unit, Error>
+  read Save.hero_hp, Save.boss_hp
+  write Save.boss_hp, Save.cleared
+{
+  chargeBurst()?
+  finishBoss(180, 40, 1)?
+  print("boss defeated! save update staged")
+  return Ok(unit())
+}
