@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"go/build"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -223,10 +222,7 @@ entry flow main() -> Result<Unit, Error>
 		t.Fatal(err)
 	}
 	baseMod, manifestPath := emitExample(t, compiler, srcDir)
-	lockPath := filepath.Join(t.TempDir(), "purity.lock.json")
-	if out, err := exec.Command(compiler, "scan-purity", "--pkg", "unicode/utf8", "--out", lockPath).CombinedOutput(); err != nil {
-		t.Fatalf("scan-purity failed: %v\n%s", err, out)
-	}
+	lockPath := cachedScanPurity(t, compiler, "unicode/utf8")
 
 	// Baseline with emitted PurityCert passes.
 	baseRep := verifyModuleWithOptions(baseMod, manifestPath, lockPath)

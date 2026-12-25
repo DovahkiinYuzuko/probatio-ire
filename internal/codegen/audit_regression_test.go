@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -49,30 +50,7 @@ func buildAndRunModule(t *testing.T, files map[string][]byte, extraFiles map[str
 			t.Fatalf("write %s: %v", dst, err)
 		}
 	}
-	rtSrcDir, err := filepath.Abs(filepath.Join("..", "..", "runtime", "rt"))
-	if err != nil {
-		t.Fatalf("abs runtime/rt: %v", err)
-	}
-	rtEntries, err := os.ReadDir(rtSrcDir)
-	if err != nil {
-		t.Fatalf("readdir runtime/rt: %v", err)
-	}
-	rtDstDir := filepath.Join(tmpDir, "rt")
-	if err := os.MkdirAll(rtDstDir, 0755); err != nil {
-		t.Fatalf("mkdir rt: %v", err)
-	}
-	for _, ent := range rtEntries {
-		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".go") || strings.HasSuffix(ent.Name(), "_test.go") {
-			continue
-		}
-		b, err := os.ReadFile(filepath.Join(rtSrcDir, ent.Name()))
-		if err != nil {
-			t.Fatalf("read rt/%s: %v", ent.Name(), err)
-		}
-		if err := os.WriteFile(filepath.Join(rtDstDir, ent.Name()), b, 0644); err != nil {
-			t.Fatalf("write rt/%s: %v", ent.Name(), err)
-		}
-	}
+	rtStageDir := getSharedCodegenRTDir(t)
 	for rel, content := range extraFiles {
 		dst := filepath.Join(tmpDir, rel)
 		if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
@@ -82,7 +60,8 @@ func buildAndRunModule(t *testing.T, files map[string][]byte, extraFiles map[str
 			t.Fatalf("write %s: %v", dst, err)
 		}
 	}
-	goMod := "module example.com/auditapp\n\ngo 1.27\n"
+	goMod := "module example.com/auditapp\n\ngo 1.27\n\nreplace example.com/auditapp/rt => " +
+		strconv.Quote(filepath.ToSlash(rtStageDir)) + "\n\nrequire example.com/auditapp/rt v0.0.0\n"
 	if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte(goMod), 0644); err != nil {
 		t.Fatalf("write go.mod: %v", err)
 	}

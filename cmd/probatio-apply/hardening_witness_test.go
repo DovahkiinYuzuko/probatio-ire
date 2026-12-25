@@ -344,6 +344,7 @@ func TestOldJSONPolicyDotPathNormRelPathAndHardLink(t *testing.T) {
 }
 
 func TestReplayBinHardeningIsolationSHAArgsOriginAndLimit(t *testing.T) {
+	t.Parallel()
 	// limitedBuffer truncates past maxReplayOutputBytes.
 	lb := limitedBuffer{max: maxReplayOutputBytes}
 	chunk := make([]byte, maxReplayOutputBytes+256)

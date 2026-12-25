@@ -40,8 +40,63 @@ var (
 	exampleCacheMu      sync.Mutex
 	exampleCache        = make(map[string]*cachedExample)
 	exampleCacheSeq     int
+	purityLockCacheMu   sync.Mutex
+	purityLockCache     = make(map[string]*cachedPurityLock)
 	verifySubprocSem    = make(chan struct{}, 4)
 )
+
+type cachedPurityLock struct {
+	once sync.Once
+	data []byte
+	err  error
+}
+
+func cachedScanPurity(t *testing.T, compiler, pkg string) string {
+	t.Helper()
+	key := compiler + "\x00" + pkg
+	purityLockCacheMu.Lock()
+	entry, ok := purityLockCache[key]
+	if !ok {
+		entry = &cachedPurityLock{}
+		purityLockCache[key] = entry
+	}
+	purityLockCacheMu.Unlock()
+
+	entry.once.Do(func() {
+		verifySubprocSem <- struct{}{}
+		defer func() { <-verifySubprocSem }()
+		base := sharedBinDir
+		if base == "" {
+			var err error
+			base, err = os.MkdirTemp("", "probatio-verify-purity-*")
+			if err != nil {
+				entry.err = err
+				return
+			}
+		}
+		safeName := strings.NewReplacer("/", "_", "\\", "_", ":", "_").Replace(pkg)
+		outPath := filepath.Join(base, "purity-"+safeName+".lock.json")
+		cmd := exec.Command(compiler, "scan-purity", "--pkg", pkg, "--out", outPath)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			entry.err = fmt.Errorf("scan-purity %s: %v\n%s", pkg, err, out)
+			return
+		}
+		raw, err := os.ReadFile(outPath)
+		if err != nil {
+			entry.err = fmt.Errorf("read cached purity lock %s: %v", pkg, err)
+			return
+		}
+		entry.data = raw
+	})
+	if entry.err != nil {
+		t.Fatal(entry.err)
+	}
+	dst := filepath.Join(t.TempDir(), strings.NewReplacer("/", "_", "\\", "_").Replace(pkg)+".lock.json")
+	if err := os.WriteFile(dst, entry.data, 0o644); err != nil {
+		t.Fatalf("write copied purity lock %s: %v", pkg, err)
+	}
+	return dst
+}
 
 type cachedExample struct {
 	once          sync.Once

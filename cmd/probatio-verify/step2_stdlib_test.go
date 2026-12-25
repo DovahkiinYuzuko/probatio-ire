@@ -197,11 +197,8 @@ entry flow main() -> Result<Unit, Error> {
 		t.Fatalf("expected INCONCLUSIVE/UNVERIFIED_EFFECT without lockfile, got exit=%d findings=%+v", code0, rep0.Findings)
 	}
 
-	// Scan real GOROOT strconv via CLI.
-	lockPath := filepath.Join(t.TempDir(), "purity.lock.json")
-	if out, err := exec.Command(compiler, "scan-purity", "--pkg", "unicode/utf8", "--out", lockPath).CombinedOutput(); err != nil {
-		t.Fatalf("scan-purity failed: %v\n%s", err, out)
-	}
+	// Scan real GOROOT unicode/utf8 via cached CLI invocation.
+	lockPath := cachedScanPurity(t, compiler, "unicode/utf8")
 
 	// With valid lockfile -> PASS + recorded in proof_summary.proved.
 	repOK := verifyModuleWithOptions(modDir, manifestPath, lockPath)
@@ -267,10 +264,7 @@ entry flow main() -> Result<Unit, Error> {
 		t.Fatal(err)
 	}
 	scMod, scManifest := emitExample(t, compiler, scDir)
-	scLock := filepath.Join(t.TempDir(), "strconv.lock.json")
-	if out, err := exec.Command(compiler, "scan-purity", "--pkg", "strconv", "--out", scLock).CombinedOutput(); err != nil {
-		t.Fatalf("scan-purity strconv failed: %v\n%s", err, out)
-	}
+	scLock := cachedScanPurity(t, compiler, "strconv")
 	repSC := verifyModuleWithOptions(scMod, scManifest, scLock)
 	if repSC.Verdict != "FAIL" || !hasFinding(repSC, "FAIL", "PURITY_LOCK_REJECTED") {
 		t.Fatalf("expected FAIL/PURITY_LOCK_REJECTED for strconv under strict transitive init, got verdict=%s findings=%+v", repSC.Verdict, repSC.Findings)

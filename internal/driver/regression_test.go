@@ -15,6 +15,7 @@ import (
 func TestRegressionsSoundnessAndCodegen(t *testing.T) {
 	t.Parallel()
 	t.Run("quoted_union_literal_no_injection", func(t *testing.T) {
+		t.Parallel()
 		work := t.TempDir()
 		rceSrc := `
 type Inject = "\", v) + func() string { fmt.Println(\"PWNED\"); return \"x\" }()) //"
@@ -44,6 +45,7 @@ entry flow main() {
 	})
 
 	t.Run("float64_nan_rejected", func(t *testing.T) {
+		t.Parallel()
 		work := t.TempDir()
 		nanSrc := `
 type Ratio = float64 where 0.0..1.0
@@ -68,6 +70,7 @@ entry flow main() {
 	})
 
 	t.Run("break_inside_match_exits_loop", func(t *testing.T) {
+		t.Parallel()
 		work := t.TempDir()
 		brkSrc := `
 type Theme = "light" | "dark"
@@ -168,6 +171,7 @@ entry flow main() -> Result<Unit, Error> {
 }
 `
 	t.Run("shadowing_narrowing_tags_and_structs", func(t *testing.T) {
+		t.Parallel()
 		work := t.TempDir()
 		comboFile := filepath.Join(work, "combo.ire")
 		comboBin := filepath.Join(work, exeName("combo"))
@@ -204,6 +208,7 @@ entry flow main() -> Result<Unit, Error> {
 	})
 
 	t.Run("optional_read_broken_json_returns_err", func(t *testing.T) {
+		t.Parallel()
 		work := t.TempDir()
 		badFile := filepath.Join(work, "missing required field.json")
 		_ = os.WriteFile(badFile, []byte("{BROKEN"), 0644)

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -364,60 +363,12 @@ func TestLoadProofLockLegacyWithoutSolverMetadata(t *testing.T) {
 	}
 }
 
-func buildMockExecutable(t *testing.T, dir, name, mainSrc string) string {
-	t.Helper()
-	if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(name), ".exe") {
-		name += ".exe"
-	}
-	outPath := filepath.Join(dir, name)
-	srcPath := filepath.Join(t.TempDir(), "main.go")
-	if err := os.WriteFile(srcPath, []byte(mainSrc), 0644); err != nil {
-		t.Fatal(err)
-	}
-	goExe := "go"
-	if runtime.GOOS == "windows" {
-		goExe = "go.exe"
-	}
-	goBin := filepath.Join(runtime.GOROOT(), "bin", goExe)
-	if _, err := os.Stat(goBin); err != nil {
-		goBin = "go"
-	}
-	cmd := exec.Command(goBin, "build", "-o", outPath, srcPath)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build mock solver %s failed: %v\n%s", name, err, string(out))
-	}
-	return outPath
-}
-
 func TestIncrementalSolverParityRestartParallelAndTimeout(t *testing.T) {
 	z3 := requireZ3(t)
 	tmp := t.TempDir()
 
 	// Unrecognized basename delegates to real z3 via the one-shot path for exact parity checks.
-	oneShotWrapper := buildMockExecutable(t, tmp, "oneshot-solver", fmt.Sprintf(`package main
-
-import (
-	"errors"
-	"fmt"
-	"os"
-	"os/exec"
-)
-
-func main() {
-	cmd := exec.Command(%q, os.Args[1:]...)
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			os.Exit(ee.ExitCode())
-		}
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-}
-`, z3))
+	oneShotWrapper := installLinkedMockSolver(t, tmp, "oneshot-wrapper", "oneshot-solver", map[string]string{"z3": z3})
 
 	src := `
 fn safe_multi(a: int, b: int) -> int {
@@ -448,7 +399,7 @@ fn mixed_multi(a: int, b: int) -> int {
 		if len(u.VCs) < 3 {
 			t.Fatalf("expected >=3 VCs in %s, got %d", fn, len(u.VCs))
 		}
-		incRes := CheckUnit(context.Background(), z3, u)
+		incRes := CheckUnit(testZ3Context(t), z3, u)
 		oneRes := CheckUnit(context.Background(), oneShotWrapper, u)
 		if incRes.Status != oneRes.Status || len(incRes.Results) != len(oneRes.Results) {
 			t.Fatalf("%s status mismatch: incremental=%+v oneshot=%+v", fn, incRes, oneRes)
@@ -466,51 +417,7 @@ fn mixed_multi(a: int, b: int) -> int {
 
 	// Incremental reuse + crash recovery: script named `z3` handles VC1=unsat, exits on VC2, restarts for VC3=unsat.
 	countFile := filepath.Join(tmp, "spawns.log")
-	crashZ3 := buildMockExecutable(t, tmp, "z3", fmt.Sprintf(`package main
-
-import (
-	"bufio"
-	"fmt"
-	"os"
-	"strings"
-)
-
-func main() {
-	if len(os.Args) > 1 && os.Args[1] == "--version" {
-		fmt.Println("Z3 fake crash")
-		return
-	}
-	countFile := %q
-	f, err := os.OpenFile(countFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
-	if err != nil {
-		os.Exit(2)
-	}
-	_, _ = f.WriteString("spawn\n")
-	_ = f.Close()
-	raw, err := os.ReadFile(countFile)
-	if err != nil {
-		os.Exit(2)
-	}
-	n := len(strings.Split(strings.TrimSpace(string(raw)), "\n"))
-	checks := 0
-	sc := bufio.NewScanner(os.Stdin)
-	for sc.Scan() {
-		line := sc.Text()
-		if line == "(check-sat)" {
-			checks++
-			if n == 1 && checks == 1 {
-				fmt.Println("unsat")
-			} else if n == 1 && checks == 2 {
-				os.Exit(1)
-			} else {
-				fmt.Println("unsat")
-			}
-		} else if line == "(exit)" {
-			return
-		}
-	}
-}
-`, countFile))
+	crashZ3 := installLinkedMockSolver(t, tmp, "crash-z3", "z3", map[string]string{"log": countFile})
 	synthUnit := &FuncUnit{
 		Name:      "restart_fn",
 		Supported: true,
@@ -538,19 +445,7 @@ func main() {
 	}
 
 	// Unrecognized mock binary uses one-shot path cleanly without hanging.
-	mockBin := buildMockExecutable(t, tmp, "mock-oneshot", `package main
-
-import (
-	"fmt"
-	"io"
-	"os"
-)
-
-func main() {
-	_, _ = io.Copy(io.Discard, os.Stdin)
-	fmt.Println("unsat")
-}
-`)
+	mockBin := installLinkedMockSolver(t, tmp, "mock-oneshot", "mock-oneshot", nil)
 	mockRes := CheckUnit(context.Background(), mockBin, synthUnit)
 	if mockRes.Status != "PROVED" || len(mockRes.Results) != 3 {
 		t.Fatalf("expected mock one-shot PROVED, got %+v", mockRes)
@@ -600,27 +495,7 @@ func main() {
 		t.Fatal(err)
 	}
 	pidFile := filepath.Join(tmp, "hang.pid")
-	hangZ3 := buildMockExecutable(t, hangDir, "z3", fmt.Sprintf(`package main
-
-import (
-	"fmt"
-	"os"
-	"strconv"
-	"time"
-)
-
-func main() {
-	if len(os.Args) > 1 && os.Args[1] == "--version" {
-		fmt.Println("Z3 fake hang")
-		return
-	}
-	pidFile := %q
-	tmpFile := pidFile + ".tmp"
-	_ = os.WriteFile(tmpFile, []byte(strconv.Itoa(os.Getpid())+"\n"), 0644)
-	_ = os.Rename(tmpFile, pidFile)
-	time.Sleep(30 * time.Second)
-}
-`, pidFile))
+	hangZ3 := installLinkedMockSolver(t, hangDir, "hang-z3", "z3", map[string]string{"pid": pidFile})
 	hangTimeout := 150 * time.Millisecond
 	hangMaxElapsed := 3 * time.Second
 	if runtime.GOOS == "windows" {
@@ -1111,7 +986,7 @@ flow check() -> Result<Unit, Error>
 					t.Fatalf("logic mismatch: got %q, want %q", u.Logic, tc.wantLogic)
 				}
 			}
-			got := CheckTagProofs(context.Background(), cp, z3)
+			got := CheckTagProofs(testZ3Context(t), cp, z3)
 			if len(got) != 1 {
 				t.Fatalf("expected 1 tag proof result, got %+v", got)
 			}
@@ -1176,7 +1051,7 @@ flow f() -> Result<Unit, Error>
 		{Kind: "min_len", MinInt: 3},
 		{Kind: "max_len", MaxInt: 5},
 	}
-	mmRes := CheckTagProofs(context.Background(), cpMinMax, z3)
+	mmRes := CheckTagProofs(testZ3Context(t), cpMinMax, z3)
 	if len(mmRes) != 1 || mmRes[0].Status != "PROVED" {
 		t.Fatalf("expected min_len/max_len PROVED, got %+v", mmRes)
 	}
@@ -1198,7 +1073,7 @@ flow f() -> Result<Unit, Error>
 		{Kind: "min_len", MinInt: 3},
 		{Kind: "max_len", MaxInt: 5},
 	}
-	mmFailRes := CheckTagProofs(context.Background(), cpMinMaxFail, z3)
+	mmFailRes := CheckTagProofs(testZ3Context(t), cpMinMaxFail, z3)
 	if len(mmFailRes) != 1 || mmFailRes[0].Status != "COUNTEREXAMPLE" {
 		t.Fatalf("expected min_len/max_len COUNTEREXAMPLE, got %+v", mmFailRes)
 	}
@@ -1397,44 +1272,11 @@ func TestSolverSpecDetectionAndBoundedWorkerPool(t *testing.T) {
 	if err := os.WriteFile(maxFile, []byte("0\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	slowMock := buildMockExecutable(t, tmp, "slow-mock", fmt.Sprintf(`package main
-
-import (
-	"fmt"
-	"io"
-	"os"
-	"path/filepath"
-	"strconv"
-	"strings"
-	"time"
-)
-
-func main() {
-	if len(os.Args) > 1 && os.Args[1] == "--version" {
-		return
-	}
-	_, _ = io.Copy(io.Discard, os.Stdin)
-	activeDir := %q
-	maxFile := %q
-	lockDir := %q
-	me := filepath.Join(activeDir, strconv.Itoa(os.Getpid()))
-	_ = os.WriteFile(me, nil, 0644)
-	for os.Mkdir(lockDir, 0755) != nil {
-		time.Sleep(time.Millisecond)
-	}
-	entries, _ := os.ReadDir(activeDir)
-	cur := len(entries)
-	prevRaw, _ := os.ReadFile(maxFile)
-	prev, _ := strconv.Atoi(strings.TrimSpace(string(prevRaw)))
-	if cur > prev {
-		_ = os.WriteFile(maxFile, []byte(strconv.Itoa(cur)+"\n"), 0644)
-	}
-	_ = os.Remove(lockDir)
-	time.Sleep(80 * time.Millisecond)
-	_ = os.Remove(me)
-	fmt.Println("unsat")
-}
-`, activeDir, maxFile, lockDir))
+	slowMock := installLinkedMockSolver(t, tmp, "slow-mock", "slow-mock", map[string]string{
+		"active": activeDir,
+		"max":    maxFile,
+		"lock":   lockDir,
+	})
 	prev := runtime.GOMAXPROCS(2)
 	defer runtime.GOMAXPROCS(prev)
 

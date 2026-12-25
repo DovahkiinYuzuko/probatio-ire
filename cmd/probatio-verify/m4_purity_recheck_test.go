@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -43,10 +42,7 @@ entry flow main() -> Result<Unit, Error> {
 	}
 	randMod, randManifest := emitExample(t, compiler, randSrcDir)
 
-	randLock := filepath.Join(t.TempDir(), "rand.lock.json")
-	if out, err := exec.Command(compiler, "scan-purity", "--pkg", "math/rand", "--out", randLock).CombinedOutput(); err != nil {
-		t.Fatalf("scan-purity math/rand failed: %v\n%s", err, out)
-	}
+	randLock := cachedScanPurity(t, compiler, "math/rand")
 	rawRand, err := os.ReadFile(randLock)
 	if err != nil {
 		t.Fatal(err)
@@ -97,10 +93,7 @@ entry flow main() -> Result<Unit, Error> {
 		t.Fatal(err)
 	}
 	scMod, scManifest := emitExample(t, compiler, scSrcDir)
-	scLock := filepath.Join(t.TempDir(), "strconv.lock.json")
-	if out, err := exec.Command(compiler, "scan-purity", "--pkg", "strconv", "--out", scLock).CombinedOutput(); err != nil {
-		t.Fatalf("scan-purity strconv failed: %v\n%s", err, out)
-	}
+	scLock := cachedScanPurity(t, compiler, "strconv")
 	rawSC, err := os.ReadFile(scLock)
 	if err != nil {
 		t.Fatal(err)
@@ -124,10 +117,7 @@ entry flow main() -> Result<Unit, Error> {
 		t.Fatal(err)
 	}
 	utfMod, utfManifest := emitExample(t, compiler, utfSrcDir)
-	utfLock := filepath.Join(t.TempDir(), "utf8.lock.json")
-	if out, err := exec.Command(compiler, "scan-purity", "--pkg", "unicode/utf8", "--out", utfLock).CombinedOutput(); err != nil {
-		t.Fatalf("scan-purity unicode/utf8 failed: %v\n%s", err, out)
-	}
+	utfLock := cachedScanPurity(t, compiler, "unicode/utf8")
 	if rep := verifyModuleWithOptions(utfMod, utfManifest, utfLock); rep.Verdict != "PASS" {
 		t.Fatalf("expected PASS for authentic unicode/utf8 lockfile, got verdict=%s findings=%+v", rep.Verdict, rep.Findings)
 	}

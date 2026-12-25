@@ -10,6 +10,7 @@ import (
 
 	"probatio-ire/internal/driver"
 	"probatio-ire/internal/manifest"
+	"probatio-ire/internal/testutil"
 )
 
 func TestDogfoodBaselineEndToEnd(t *testing.T) {
@@ -23,15 +24,8 @@ func TestDogfoodBaselineEndToEnd(t *testing.T) {
 	if ds := driver.Build(exampleDir, gateBin); len(ds) > 0 {
 		t.Fatalf("build dogfood_baseline: %v", ds)
 	}
-	applyBin := filepath.Join(tmp, exeName("probatio-apply"))
-	verifyBin := filepath.Join(tmp, exeName("probatio-verify"))
-	for _, pair := range [][2]string{{applyBin, "./cmd/probatio-apply"}, {verifyBin, "./cmd/probatio-verify"}} {
-		cmd := exec.Command("go", "build", "-o", pair[0], pair[1])
-		cmd.Dir = root
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("build %s: %v\n%s", pair[1], err, out)
-		}
-	}
+	applyBin := testutil.ToolBinary(t, "probatio-apply")
+	verifyBin := testutil.ToolBinary(t, "probatio-verify")
 
 	// Verify emitted isolated module passes probatio-verify with exit 0.
 	modDir := filepath.Join(tmp, "emitted")
