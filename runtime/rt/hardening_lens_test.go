@@ -702,7 +702,9 @@ func TestDeepCloneTagKeyAndJSONRawHardening(t *testing.T) {
 		t.Fatal("CanonicalTagKey mismatch for map[string][]byte")
 	}
 	var typedNil *nilTagKeyStruct
-	_ = CanonicalTagKey(typedNil) // must not panic
+	withPreGrownStack(func() {
+		_ = CanonicalTagKey(typedNil) // must not panic
+	})
 
 	// JsonNode.SetPath failure leaves ancestor clean & unchanged.
 	doc, err := ParseStrictJSON([]byte(`{"a":{"leaf":1}}`))

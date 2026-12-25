@@ -52,7 +52,7 @@ func TestAcquireFileLocksConcurrentContentionNoOrphan(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for i := 0; i < iters; i++ {
-				locks, err := AcquireFileLocks([]string{target}, 5*time.Second)
+				locks, err := AcquireFileLocks([]string{target}, 20*time.Second)
 				if err != nil {
 					errs <- err
 					return

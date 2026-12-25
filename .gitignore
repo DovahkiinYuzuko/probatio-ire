@@ -37,12 +37,22 @@
 !formal/lean/Probatio/**/
 !formal/lean/Probatio/**/*.lean
 # .gitignores/github.gitignore
-# GitHub Actions workflows
+# GitHub Actions workflows, composite actions, and CI scripts
 !.github/
 !.github/workflows/
 !.github/workflows/ci.yml
+!.github/workflows/lean-paranoid.yml
 !.github/workflows/pages.yml
 !.github/workflows/release.yml
+!.github/actions/
+!.github/actions/setup-go-cached/
+!.github/actions/setup-go-cached/action.yml
+!.github/actions/setup-lean/
+!.github/actions/setup-lean/action.yml
+!.github/scripts/
+!.github/scripts/smoke_examples.py
+!.github/scripts/verify_installer.py
+!.github/scripts/verify_lean_guards.py
 # .gitignores/internal.gitignore
 # Compiler and verifier internal packages
 !internal/

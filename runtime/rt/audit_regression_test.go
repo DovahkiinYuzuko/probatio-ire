@@ -636,8 +636,10 @@ func TestAuditP5SafeCallTagKeyAndReadNodeClone(t *testing.T) {
 	}
 
 	// Non-nil pointer deref panic, arbitrary panic on typed-nil, and bounds panic must propagate.
-	assertPanics(t, "non-nil ptr nil deref", func() {
-		_ = CanonicalTagKey(&nonNilDerefKeyer{})
+	withPreGrownStack(func() {
+		assertPanics(t, "non-nil ptr nil deref", func() {
+			_ = CanonicalTagKey(&nonNilDerefKeyer{})
+		})
 	})
 	assertPanics(t, "typed-nil string panic", func() {
 		var p *stringPanicNilKeyer

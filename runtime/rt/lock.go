@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	mathrand "math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -221,6 +222,14 @@ func randomHex(nBytes int) (string, error) {
 	return hex.EncodeToString(buf), nil
 }
 
+func jitteredBackoff(d time.Duration) time.Duration {
+	if d <= 2*time.Millisecond {
+		return d
+	}
+	half := d / 2
+	return half + time.Duration(mathrand.Int64N(int64(half)+1))
+}
+
 func acquireSingleLock(lockPath string, deadline time.Time, ttl time.Duration) (heldLock, error) {
 	token, err := randomHex(12)
 	if err != nil {
@@ -267,7 +276,7 @@ func acquireSingleLock(lockPath string, deadline time.Time, ttl time.Duration) (
 						if statErr != nil {
 							permRetries++
 						}
-						wait := backoff
+						wait := jitteredBackoff(backoff)
 						if statErr != nil && wait > 5*time.Millisecond {
 							wait = 5 * time.Millisecond
 						}
@@ -298,7 +307,7 @@ func acquireSingleLock(lockPath string, deadline time.Time, ttl time.Duration) (
 		if rem <= 0 {
 			return heldLock{}, fmt.Errorf("acquire lock %s: timed out waiting for existing lock", lockPath)
 		}
-		wait := backoff
+		wait := jitteredBackoff(backoff)
 		if wait > rem {
 			wait = rem
 		}

@@ -1,0 +1,41 @@
+name: Lean Paranoid Verification
+
+on:
+  push:
+    branches: [banana]
+  schedule:
+    # Weekly audit every Sunday 18:00 UTC (Monday 03:00 JST)
+    - cron: '0 18 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lean-paranoid-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lean-paranoid:
+    name: Lean 4 multi-kernel paranoid check (ProbatioCore)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Lean 4 toolchain and bubblewrap
+        uses: ./.github/actions/setup-lean
+
+      - name: Check forbidden Lean syntax
+        run: python3 .github/scripts/verify_lean_guards.py syntax
+
+      - name: Build ProbatioCore
+        working-directory: formal/lean
+        run: lake build ProbatioCore
+
+      - name: Verify ProbatioCore modules use only standard 3 axioms
+        run: python3 .github/scripts/verify_lean_guards.py axioms
+
+      - name: Run lake check --paranoid on isolated ProbatioCore target
+        run: python3 .github/scripts/verify_lean_guards.py lake-check --paranoid

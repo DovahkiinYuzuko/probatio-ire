@@ -1,0 +1,57 @@
+name: Set up pinned Lean 4 toolchain and bubblewrap
+description: Install bubblewrap, restore elan/Lake cache, and configure the pinned Lean toolchain from formal/lean/lean-toolchain.
+
+outputs:
+  toolchain:
+    description: Lean toolchain read from formal/lean/lean-toolchain
+    value: ${{ steps.lean-tc.outputs.toolchain }}
+
+runs:
+  using: composite
+  steps:
+    - name: Read Lean toolchain from formal/lean/lean-toolchain
+      id: lean-tc
+      shell: bash
+      run: |
+        set -euo pipefail
+        tc="$(tr -d '[:space:]' < formal/lean/lean-toolchain)"
+        [ -n "$tc" ] || { echo "ERROR: formal/lean/lean-toolchain is empty" >&2; exit 1; }
+        echo "toolchain=${tc}" >> "$GITHUB_OUTPUT"
+        echo "Using Lean toolchain: ${tc}"
+
+    - name: Install bubblewrap for lake check sandbox
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends bubblewrap
+        which bwrap
+
+    - name: Cache elan toolchains and Lake build cache
+      uses: actions/cache@v6
+      with:
+        path: |
+          ~/.elan
+          formal/lean/.lake
+        key: lean-${{ runner.os }}-${{ runner.arch }}-${{ steps.lean-tc.outputs.toolchain }}-${{ hashFiles('formal/lean/lakefile.toml', 'formal/lean/lake-manifest.json', 'formal/lean/Probatio.lean', 'formal/lean/ProbatioLeanKernel.lean', 'formal/lean/Probatio/**/*.lean') }}
+        restore-keys: |
+          lean-${{ runner.os }}-${{ runner.arch }}-${{ steps.lean-tc.outputs.toolchain }}-
+
+    - name: Install elan and pinned Lean toolchain
+      shell: bash
+      env:
+        LEAN_TOOLCHAIN: ${{ steps.lean-tc.outputs.toolchain }}
+      run: |
+        set -euo pipefail
+        if [ ! -x "$HOME/.elan/bin/elan" ]; then
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          curl -sSfL "https://github.com/leanprover/elan/releases/download/v4.5.0/elan-x86_64-unknown-linux-gnu.tar.gz" -o "$tmp/elan.tar.gz"
+          echo "797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4  $tmp/elan.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp/elan.tar.gz" -C "$tmp"
+          "$tmp/elan-init" -y --default-toolchain none --no-modify-path
+        fi
+        echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+        "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
+        (cd formal/lean && "$HOME/.elan/bin/elan" override set "$LEAN_TOOLCHAIN")
+        (cd formal/lean && "$HOME/.elan/bin/lean" --version && "$HOME/.elan/bin/lake" --version)
