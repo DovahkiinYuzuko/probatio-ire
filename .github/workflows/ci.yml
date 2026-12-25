@@ -654,7 +654,7 @@ jobs:
           path: |
             ~/.elan
             formal/lean/.lake
-          key: lean-${{ runner.os }}-${{ runner.arch }}-${{ steps.lean-tc.outputs.toolchain }}-${{ hashFiles('formal/lean/lakefile.toml', 'formal/lean/lake-manifest.json', 'formal/lean/Probatio.lean', 'formal/lean/Probatio/**/*.lean') }}
+          key: lean-${{ runner.os }}-${{ runner.arch }}-${{ steps.lean-tc.outputs.toolchain }}-${{ hashFiles('formal/lean/lakefile.toml', 'formal/lean/lake-manifest.json', 'formal/lean/Probatio.lean', 'formal/lean/ProbatioLeanKernel.lean', 'formal/lean/Probatio/**/*.lean') }}
           restore-keys: |
             lean-${{ runner.os }}-${{ runner.arch }}-${{ steps.lean-tc.outputs.toolchain }}-
 
@@ -763,11 +763,11 @@ jobs:
           print(f"OK: checked {checked} .lean file(s); no forbidden constructs found")
           PY
 
-      - name: Build formal/lean
+      - name: Build formal/lean and probatio-lean-kernel
         working-directory: formal/lean
-        run: lake build
+        run: lake build Probatio ProbatioCore probatio-lean-kernel
 
-      - name: Verify PreludeCore and CoreBVSoundness use only standard 3 axioms
+      - name: Verify ProbatioCore modules use only standard 3 axioms
         working-directory: formal/lean
         shell: bash
         run: |
@@ -865,6 +865,8 @@ jobs:
           targets = [
               ("Probatio.PreludeCore", pathlib.Path("Probatio/PreludeCore.lean")),
               ("Probatio.CoreBVSoundness", pathlib.Path("Probatio/CoreBVSoundness.lean")),
+              ("Probatio.IntervalSoundness", pathlib.Path("Probatio/IntervalSoundness.lean")),
+              ("Probatio.DBMSoundness", pathlib.Path("Probatio/DBMSoundness.lean")),
           ]
           allowed = {"propext", "Classical.choice", "Quot.sound"}
           deps_re = re.compile(r"^'([^']+)'\s+depends on axioms:\s*\[([^\]]*)\]", re.M)
@@ -902,7 +904,7 @@ jobs:
                   sys.exit(1)
               total += len(theorems)
               print(f"OK: {mod}: verified {len(theorems)} public theorem(s) (skipped {skipped} private; checked by lake check --paranoid)")
-          print(f"OK: verified {total} theorem(s) across PreludeCore and CoreBVSoundness use only standard 3 axioms")
+          print(f"OK: verified {total} theorem(s) across ProbatioCore modules use only standard 3 axioms")
           PY
 
       - name: Run lake check --paranoid on pure-kernel CoreBVSoundness target
@@ -916,13 +918,15 @@ jobs:
           cp formal/lean/lake-manifest.json "$CORE_DIR/"
           cp formal/lean/Probatio/PreludeCore.lean "$CORE_DIR/Probatio/"
           cp formal/lean/Probatio/CoreBVSoundness.lean "$CORE_DIR/Probatio/"
+          cp formal/lean/Probatio/IntervalSoundness.lean "$CORE_DIR/Probatio/"
+          cp formal/lean/Probatio/DBMSoundness.lean "$CORE_DIR/Probatio/"
           cat > "$CORE_DIR/lakefile.toml" <<'EOF'
           name = "probatio_core_check"
           defaultTargets = ["ProbatioCore"]
 
           [[lean_lib]]
           name = "ProbatioCore"
-          roots = ["Probatio.PreludeCore", "Probatio.CoreBVSoundness"]
+          roots = ["Probatio.PreludeCore", "Probatio.CoreBVSoundness", "Probatio.IntervalSoundness", "Probatio.DBMSoundness"]
           EOF
           (cd "$CORE_DIR" && lake build ProbatioCore && lake check --paranoid --json | tee "${RUNNER_TEMP}/lake-check-core.json")
           {
@@ -952,7 +956,11 @@ jobs:
           cat "${RUNNER_TEMP}/lake-check-full.json"
           exit "$ec"
 
-      - name: Run Go Lean integration tests (required)
+      - name: Run Go Lean integration, DRT, and ArithCert E2E tests (required)
         env:
           PROBATIO_REQUIRE_LEAN: "1"
-        run: go test -v -count=1 ./internal/smt -run "TestLeanBV|TestParseAndValidateLeanAxioms|TestRenderLeanBVFile|TestFormalLeanContainsNoSorryAdmitOrAxiom"
+        run: |
+          go test -v -count=1 ./internal/smt -run "TestLeanBV|TestParseAndValidateLeanAxioms|TestRenderLeanBVFile|TestFormalLeanContainsNoSorryAdmitOrAxiom"
+          go test -v -count=1 ./internal/interval -run "TestIntervalLeanDRT"
+          go test -v -count=1 ./internal/checker -run "TestDBMLeanDRT"
+          go test -v -count=1 ./cmd/probatio-verify -run "TestArithCertEndToEndAndTampering"

@@ -180,6 +180,7 @@ type CheckedProgram struct {
 	DeclSymID              map[any]int
 	AssignSymID            map[*ast.AssignStmt]int
 	Core                   *CoreProgram
+	arithCertFuncs         map[string]*ArithCertFunc
 }
 
 func unionStrings(a, b []string) []string {

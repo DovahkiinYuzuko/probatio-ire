@@ -294,6 +294,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	asJSON := false
 	purityLockPath := ""
 	waiversPath := ""
+	arithCertPath := ""
+	leanKernelPath := ""
 	var pos []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -329,6 +331,34 @@ func run(args []string, stdout, stderr io.Writer) int {
 			waiversPath = strings.TrimPrefix(a, "--waivers=")
 			continue
 		}
+		if a == "--arith-cert" {
+			if i+1 >= len(args) {
+				fmt.Fprintln(stderr, "probatio-verify: missing path for --arith-cert")
+				printUsage(stderr)
+				return exitUsage
+			}
+			i++
+			arithCertPath = args[i]
+			continue
+		}
+		if strings.HasPrefix(a, "--arith-cert=") {
+			arithCertPath = strings.TrimPrefix(a, "--arith-cert=")
+			continue
+		}
+		if a == "--lean-kernel" {
+			if i+1 >= len(args) {
+				fmt.Fprintln(stderr, "probatio-verify: missing path for --lean-kernel")
+				printUsage(stderr)
+				return exitUsage
+			}
+			i++
+			leanKernelPath = args[i]
+			continue
+		}
+		if strings.HasPrefix(a, "--lean-kernel=") {
+			leanKernelPath = strings.TrimPrefix(a, "--lean-kernel=")
+			continue
+		}
 		if a == "-h" || a == "--help" {
 			printUsage(stdout)
 			return exitPass
@@ -356,7 +386,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 
-	rep := verifyModuleWithConfig(modDir, manifestPath, purityLockPath, waiversPath)
+	if leanKernelPath != "" && arithCertPath == "" {
+		fmt.Fprintln(stderr, "probatio-verify: --lean-kernel requires --arith-cert")
+		printUsage(stderr)
+		return exitUsage
+	}
+
+	rep := verifyModuleWithFullConfig(modDir, manifestPath, purityLockPath, waiversPath, arithCertPath, leanKernelPath)
 	code := exitPass
 	switch rep.Verdict {
 	case "FAIL":
@@ -386,7 +422,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprintln(w, "usage: probatio-verify [--json] [--purity-lock <file>] [--waivers <file>] <module-dir> <manifest.json>")
+	fmt.Fprintln(w, "usage: probatio-verify [--json] [--purity-lock <file>] [--waivers <file>] [--arith-cert <file> [--lean-kernel <file>]] <module-dir> <manifest.json>")
 	fmt.Fprintln(w, "exit codes: 0=PASS, 1=FAIL, 2=INCONCLUSIVE, 3=USAGE")
 }
 
@@ -408,6 +444,9 @@ type verifier struct {
 	modPath             string
 	wasmTarget          bool
 	manifest            *manifestDoc
+	manifestPath        string
+	arithCertPath       string
+	leanKernelPath      string
 	fset                *token.FileSet
 	pkgs                map[string]*checkedPkg
 	imp                 *verifyImporter
@@ -501,14 +540,21 @@ func verifyModuleWithOptions(modDir, manifestPath, purityLockPath string) report
 }
 
 func verifyModuleWithConfig(modDir, manifestPath, purityLockPath, waiversPath string) report {
+	return verifyModuleWithFullConfig(modDir, manifestPath, purityLockPath, waiversPath, "", "")
+}
+
+func verifyModuleWithFullConfig(modDir, manifestPath, purityLockPath, waiversPath, arithCertPath, leanKernelPath string) report {
 	absMod, err := filepath.Abs(modDir)
 	if err != nil {
 		absMod = modDir
 	}
 	v := &verifier{
-		modDir: absMod,
-		fset:   token.NewFileSet(),
-		pkgs:   make(map[string]*checkedPkg),
+		modDir:         absMod,
+		manifestPath:   manifestPath,
+		arithCertPath:  arithCertPath,
+		leanKernelPath: leanKernelPath,
+		fset:           token.NewFileSet(),
+		pkgs:           make(map[string]*checkedPkg),
 	}
 
 	doc, err := loadManifestStrict(manifestPath)

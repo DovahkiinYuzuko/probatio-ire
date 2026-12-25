@@ -448,6 +448,7 @@ type ivAnalyzer struct {
 	opStatus        map[ast.Expr]interval.OpStatus
 	opMeta          map[ast.Expr]ArithCheckRecord
 	coreOpStmts     map[ast.Expr][]*CoreStmt
+	loopHeads       map[*CoreStmt]*ivEnv
 	loops           []*loopCtx
 }
 
@@ -474,7 +475,9 @@ func runIntervalAnalysis(cp *CheckedProgram, diags *[]diag.Diagnostic) {
 		opStatus:    make(map[ast.Expr]interval.OpStatus),
 		opMeta:      make(map[ast.Expr]ArithCheckRecord),
 		coreOpStmts: make(map[ast.Expr][]*CoreStmt),
+		loopHeads:   make(map[*CoreStmt]*ivEnv),
 	}
+	cp.arithCertFuncs = make(map[string]*ArithCertFunc)
 	a.baseThresholds = a.collectBaseThresholds()
 	for _, name := range cp.Core.FuncOrder {
 		cf := cp.Core.Funcs[name]
@@ -496,9 +499,11 @@ func runIntervalAnalysis(cp *CheckedProgram, diags *[]diag.Diagnostic) {
 				a.declBounds[p.SymID] = iv
 			}
 		}
+		entrySnapshot := env.clone()
 		a.recording = true
 		a.loops = nil
 		_ = a.execCoreBlock(cf.Body, env)
+		cp.arithCertFuncs[name] = a.buildFuncArithCert(cf, entrySnapshot, a.loopHeads)
 	}
 	records := make([]ArithCheckRecord, 0, len(a.opStatus))
 	for expr, st := range a.opStatus {
@@ -1123,6 +1128,9 @@ func (a *ivAnalyzer) execCoreWhile(w *CoreStmt, entry *ivEnv) *ivEnv {
 			a.invalidateSym(head, sid)
 		}
 	}
+	if savedRec && a.loopHeads != nil {
+		a.loopHeads[w] = head.clone()
+	}
 
 	// Recording pass using sound post-fixpoint head invariant.
 	a.recording = savedRec
@@ -1192,6 +1200,9 @@ func (a *ivAnalyzer) execCoreForIn(f *CoreStmt, entry *ivEnv) *ivEnv {
 	}
 	if !converged {
 		head = a.topAllAssignedCore(f.Body, head)
+	}
+	if savedRec && a.loopHeads != nil {
+		a.loopHeads[f] = head.clone()
 	}
 
 	a.recording = savedRec

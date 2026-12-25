@@ -144,6 +144,7 @@ func cmdEmitGo(args []string) int {
 	proofLock := ""
 	proofLockPub := ""
 	baselineManifest := ""
+	arithCertOut := ""
 	pkgName := ""
 	modulePath := ""
 	targetKind := ""
@@ -234,6 +235,15 @@ func cmdEmitGo(args []string) int {
 			baselineManifest = args[i]
 		case strings.HasPrefix(a, "--baseline-manifest="):
 			baselineManifest = strings.TrimPrefix(a, "--baseline-manifest=")
+		case a == "--arith-cert-out":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire emit-go: missing argument for --arith-cert-out")
+				return 2
+			}
+			i++
+			arithCertOut = args[i]
+		case strings.HasPrefix(a, "--arith-cert-out="):
+			arithCertOut = strings.TrimPrefix(a, "--arith-cert-out=")
 		case a == "--json":
 			asJSON = true
 		case strings.HasPrefix(a, "-"):
@@ -244,7 +254,7 @@ func cmdEmitGo(args []string) int {
 		}
 	}
 	if len(pos) != 1 || (outFile != "" && outDir != "") {
-		fmt.Fprintln(os.Stderr, "usage: probatio-ire emit-go [-o <file> | --out-dir <dir>] [--package <name>] [--module <path>] [--target <cli|lib|wasm>] [--js-namespace <name>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path>")
+		fmt.Fprintln(os.Stderr, "usage: probatio-ire emit-go [-o <file> | --out-dir <dir>] [--package <name>] [--module <path>] [--target <cli|lib|wasm>] [--js-namespace <name>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--arith-cert-out <file>] [--json] <path>")
 		return 2
 	}
 	pol, err := loadProofLockPolicyFromPub(proofLockPub)
@@ -260,6 +270,7 @@ func cmdEmitGo(args []string) int {
 		PackageName:      pkgName,
 		ModulePath:       modulePath,
 		JSNamespace:      jsNamespace,
+		ArithCertOut:     arithCertOut,
 	}
 	if outDir != "" {
 		if ds := driver.EmitGoDirWithOptions(pos[0], outDir, opts); len(ds) > 0 {
