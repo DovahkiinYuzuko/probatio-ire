@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path"
 	"probatio-ire/internal/checker"
+	"probatio-ire/runtime/rt"
 	"sort"
 	"strconv"
 	"strings"
@@ -220,53 +221,8 @@ func BuildProofLockFromResultsStrict(solver string, units []*FuncUnit, results [
 	}, nil
 }
 
-func compareVCID(a, b string) int {
-	if a == b {
-		return 0
-	}
-	ai := strings.LastIndexByte(a, '_')
-	bi := strings.LastIndexByte(b, '_')
-	if ai > 0 && bi > 0 && a[:ai] == b[:bi] {
-		an, aerr := strconv.Atoi(a[ai+1:])
-		bn, berr := strconv.Atoi(b[bi+1:])
-		if aerr == nil && berr == nil {
-			if an < bn {
-				return -1
-			}
-			if an > bn {
-				return 1
-			}
-		}
-	}
-	if a < b {
-		return -1
-	}
-	return 1
-}
-
 func lessProofLockEntry(a, b ProofLockEntry) bool {
-	if a.Func != b.Func {
-		return a.Func < b.Func
-	}
-	if a.Kind != b.Kind {
-		return a.Kind < b.Kind
-	}
-	if a.Op != b.Op {
-		return a.Op < b.Op
-	}
-	if a.VCSHA256 != b.VCSHA256 {
-		return a.VCSHA256 < b.VCSHA256
-	}
-	if c := compareVCID(a.VCID, b.VCID); c != 0 {
-		return c < 0
-	}
-	if a.File != b.File {
-		return a.File < b.File
-	}
-	if a.Line != b.Line {
-		return a.Line < b.Line
-	}
-	return a.Col < b.Col
+	return rt.LessProofLockEntry(a, b)
 }
 
 // BuildProofLock emits SMT-LIB2 units for cp, runs solverBin across units with a

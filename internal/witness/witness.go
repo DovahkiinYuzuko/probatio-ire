@@ -42,12 +42,7 @@ type PrivateKeyFile struct {
 }
 
 // PublicKeyFile is the serialized Ed25519 verification key bundle.
-type PublicKeyFile struct {
-	Version      int    `json:"version"`
-	Algorithm    string `json:"alg"`
-	KeyID        string `json:"key_id"`
-	PublicKeyB64 string `json:"public_key_b64"`
-}
+type PublicKeyFile = rt.PublicKeyFile
 
 // Ticket represents a signed, state-bound witness artifact (.witness.json).
 type Ticket struct {
@@ -110,8 +105,7 @@ type VerifyResult struct {
 
 // KeyFingerprint derives the deterministic 32-hex key identifier from an Ed25519 public key.
 func KeyFingerprint(pub ed25519.PublicKey) string {
-	sum := sha256.Sum256(pub)
-	return hex.EncodeToString(sum[:16])
+	return rt.Ed25519KeyFingerprint(pub)
 }
 
 // GenerateKeypair creates a fresh Ed25519 private/public key pair.
@@ -190,28 +184,7 @@ func LoadPublicKey(inPath string) (ed25519.PublicKey, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	if _, err := rt.ParseStrictJSON(raw); err != nil {
-		return nil, "", fmt.Errorf("public key %s: invalid JSON: %w", inPath, err)
-	}
-	var kf PublicKeyFile
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&kf); err != nil {
-		return nil, "", fmt.Errorf("public key %s: %w", inPath, err)
-	}
-	if kf.Version != FormatVersion || kf.Algorithm != Algorithm {
-		return nil, "", fmt.Errorf("public key %s: unsupported version/alg (%d/%s)", inPath, kf.Version, kf.Algorithm)
-	}
-	pubBytes, err := base64.StdEncoding.DecodeString(kf.PublicKeyB64)
-	if err != nil || len(pubBytes) != ed25519.PublicKeySize {
-		return nil, "", fmt.Errorf("public key %s: invalid ed25519 public key length", inPath)
-	}
-	pub := ed25519.PublicKey(pubBytes)
-	kid := KeyFingerprint(pub)
-	if kf.KeyID != "" && kf.KeyID != kid {
-		return nil, "", fmt.Errorf("public key %s: key_id mismatch", inPath)
-	}
-	return pub, kid, nil
+	return rt.LoadPublicKeyFileBytes(inPath, raw)
 }
 
 // NormalizeRelSlash normalizes a relative path (accepting Windows separators on input)

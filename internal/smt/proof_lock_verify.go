@@ -10,6 +10,7 @@ import (
 	"probatio-ire/internal/ast"
 	"probatio-ire/internal/checker"
 	"probatio-ire/internal/types"
+	"probatio-ire/runtime/rt"
 	"sort"
 	"strconv"
 	"strings"
@@ -106,30 +107,10 @@ func matchProofLock(lockPath string, units []*FuncUnit, pl *ProofLock) (map[vcKe
 // VerifyProofLock strictly validates lockPath against freshly re-emitted SMT-LIB2
 // QF_BV VCs for cp using semantic hashes (invariant to file/line/col shifts) without
 // mutating cp.
-var defaultAllowedSolvers = []string{"z3", "cvc5", "bitwuzla", "yices-smt2", "boolector", LeanBVSolverName}
+var defaultAllowedSolvers = rt.DefaultAllowedProofSolvers
 
 func canonicalAllowedSolver(raw string) (string, bool) {
-	if strings.TrimSpace(raw) == "" {
-		return "", false
-	}
-	for _, r := range raw {
-		if r < 0x20 || r == 0x7f {
-			return "", false
-		}
-	}
-	base := normalizeBinaryBase(raw)
-	if base == LeanBVSolverName {
-		return LeanBVSolverName, true
-	}
-	for _, canon := range defaultAllowedSolvers {
-		if canon == LeanBVSolverName {
-			continue
-		}
-		if matchCanonicalSolver(base, canon) {
-			return canon, true
-		}
-	}
-	return "", false
+	return rt.CanonicalAllowedProofSolver(raw)
 }
 
 // ProofLockPolicy pins optional solver provenance and signature requirements when verifying a proof lock.

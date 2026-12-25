@@ -10,7 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
+	"probatio-ire/runtime/rt"
 	"runtime"
 	"strings"
 	"sync"
@@ -20,25 +20,11 @@ import (
 const defaultVCTimeout = 15 * time.Second
 
 func normalizeBinaryBase(p string) string {
-	p = strings.TrimSpace(p)
-	if i := strings.LastIndexAny(p, `/\`); i >= 0 {
-		p = p[i+1:]
-	}
-	return strings.TrimSuffix(strings.ToLower(p), ".exe")
+	return rt.NormalizeBinaryBase(p)
 }
 
-var canonicalVersionSuffixRe = regexp.MustCompile(`^[0-9]+(\.[0-9]+)*$`)
-
 func matchCanonicalSolver(base, canon string) bool {
-	base = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(base)), ".exe")
-	canon = strings.ToLower(strings.TrimSpace(canon))
-	if base == canon {
-		return true
-	}
-	if strings.HasPrefix(base, canon+"-") || strings.HasPrefix(base, canon+".") {
-		return canonicalVersionSuffixRe.MatchString(base[len(canon)+1:])
-	}
-	return false
+	return rt.MatchCanonicalSolver(base, canon)
 }
 
 func solverSpec(solverBin string) (kind string, flags []string, seed *int, incremental bool) {

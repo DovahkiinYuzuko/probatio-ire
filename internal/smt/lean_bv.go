@@ -72,7 +72,7 @@ func (m *leanBVMachine) transition(next LeanBVPhase) error {
 // IsLeanBVSolver reports whether solverBin selects the Lean 4 `bv_decide` backend.
 // Only the exact canonical basename is accepted so version suffixes cannot bypass checks.
 func IsLeanBVSolver(solverBin string) bool {
-	return normalizeBinaryBase(solverBin) == LeanBVSolverName
+	return rt.IsLeanBVSolver(solverBin)
 }
 
 // FindLeanProjectDir locates `formal/lean` containing `lakefile.toml` and `lean-toolchain`.
@@ -905,12 +905,7 @@ func classifyAllowedLeanAxiom(thm, ax string, allowNativeBVDecide bool) (string,
 // ValidateLeanAxiomCategoryList validates normalized axiom category names stored
 // in proof.lock.json (`lean_proof.axioms`).
 func ValidateLeanAxiomCategoryList(cats []string, allowNativeBVDecide bool) error {
-	for _, c := range cats {
-		if err := rt.ValidateProofAxiomCategory(c, allowNativeBVDecide); err != nil {
-			return err
-		}
-	}
-	return nil
+	return rt.ValidateLeanAxiomCategoryList(cats, allowNativeBVDecide)
 }
 
 func runLeanBVFile(ctx context.Context, projectDir string, src string, thms []string) (phase LeanBVPhase, axioms []string, detail string) {

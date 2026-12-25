@@ -24,7 +24,33 @@ func TestIssue13PlanProofMetaCompatibilityAndRejection(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfgSHA := sha256HexBytes(orig)
-	lockSHA := strings.Repeat("a", 64)
+	lockObj := rt.ProofLock{
+		Version: 1,
+		Logic:   "QF_BV",
+		Solver:  rt.LeanBVSolverName,
+		LeanProof: &rt.LeanProofMeta{
+			Toolchain:           "leanprover/lean4:v4.37.1",
+			Tactic:              "bv_decide",
+			Axioms:              []string{"propext", "Classical.choice", "Quot.sound", "_native.bv_decide"},
+			PreludeSHA256:       strings.Repeat("1", 64),
+			CoreSoundnessSHA256: strings.Repeat("2", 64),
+		},
+		Entries: []rt.ProofLockEntry{
+			{Func: "f", VCID: "vc_1", Kind: "overflow", Op: "+", File: "a.ire", Line: 1, Col: 1, Status: "PROVED", VCSHA256: strings.Repeat("3", 64), LeanVCFileSHA256: strings.Repeat("4", 64)},
+			{Func: "f", VCID: "vc_2", Kind: "overflow", Op: "-", File: "a.ire", Line: 2, Col: 1, Status: "PROVED", VCSHA256: strings.Repeat("5", 64), LeanVCFileSHA256: strings.Repeat("6", 64)},
+			{Func: "f", VCID: "vc_3", Kind: "overflow", Op: "*", File: "a.ire", Line: 3, Col: 1, Status: "PROVED", VCSHA256: strings.Repeat("7", 64), LeanVCFileSHA256: strings.Repeat("8", 64)},
+			{Func: "f", VCID: "vc_4", Kind: "overflow", Op: "/", File: "a.ire", Line: 4, Col: 1, Status: "PROVED", VCSHA256: strings.Repeat("9", 64), LeanVCFileSHA256: strings.Repeat("a", 64)},
+		},
+	}
+	lockRaw, err := json.MarshalIndent(lockObj, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(dir, "proof.lock.json")
+	if err := os.WriteFile(lockPath, lockRaw, 0644); err != nil {
+		t.Fatal(err)
+	}
+	lockSHA := sha256HexBytes(lockRaw)
 
 	basePlan := func(name string, extra map[string]any) string {
 		m := map[string]any{
@@ -110,7 +136,11 @@ func TestIssue13PlanProofMetaCompatibilityAndRejection(t *testing.T) {
 	if err := os.WriteFile(polPath, polBytes, 0644); err != nil {
 		t.Fatal(err)
 	}
-	res2, err := applyPlanWithOptions(goodPlan, applyOptions{BaseDir: dir, PolicyPath: polPath, CheckOnly: true})
+	// Self-declared proof_meta without --proof-lock must be rejected under require_proof_* policy.
+	if _, err := applyPlanWithOptions(goodPlan, applyOptions{BaseDir: dir, PolicyPath: polPath, CheckOnly: true}); err == nil {
+		t.Fatalf("expected policy requiring proof_meta to reject missing --proof-lock")
+	}
+	res2, err := applyPlanWithOptions(goodPlan, applyOptions{BaseDir: dir, PolicyPath: polPath, ProofLockPath: lockPath, CheckOnly: true})
 	if err != nil {
 		t.Fatalf("valid proof_meta rejected: %v", err)
 	}
@@ -125,10 +155,10 @@ func TestIssue13PlanProofMetaCompatibilityAndRejection(t *testing.T) {
 		t.Fatal(err)
 	}
 	rbOut := filepath.Join(rbDir, "rollback.json")
-	if _, err := applyPlanWithOptions(goodPlan, applyOptions{BaseDir: rbDir, PolicyPath: polPath, RollbackOut: rbOut}); err != nil {
+	if _, err := applyPlanWithOptions(goodPlan, applyOptions{BaseDir: rbDir, PolicyPath: polPath, ProofLockPath: lockPath, RollbackOut: rbOut}); err != nil {
 		t.Fatalf("apply with rollback-out failed: %v", err)
 	}
-	rbCheck, err := applyPlanWithOptions(rbOut, applyOptions{BaseDir: rbDir, PolicyPath: polPath, Rollback: true, CheckOnly: true})
+	rbCheck, err := applyPlanWithOptions(rbOut, applyOptions{BaseDir: rbDir, PolicyPath: polPath, ProofLockPath: lockPath, Rollback: true, CheckOnly: true})
 	if err != nil {
 		t.Fatalf("rollback check under require_proof_* policy failed: %v", err)
 	}
@@ -137,7 +167,7 @@ func TestIssue13PlanProofMetaCompatibilityAndRejection(t *testing.T) {
 	}
 
 	// 3. Policy mismatch / missing proof_meta / kernel_checked=false must fail before mutating target.
-	if _, err := applyPlanWithOptions(legacyPlan, applyOptions{BaseDir: dir, PolicyPath: polPath}); err == nil {
+	if _, err := applyPlanWithOptions(legacyPlan, applyOptions{BaseDir: dir, PolicyPath: polPath, ProofLockPath: lockPath}); err == nil {
 		t.Fatalf("expected missing proof_meta to be rejected by policy")
 	}
 	uncheckedMeta := map[string]any{
@@ -148,7 +178,7 @@ func TestIssue13PlanProofMetaCompatibilityAndRejection(t *testing.T) {
 		"verified_vcs":      4,
 		"kernel_checked":    false,
 	}
-	if _, err := applyPlanWithOptions(basePlan("unchecked", map[string]any{"proof_meta": uncheckedMeta}), applyOptions{BaseDir: dir, PolicyPath: polPath}); err == nil {
+	if _, err := applyPlanWithOptions(basePlan("unchecked", map[string]any{"proof_meta": uncheckedMeta}), applyOptions{BaseDir: dir, PolicyPath: polPath, ProofLockPath: lockPath}); err == nil {
 		t.Fatalf("expected kernel_checked=false to be rejected for lean-bv-decide policy")
 	}
 	shaOnlyPol := filepath.Join(dir, "policy_sha_only.json")
@@ -171,7 +201,7 @@ func TestIssue13PlanProofMetaCompatibilityAndRejection(t *testing.T) {
 	if err := os.WriteFile(shaOnlyPol, shaOnlyBytes, 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := applyPlanWithOptions(basePlan("unchecked2", map[string]any{"proof_meta": uncheckedMeta}), applyOptions{BaseDir: dir, PolicyPath: shaOnlyPol}); err == nil {
+	if _, err := applyPlanWithOptions(basePlan("unchecked2", map[string]any{"proof_meta": uncheckedMeta}), applyOptions{BaseDir: dir, PolicyPath: shaOnlyPol, ProofLockPath: lockPath}); err == nil {
 		t.Fatalf("expected kernel_checked=false to be rejected under require_proof_lock_sha256 alone")
 	}
 	wrongSHAPol := filepath.Join(dir, "policy_wrong_sha.json")
@@ -194,7 +224,7 @@ func TestIssue13PlanProofMetaCompatibilityAndRejection(t *testing.T) {
 	if err := os.WriteFile(wrongSHAPol, wrongSHABytes, 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := applyPlanWithOptions(goodPlan, applyOptions{BaseDir: dir, PolicyPath: wrongSHAPol}); err == nil {
+	if _, err := applyPlanWithOptions(goodPlan, applyOptions{BaseDir: dir, PolicyPath: wrongSHAPol, ProofLockPath: lockPath}); err == nil {
 		t.Fatalf("expected proof_lock_sha256 mismatch to be rejected")
 	}
 	badPolVerifier := filepath.Join(dir, "policy_bad_verifier.json")
