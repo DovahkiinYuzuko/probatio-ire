@@ -24,10 +24,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           check-latest: false
@@ -39,7 +39,7 @@ jobs:
         run: echo "dir=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
 
       - name: Cache Go build cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ steps.go-cache-path.outputs.dir }}
           key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', '**/*.go') }}
@@ -492,10 +492,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           check-latest: false
@@ -507,7 +507,7 @@ jobs:
         run: echo "dir=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
 
       - name: Cache Go build cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ steps.go-cache-path.outputs.dir }}
           key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', '**/*.go') }}
@@ -518,7 +518,7 @@ jobs:
         run: go build -o "${{ runner.temp }}/probatio-ire" ./cmd/probatio-ire
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
 
