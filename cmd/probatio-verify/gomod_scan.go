@@ -189,19 +189,25 @@ func (v *verifier) typecheckPkg(cp *checkedPkg) bool {
 }
 
 type verifyImporter struct {
-	modDir  string
-	local   map[string]*types.Package
-	exports map[string]string
-	loaded  map[string]*types.Package
-	gcImp   types.Importer
+	modDir     string
+	wasmTarget bool
+	local      map[string]*types.Package
+	exports    map[string]string
+	loaded     map[string]*types.Package
+	gcImp      types.Importer
 }
 
 func newVerifyImporter(fset *token.FileSet, modDir string) *verifyImporter {
+	return newVerifyImporterForTarget(fset, modDir, false)
+}
+
+func newVerifyImporterForTarget(fset *token.FileSet, modDir string, wasmTarget bool) *verifyImporter {
 	vi := &verifyImporter{
-		modDir:  modDir,
-		local:   make(map[string]*types.Package),
-		exports: make(map[string]string),
-		loaded:  make(map[string]*types.Package),
+		modDir:     modDir,
+		wasmTarget: wasmTarget,
+		local:      make(map[string]*types.Package),
+		exports:    make(map[string]string),
+		loaded:     make(map[string]*types.Package),
 	}
 	vi.gcImp = importer.ForCompiler(fset, "gc", vi.lookupExport)
 	return vi
@@ -223,7 +229,7 @@ func (vi *verifyImporter) preload(paths []string) {
 	if len(paths) == 0 {
 		return
 	}
-	envKey := verifyEnvCacheKey()
+	envKey := verifyEnvCacheKeyForTarget(vi.wasmTarget)
 	missing := make([]string, 0, len(paths))
 	for _, p := range paths {
 		if _, ok := vi.exports[p]; ok {
@@ -241,7 +247,12 @@ func (vi *verifyImporter) preload(paths []string) {
 	args := append([]string{"list", "-export", "-e", "-deps", "-f", "{{.ImportPath}}\t{{.Export}}"}, missing...)
 	cmd := exec.Command("go", args...)
 	cmd.Dir = vi.modDir
-	cmd.Env = puritycore.WithIsolatedGoEnv(os.Environ())
+	env := puritycore.WithIsolatedGoEnv(os.Environ())
+	if vi.wasmTarget {
+		env = setVerifyEnv(env, "GOOS", "js")
+		env = setVerifyEnv(env, "GOARCH", "wasm")
+	}
+	cmd.Env = env
 	out, err := cmd.Output()
 	if err != nil {
 		return
@@ -256,10 +267,31 @@ func (vi *verifyImporter) preload(paths []string) {
 	}
 }
 
+func setVerifyEnv(env []string, key, val string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(env)+1)
+	replaced := false
+	for _, entry := range env {
+		if len(entry) >= len(prefix) && strings.EqualFold(entry[:len(prefix)], prefix) {
+			if !replaced {
+				out = append(out, prefix+val)
+				replaced = true
+			}
+			continue
+		}
+		out = append(out, entry)
+	}
+	if !replaced {
+		out = append(out, prefix+val)
+	}
+	return out
+}
+
 func (vi *verifyImporter) lookupExport(path string) (io.ReadCloser, error) {
+	envKey := verifyEnvCacheKeyForTarget(vi.wasmTarget)
 	exp, ok := vi.exports[path]
 	if !ok {
-		if cached, hit := lookupCachedExport(verifyEnvCacheKey(), path); hit {
+		if cached, hit := lookupCachedExport(envKey, path); hit {
 			vi.exports[path] = cached
 			exp, ok = cached, true
 		}

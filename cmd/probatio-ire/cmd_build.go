@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"probatio-ire/internal/codegen"
 	"probatio-ire/internal/diag"
 	"probatio-ire/internal/driver"
 	"probatio-ire/internal/query"
@@ -143,6 +144,10 @@ func cmdEmitGo(args []string) int {
 	proofLock := ""
 	proofLockPub := ""
 	baselineManifest := ""
+	pkgName := ""
+	modulePath := ""
+	targetKind := ""
+	jsNamespace := ""
 	asJSON := false
 	var pos []string
 	for i := 0; i < len(args); i++ {
@@ -166,6 +171,42 @@ func cmdEmitGo(args []string) int {
 			outDir = args[i]
 		case strings.HasPrefix(a, "--out-dir="):
 			outDir = a[len("--out-dir="):]
+		case a == "--package":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire emit-go: missing argument for --package")
+				return 2
+			}
+			i++
+			pkgName = args[i]
+		case strings.HasPrefix(a, "--package="):
+			pkgName = strings.TrimPrefix(a, "--package=")
+		case a == "--module":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire emit-go: missing argument for --module")
+				return 2
+			}
+			i++
+			modulePath = args[i]
+		case strings.HasPrefix(a, "--module="):
+			modulePath = strings.TrimPrefix(a, "--module=")
+		case a == "--target":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire emit-go: missing argument for --target")
+				return 2
+			}
+			i++
+			targetKind = args[i]
+		case strings.HasPrefix(a, "--target="):
+			targetKind = strings.TrimPrefix(a, "--target=")
+		case a == "--js-namespace":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire emit-go: missing argument for --js-namespace")
+				return 2
+			}
+			i++
+			jsNamespace = args[i]
+		case strings.HasPrefix(a, "--js-namespace="):
+			jsNamespace = strings.TrimPrefix(a, "--js-namespace=")
 		case a == "--proof-lock":
 			if i+1 >= len(args) {
 				fmt.Fprintln(os.Stderr, "probatio-ire emit-go: missing argument for --proof-lock")
@@ -203,7 +244,7 @@ func cmdEmitGo(args []string) int {
 		}
 	}
 	if len(pos) != 1 || (outFile != "" && outDir != "") {
-		fmt.Fprintln(os.Stderr, "usage: probatio-ire emit-go [-o <file> | --out-dir <dir>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path>")
+		fmt.Fprintln(os.Stderr, "usage: probatio-ire emit-go [-o <file> | --out-dir <dir>] [--package <name>] [--module <path>] [--target <cli|lib|wasm>] [--js-namespace <name>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path>")
 		return 2
 	}
 	pol, err := loadProofLockPolicyFromPub(proofLockPub)
@@ -215,6 +256,10 @@ func cmdEmitGo(args []string) int {
 		ProofLock:        proofLock,
 		ProofLockPolicy:  pol,
 		BaselineManifest: baselineManifest,
+		Target:           codegen.TargetKind(targetKind),
+		PackageName:      pkgName,
+		ModulePath:       modulePath,
+		JSNamespace:      jsNamespace,
 	}
 	if outDir != "" {
 		if ds := driver.EmitGoDirWithOptions(pos[0], outDir, opts); len(ds) > 0 {
@@ -247,6 +292,10 @@ func cmdBuild(args []string) int {
 	proofLock := ""
 	proofLockPub := ""
 	baselineManifest := ""
+	targetKind := ""
+	modulePath := ""
+	jsNamespace := ""
+	skipWasmExec := false
 	asJSON := false
 	var pos []string
 	for i := 0; i < len(args); i++ {
@@ -261,6 +310,35 @@ func cmdBuild(args []string) int {
 			outBin = args[i]
 		case strings.HasPrefix(a, "-o="):
 			outBin = a[len("-o="):]
+		case a == "--target":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire build: missing argument for --target")
+				return 2
+			}
+			i++
+			targetKind = args[i]
+		case strings.HasPrefix(a, "--target="):
+			targetKind = strings.TrimPrefix(a, "--target=")
+		case a == "--module":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire build: missing argument for --module")
+				return 2
+			}
+			i++
+			modulePath = args[i]
+		case strings.HasPrefix(a, "--module="):
+			modulePath = strings.TrimPrefix(a, "--module=")
+		case a == "--js-namespace":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-ire build: missing argument for --js-namespace")
+				return 2
+			}
+			i++
+			jsNamespace = args[i]
+		case strings.HasPrefix(a, "--js-namespace="):
+			jsNamespace = strings.TrimPrefix(a, "--js-namespace=")
+		case a == "--no-wasm-exec":
+			skipWasmExec = true
 		case a == "--proof-lock":
 			if i+1 >= len(args) {
 				fmt.Fprintln(os.Stderr, "probatio-ire build: missing argument for --proof-lock")
@@ -298,7 +376,7 @@ func cmdBuild(args []string) int {
 		}
 	}
 	if len(pos) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: probatio-ire build [-o <bin>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path>")
+		fmt.Fprintln(os.Stderr, "usage: probatio-ire build [-o <bin>] [--target <cli|wasm>] [--module <path>] [--js-namespace <name>] [--no-wasm-exec] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path>")
 		return 2
 	}
 	pol, err := loadProofLockPolicyFromPub(proofLockPub)
@@ -316,7 +394,11 @@ func cmdBuild(args []string) int {
 		if base == "" || base == "." || base == "/" || base == string(filepath.Separator) {
 			base = "probatio-ire-app"
 		}
-		if runtime.GOOS == "windows" && !strings.EqualFold(filepath.Ext(base), ".exe") {
+		if codegen.TargetKind(targetKind) == codegen.TargetWASM {
+			if !strings.EqualFold(filepath.Ext(base), ".wasm") {
+				base += ".wasm"
+			}
+		} else if runtime.GOOS == "windows" && !strings.EqualFold(filepath.Ext(base), ".exe") {
 			base += ".exe"
 		}
 		outBin = base
@@ -325,6 +407,10 @@ func cmdBuild(args []string) int {
 		ProofLock:        proofLock,
 		ProofLockPolicy:  pol,
 		BaselineManifest: baselineManifest,
+		Target:           codegen.TargetKind(targetKind),
+		ModulePath:       modulePath,
+		JSNamespace:      jsNamespace,
+		SkipWasmExec:     skipWasmExec,
 	}); len(ds) > 0 {
 		emitDiagnostics(ds, asJSON)
 		return 1

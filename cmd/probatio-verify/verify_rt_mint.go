@@ -104,7 +104,7 @@ func getCanonicalRTSnap() *canonicalRTSnap {
 	return canonRTSnap
 }
 
-func getCachedCanonicalRT(envKey, rtImportPath, modDir string) (*types.Package, map[string]*types.Package, bool) {
+func getCachedCanonicalRT(envKey, rtImportPath, modDir string, wasmTarget bool) (*types.Package, map[string]*types.Package, bool) {
 	snap := getCanonicalRTSnap()
 	if snap.loadErr != nil || !snap.selfCheckOK {
 		return nil, nil, false
@@ -121,7 +121,7 @@ func getCachedCanonicalRT(envKey, rtImportPath, modDir string) (*types.Package, 
 	}
 
 	stdlib := canonRTStdlibPkgs[envKey]
-	imp := newVerifyImporter(snap.fset, modDir)
+	imp := newVerifyImporterForTarget(snap.fset, modDir, wasmTarget)
 	if stdlib != nil {
 		imp.seedLoaded(stdlib)
 	} else {

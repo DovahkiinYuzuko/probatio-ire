@@ -14,6 +14,10 @@ var (
 )
 
 func verifyEnvCacheKey() string {
+	return verifyEnvCacheKeyForTarget(false)
+}
+
+func verifyEnvCacheKeyForTarget(wasm bool) string {
 	goroot := os.Getenv("GOROOT")
 	if goroot == "" {
 		goroot = runtime.GOROOT()
@@ -25,6 +29,10 @@ func verifyEnvCacheKey() string {
 	goarch := os.Getenv("GOARCH")
 	if goarch == "" {
 		goarch = runtime.GOARCH
+	}
+	if wasm {
+		goos = "js"
+		goarch = "wasm"
 	}
 	gocache := os.Getenv("GOCACHE")
 	return strings.Join([]string{goroot, goos, goarch, gocache, "GOWORK=off", "GOTOOLCHAIN=local"}, "|")

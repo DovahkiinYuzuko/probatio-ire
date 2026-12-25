@@ -1,6 +1,7 @@
 package rt
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 )
@@ -18,6 +20,12 @@ import (
 // full schemas, and only then atomically replaces each touched file (with
 // best-effort reverse-order restoration if a subsequent write fails).
 func (tx *Tx) Commit() error {
+	if tx.inMemory {
+		return tx.commitMemory()
+	}
+	if runtime.GOOS == "js" {
+		return ErrFSUnsupportedInWasm
+	}
 	if len(tx.ops) == 0 && len(tx.snaps) == 0 {
 		if tx.dryRun {
 			files, rules := tx.collectPlanMetadata(nil)
@@ -542,23 +550,14 @@ func (tx *Tx) Commit() error {
 
 // WriteTrace writes observed flow-scoped access events.
 func (tx *Tx) WriteTrace(path string) error {
-	events := tx.traceEvents
-	if events == nil {
-		events = []TraceEvent{}
+	if runtime.GOOS == "js" {
+		return ErrFSUnsupportedInWasm
 	}
-	payload := struct {
-		Events []TraceEvent `json:"events"`
-	}{
-		Events: events,
-	}
-	var buf strings.Builder
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(payload); err != nil {
+	var buf bytes.Buffer
+	if err := tx.WriteTraceTo(&buf); err != nil {
 		return err
 	}
-	return writeAtomicSync(path, []byte(buf.String()), 0644)
+	return writeAtomicSync(path, buf.Bytes(), 0644)
 }
 
 func (tx *Tx) recordEvent(flowName, op, schemaName, file, key, origin, result string) {
@@ -595,9 +594,11 @@ func (tx *Tx) collectPlanMetadata(touchedSHAs map[string]string) ([]PlanFileSpec
 			bySchema[sc.Name] = PlanFileSpec{Schema: sc.Name, File: filepath.ToSlash(filepath.Clean(sc.File)), SHA256: snap.sha}
 			continue
 		}
-		if canon, err := canonicalPath(sc.File); err == nil {
-			if snap, ok := tx.findSnapByCanon(canon); ok && snap.schemaName == sc.Name {
-				bySchema[sc.Name] = PlanFileSpec{Schema: sc.Name, File: filepath.ToSlash(filepath.Clean(sc.File)), SHA256: snap.sha}
+		if !tx.inMemory {
+			if canon, err := canonicalPath(sc.File); err == nil {
+				if snap, ok := tx.findSnapByCanon(canon); ok && snap.schemaName == sc.Name {
+					bySchema[sc.Name] = PlanFileSpec{Schema: sc.Name, File: filepath.ToSlash(filepath.Clean(sc.File)), SHA256: snap.sha}
+				}
 			}
 		}
 	}

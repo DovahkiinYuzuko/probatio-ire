@@ -401,6 +401,9 @@ func WriteAtomicInRoot(root *os.Root, dir, baseName, display string, data []byte
 
 // WriteFileAtomic writes data to path via os.Root no-symlink anchoring, temp file, chmod, fsync, close, and rename.
 func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
+	if runtime.GOOS == "js" {
+		return ErrFSUnsupportedInWasm
+	}
 	return writeAtomicSync(path, data, perm)
 }
 

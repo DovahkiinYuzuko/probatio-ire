@@ -4,10 +4,100 @@ import (
 	"bytes"
 	"fmt"
 	"go/format"
+	"go/token"
 	"probatio-ire/internal/checker"
 	"probatio-ire/internal/manifest"
 	"strings"
 )
+
+// TargetKind selects the emitted Go module shape.
+type TargetKind string
+
+const (
+	TargetCLI  TargetKind = "cli"
+	TargetLib  TargetKind = "lib"
+	TargetWASM TargetKind = "wasm"
+)
+
+// EmitOptions configures Go code generation for CLI, embeddable Go library, or js/wasm targets.
+type EmitOptions struct {
+	ModulePath  string
+	PackageName string
+	Target      TargetKind
+	JSNamespace string
+}
+
+// ValidateEmitOptions normalizes and validates opts before code generation.
+func ValidateEmitOptions(opts EmitOptions) (EmitOptions, error) {
+	if opts.ModulePath == "" {
+		opts.ModulePath = "probatio-ire-app"
+	}
+	if strings.ContainsAny(opts.ModulePath, " \t\r\n\"'`") {
+		return opts, fmt.Errorf("invalid module path %q", opts.ModulePath)
+	}
+	if opts.Target == "" {
+		if opts.PackageName != "" && opts.PackageName != "main" {
+			opts.Target = TargetLib
+		} else {
+			opts.Target = TargetCLI
+		}
+	}
+	switch opts.Target {
+	case TargetCLI:
+		if opts.PackageName != "" && opts.PackageName != "main" {
+			return opts, fmt.Errorf("--package %q cannot be combined with --target cli", opts.PackageName)
+		}
+		opts.PackageName = "main"
+	case TargetLib:
+		if opts.PackageName == "" {
+			return opts, fmt.Errorf("--target lib requires --package <name>")
+		}
+		if opts.PackageName == "main" {
+			return opts, fmt.Errorf("--package must not be \"main\" for library target")
+		}
+		if !isValidGoIdent(opts.PackageName) {
+			return opts, fmt.Errorf("invalid Go package name %q", opts.PackageName)
+		}
+	case TargetWASM:
+		if opts.PackageName != "" && opts.PackageName != "main" {
+			return opts, fmt.Errorf("--package %q cannot be combined with --target wasm", opts.PackageName)
+		}
+		opts.PackageName = "main"
+		if opts.JSNamespace == "" {
+			opts.JSNamespace = "ProbatioIre"
+		}
+		if !isValidJSIdent(opts.JSNamespace) {
+			return opts, fmt.Errorf("invalid JS namespace %q", opts.JSNamespace)
+		}
+	default:
+		return opts, fmt.Errorf("unknown emit target %q (expected cli, lib, or wasm)", opts.Target)
+	}
+	return opts, nil
+}
+
+func isValidGoIdent(s string) bool {
+	if s == "" || s == "_" || token.Lookup(s) != token.IDENT {
+		return false
+	}
+	return token.IsIdentifier(s)
+}
+
+func isValidJSIdent(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i, r := range s {
+		isLetter := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '_' || r == '$'
+		isDigit := r >= '0' && r <= '9'
+		if i == 0 && !isLetter {
+			return false
+		}
+		if i > 0 && !isLetter && !isDigit {
+			return false
+		}
+	}
+	return true
+}
 
 type bufWriter struct {
 	buf    bytes.Buffer
@@ -58,6 +148,7 @@ type emitter struct {
 	cp                 *checker.CheckedProgram
 	prebuiltManifest   *manifest.Manifest
 	modulePath         string
+	emitOpts           EmitOptions
 	curFn              *checker.FuncInfo
 	curFnTags          map[string]bool // base tag names with local witness slot in curFn
 	curFnDepBases      map[string]bool // parameterized bases using selective _wdeps_* pruning in curFn
@@ -99,13 +190,23 @@ func EmitModule(cp *checker.CheckedProgram, modulePath string) (map[string][]byt
 // EmitModuleWithManifest compiles cp into an isolated Go module file map, reusing
 // prebuilt (when non-nil) to avoid recomputing manifest.Build during codegen.
 func EmitModuleWithManifest(cp *checker.CheckedProgram, modulePath string, prebuilt *manifest.Manifest) (map[string][]byte, error) {
-	if modulePath == "" {
-		modulePath = "probatio-ire-app"
+	return EmitModuleWithOptions(cp, EmitOptions{
+		ModulePath: modulePath,
+		Target:     TargetCLI,
+	}, prebuilt)
+}
+
+// EmitModuleWithOptions compiles cp into an isolated Go module file map configured by opts.
+func EmitModuleWithOptions(cp *checker.CheckedProgram, opts EmitOptions, prebuilt *manifest.Manifest) (map[string][]byte, error) {
+	normOpts, err := ValidateEmitOptions(opts)
+	if err != nil {
+		return nil, err
 	}
 	em := &emitter{
 		cp:               cp,
 		prebuiltManifest: prebuilt,
-		modulePath:       modulePath,
+		modulePath:       normOpts.ModulePath,
+		emitOpts:         normOpts,
 		extAliases:       make(map[string]string),
 		schemaFieldIdx:   make(map[string]int),
 	}
@@ -128,16 +229,39 @@ func EmitModuleWithManifest(cp *checker.CheckedProgram, modulePath string, prebu
 	if err != nil {
 		return nil, err
 	}
-	mainSrc, err := em.emitMainPkg()
+	rootSrc, err := em.emitMainPkg()
 	if err != nil {
 		return nil, err
 	}
-	return map[string][]byte{
+	out := map[string][]byte{
 		"internal/sealed/internal/mint/mint.go": mintSrc,
 		"internal/sealed/sealed.go":             sealedSrc,
 		"internal/sealed/caps/caps.go":          capsSrc,
-		"main.go":                               mainSrc,
-	}, nil
+	}
+	switch normOpts.Target {
+	case TargetCLI:
+		out["main.go"] = rootSrc
+	case TargetLib:
+		out[normOpts.PackageName+".go"] = rootSrc
+		facadeSrc, ferr := em.emitFacadeFile()
+		if ferr != nil {
+			return nil, ferr
+		}
+		out["facade.go"] = facadeSrc
+	case TargetWASM:
+		out["main.go"] = rootSrc
+		facadeSrc, ferr := em.emitFacadeFile()
+		if ferr != nil {
+			return nil, ferr
+		}
+		out["facade.go"] = facadeSrc
+		wasmSrc, werr := em.emitWasmBridgeFile()
+		if werr != nil {
+			return nil, werr
+		}
+		out["wasm_bridge.go"] = wasmSrc
+	}
+	return out, nil
 }
 
 func emitMintPkg() ([]byte, error) {
