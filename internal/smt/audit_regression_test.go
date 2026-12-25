@@ -32,7 +32,7 @@ flow check(s: OneChar) -> Result<Unit, Error>
 }
 `, maxChar, maxChar)
 	cp := checkInlineIRE(t, src)
-	results := CheckTagProofs(context.Background(), cp, z3)
+	results := CheckTagProofs(testZ3Context(t), cp, z3)
 	if len(results) != 1 {
 		t.Fatalf("expected 1 tag proof result, got %d: %+v", len(results), results)
 	}
@@ -71,7 +71,7 @@ flow check(a: Lower, flag: bool) -> Result<Unit, Error>
 }
 `
 	cp := checkInlineIRE(t, boundedSrc)
-	res := CheckTagProofs(context.Background(), cp, z3)
+	res := CheckTagProofs(testZ3Context(t), cp, z3)
 	if len(res) != 1 || res[0].Status != "PROVED" {
 		t.Fatalf("expected PROVED for bounded string propagation, got %+v", res)
 	}
@@ -94,7 +94,7 @@ flow check(a: Lower, u: string, flag: bool) -> Result<Unit, Error>
 }
 `
 	cp2 := checkInlineIRE(t, mixedPhiSrc)
-	res2 := CheckTagProofs(context.Background(), cp2, z3)
+	res2 := CheckTagProofs(testZ3Context(t), cp2, z3)
 	if len(res2) != 1 || res2[0].Status != "UNVERIFIED" {
 		t.Fatalf("expected UNVERIFIED when phi merges unbounded string, got %+v", res2)
 	}
@@ -124,13 +124,13 @@ flow check(a: Lower, u: string, flag: bool) -> Result<Unit, Error>
 			Consts:        map[string]*checker.ConstInfo{},
 		}
 	}
-	vac := CheckPredicateVacuity(context.Background(), mkVacCP("AboveMax", oneCharType, "<=", string(rune(0x2FFFF))), "AboveMax", z3)
+	vac := CheckPredicateVacuity(testZ3Context(t), mkVacCP("AboveMax", oneCharType, "<=", string(rune(0x2FFFF))), "AboveMax", z3)
 	if vac.Status != "UNVERIFIED" {
 		t.Fatalf("expected UNVERIFIED vacuity for unbounded string ordering, got %+v", vac)
 	}
 
 	// Vacuity checker allows ordering on positively bounded string parameter.
-	vac4 := CheckPredicateVacuity(context.Background(), mkVacCP("BelowBrace", lowerType, "<", "{"), "BelowBrace", z3)
+	vac4 := CheckPredicateVacuity(testZ3Context(t), mkVacCP("BelowBrace", lowerType, "<", "{"), "BelowBrace", z3)
 	if vac4.Status != "VACUOUS_TRUE" {
 		t.Fatalf("expected VACUOUS_TRUE for strictly bounded ASCII lowercase < '{', got %+v", vac4)
 	}
@@ -149,7 +149,7 @@ flow check(u: string) -> Result<Unit, Error>
 }
 `
 	cp5 := checkInlineIRE(t, concatUnbounded)
-	res5 := CheckTagProofs(context.Background(), cp5, z3)
+	res5 := CheckTagProofs(testZ3Context(t), cp5, z3)
 	if len(res5) != 1 || res5[0].Status != "UNVERIFIED" {
 		t.Fatalf("expected UNVERIFIED when concatenating unbounded string before ordering, got %+v", res5)
 	}
@@ -168,7 +168,7 @@ flow check(a: Lower) -> Result<Unit, Error>
 }
 `
 	cp6 := checkInlineIRE(t, maxLitSrc)
-	res6 := CheckTagProofs(context.Background(), cp6, z3)
+	res6 := CheckTagProofs(testZ3Context(t), cp6, z3)
 	if len(res6) != 1 || res6[0].Status != "UNVERIFIED" {
 		t.Fatalf("expected UNVERIFIED when literal U+2FFFF participates in ordering, got %+v", res6)
 	}
@@ -445,7 +445,7 @@ flow overwrite(flag: bool) -> Result<Unit, Error>
 }
 `
 	cpCond := checkOverlapSchemaIRE(t, src)
-	resCond := CheckTagProofs(context.Background(), cpCond, z3)
+	resCond := CheckTagProofs(testZ3Context(t), cpCond, z3)
 	if len(resCond) != 1 || resCond[0].Status == "PROVED" {
 		t.Fatalf("expected overlapping emit set S.cfg to invalidate S.cfg.mode, got %+v", resCond)
 	}
@@ -477,7 +477,7 @@ flow overwrite() -> Result<Unit, Error>
 	if reason != "" {
 		t.Fatalf("encodeFlowTagProof unexpected reason: %s", reason)
 	}
-	if fr := CheckUnit(context.Background(), z3, u); fr.Status == "PROVED" {
+	if fr := CheckUnit(testZ3Context(t), z3, u); fr.Status == "PROVED" {
 		t.Fatalf("SMT encoder failed to havoc overlapping S.cfg.mode on EmitSet S.cfg: %+v", fr)
 	}
 
@@ -502,7 +502,7 @@ flow keep_or_set(flag: bool) -> Result<Unit, Error>
 }
 `
 	cpPrev := checkInlineIRE(t, srcPrev)
-	resPrev := CheckTagProofs(context.Background(), cpPrev, z3)
+	resPrev := CheckTagProofs(testZ3Context(t), cpPrev, z3)
 	if len(resPrev) != 1 || resPrev[0].Status != "PROVED" {
 		t.Fatalf("expected conditional emit set preserving prev to stay PROVED, got %+v", resPrev)
 	}
@@ -511,38 +511,7 @@ flow keep_or_set(flag: bool) -> Result<Unit, Error>
 func TestP3SampleTypeModelsOptionOrderAndAttemptCap(t *testing.T) {
 	tmp := t.TempDir()
 	logPath := filepath.Join(tmp, "calls.log")
-	mock := buildMockExecutable(t, tmp, "sample-mock", fmt.Sprintf(`package main
-
-import (
-	"fmt"
-	"io"
-	"os"
-	"strings"
-)
-
-func main() {
-	inBytes, _ := io.ReadAll(os.Stdin)
-	in := string(inBytes)
-	f, _ := os.OpenFile(%q, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
-	if f != nil {
-		_, _ = f.WriteString("CALL\n")
-		_ = f.Close()
-	}
-	if strings.Contains(in, "(get-value") {
-		optIdx := strings.Index(in, "(set-option :produce-models true)")
-		logicIdx := strings.Index(in, "(set-logic ")
-		if optIdx < 0 || logicIdx < 0 || optIdx > logicIdx {
-			fmt.Println("(error \"set-option must precede set-logic\")")
-			return
-		}
-		// Always return an unparseable/surrogate string so formatted model is skipped and attempt cap triggers.
-		fmt.Println("sat")
-		fmt.Println("((v \"\\u{d800}\"))")
-		return
-	}
-	fmt.Println("sat")
-}
-`, logPath))
+	mock := installLinkedMockSolver(t, tmp, "sample-mock", "sample-mock", map[string]string{"log": logPath})
 
 	status, models, detail := SampleTypeModels(context.Background(), mock, types.TString, 1)
 	if status != "SAT" || len(models) != 0 {
@@ -646,30 +615,7 @@ func TestP3SMTGoHardening(t *testing.T) {
 
 	// 5. Incremental sat with get-value error sexp must fail closed to UNVERIFIED.
 	tmp := t.TempDir()
-	fakeZ3 := buildMockExecutable(t, tmp, "z3-9.9.9", `package main
-
-import (
-	"bufio"
-	"fmt"
-	"os"
-	"strings"
-)
-
-func main() {
-	sc := bufio.NewScanner(os.Stdin)
-	for sc.Scan() {
-		ln := strings.TrimSpace(sc.Text())
-		switch {
-		case ln == "(check-sat)":
-			fmt.Println("sat")
-		case strings.HasPrefix(ln, "(get-value"):
-			fmt.Println("(error \"model is not available\")")
-		case ln == "(exit)":
-			return
-		}
-	}
-}
-`)
+	fakeZ3 := installLinkedMockSolver(t, tmp, "inc-gv-err", "z3-9.9.9", nil)
 	u := &FuncUnit{
 		Name:       "f",
 		Supported:  true,
@@ -685,25 +631,7 @@ func main() {
 	}
 
 	// 6. One-shot sat with get-value error sexp must fail closed to UNVERIFIED.
-	fakeOneShot := buildMockExecutable(t, tmp, "oneshot-err", `package main
-
-import (
-	"fmt"
-	"io"
-	"os"
-	"strings"
-)
-
-func main() {
-	b, _ := io.ReadAll(os.Stdin)
-	if strings.Contains(string(b), "(get-value") {
-		fmt.Println("sat")
-		fmt.Println("(error \"no model\")")
-		return
-	}
-	fmt.Println("sat")
-}
-`)
+	fakeOneShot := installLinkedMockSolver(t, tmp, "oneshot-err", "oneshot-err", nil)
 	fr2 := CheckUnit(context.Background(), fakeOneShot, u)
 	if fr2.Status != "UNVERIFIED" {
 		t.Fatalf("expected UNVERIFIED when one-shot get-value returns error, got %+v", fr2)

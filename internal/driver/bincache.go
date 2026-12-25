@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -229,6 +230,98 @@ func randomCacheHex(nBytes int) string {
 	return hex.EncodeToString(b)
 }
 
+func writeModuleFilesOnly(dir string, files map[string][]byte) error {
+	for rel, content := range files {
+		dst := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(dst, content, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ensureSharedRTStageDir materializes the embedded rt package once per content
+// hash so internal `go build` runs can reference it via a temporary `replace`
+// directive instead of re-copying and recompiling rt in every temp directory.
+func ensureSharedRTStageDir() (string, bool) {
+	cacheDir, enabled := resolveBinaryCacheDir()
+	if !enabled {
+		return "", false
+	}
+	rtHash, err := getEmbeddedRTHash()
+	if err != nil {
+		return "", false
+	}
+	hashHex := hex.EncodeToString(rtHash[:])
+	stageRoot := filepath.Join(filepath.Dir(cacheDir), "rt-stage", "v1")
+	finalDir := filepath.Join(stageRoot, hashHex[:24])
+	marker := filepath.Join(finalDir, "go.mod")
+	if _, ok := isRegularNonEmptyFile(marker); ok {
+		return finalDir, true
+	}
+	if err := os.MkdirAll(stageRoot, 0o700); err != nil {
+		return "", false
+	}
+	tmpDir := filepath.Join(stageRoot, fmt.Sprintf(".tmp-%s-%d-%s", hashHex[:12], os.Getpid(), randomCacheHex(6)))
+	if err := os.MkdirAll(tmpDir, 0o700); err != nil {
+		return "", false
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module probatio-ire-app/rt\n\ngo 1.27\n"), 0o644); err != nil {
+		_ = os.RemoveAll(tmpDir)
+		return "", false
+	}
+	walkErr := fs.WalkDir(runtimeembed.FS, "rt", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel := strings.TrimPrefix(filepath.ToSlash(p), "rt/")
+		if rel == "" || rel == p && !strings.Contains(p, "/") {
+			rel = filepath.Base(p)
+		}
+		data, rerr := runtimeembed.FS.ReadFile(p)
+		if rerr != nil {
+			return rerr
+		}
+		dst := filepath.Join(tmpDir, filepath.FromSlash(rel))
+		if mkErr := os.MkdirAll(filepath.Dir(dst), 0o755); mkErr != nil {
+			return mkErr
+		}
+		return os.WriteFile(dst, data, 0o644)
+	})
+	if walkErr != nil {
+		_ = os.RemoveAll(tmpDir)
+		return "", false
+	}
+	for attempt := 0; attempt < 5; attempt++ {
+		if rerr := os.Rename(tmpDir, finalDir); rerr == nil {
+			return finalDir, true
+		}
+		if _, ok := isRegularNonEmptyFile(marker); ok {
+			_ = os.RemoveAll(tmpDir)
+			return finalDir, true
+		}
+		time.Sleep(time.Duration(attempt+1) * 15 * time.Millisecond)
+	}
+	_ = os.RemoveAll(tmpDir)
+	if _, ok := isRegularNonEmptyFile(marker); ok {
+		return finalDir, true
+	}
+	return "", false
+}
+
+func hasCustomRTFiles(files map[string][]byte) bool {
+	for rel := range files {
+		s := filepath.ToSlash(rel)
+		if s == "go.mod" || s == "rt" || strings.HasPrefix(s, "rt/") {
+			return true
+		}
+	}
+	return false
+}
+
 func compileGeneratedModuleTo(files map[string][]byte, outBin string) []diag.Diagnostic {
 	tmpDir, err := os.MkdirTemp("", "probatio-ire-build-*")
 	if err != nil {
@@ -242,12 +335,27 @@ func compileGeneratedModuleTo(files map[string][]byte, outBin string) []diag.Dia
 	}
 	defer os.RemoveAll(tmpDir)
 
-	if err := writeBuildModule(tmpDir, files); err != nil {
+	var stageErr error
+	if !hasCustomRTFiles(files) {
+		if rtStageDir, ok := ensureSharedRTStageDir(); ok {
+			goMod := generatedGoModContent +
+				"\nreplace probatio-ire-app/rt => " + strconv.Quote(filepath.ToSlash(rtStageDir)) + "\n" +
+				"\nrequire probatio-ire-app/rt v0.0.0\n"
+			if stageErr = os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte(goMod), 0o644); stageErr == nil {
+				stageErr = writeModuleFilesOnly(tmpDir, files)
+			}
+		} else {
+			stageErr = writeBuildModule(tmpDir, files)
+		}
+	} else {
+		stageErr = writeBuildModule(tmpDir, files)
+	}
+	if stageErr != nil {
 		return []diag.Diagnostic{{
 			Code:            "PIRE902",
 			Rule:            "build_env",
 			Category:        diag.CatInternalCompilerError,
-			Message:         "failed to stage generated Go module: " + err.Error(),
+			Message:         "failed to stage generated Go module: " + stageErr.Error(),
 			DoNotWorkaround: true,
 		}}
 	}

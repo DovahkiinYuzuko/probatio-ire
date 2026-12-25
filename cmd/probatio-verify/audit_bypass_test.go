@@ -2,7 +2,6 @@ package main
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -118,10 +117,7 @@ entry flow main() -> Result<Unit, Error>
 
 	// P1: --purity-lock does not fall through to knownPureStdlib when lockOK == false.
 	t.Run("P1_PurityLockNoFallthroughToKnownPure", func(t *testing.T) {
-		lockPath := filepath.Join(t.TempDir(), "utf8.lock.json")
-		if out, err := exec.Command(compiler, "scan-purity", "--pkg", "unicode/utf8", "--out", lockPath).CombinedOutput(); err != nil {
-			t.Fatalf("scan-purity failed: %v\n%s", err, out)
-		}
+		lockPath := cachedScanPurity(t, compiler, "unicode/utf8")
 		// strings.ToUpper is in knownPureStdlib but absent from utf8.lock.json -> FAIL/PURITY_LOCK_REJECTED.
 		rep := verifyModuleWithOptions(baseMod, baseManifest, lockPath)
 		if rep.Verdict != "FAIL" || !hasFinding(rep, "FAIL", "PURITY_LOCK_REJECTED") {

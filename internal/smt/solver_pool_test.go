@@ -4,80 +4,14 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
 
-// buildResetCountingZ3 builds a tiny fake z3 binary that records every spawn
-// and every `(reset)` command, fails loudly if it ever sees `(echo ...)`, and
-// answers `unsat` to every `(check-sat)`.
-func buildResetCountingZ3(t *testing.T, logPath string) string {
-	t.Helper()
-	dir := t.TempDir()
-	src := fmt.Sprintf(`package main
-
-import (
-	"bufio"
-	"os"
-	"strings"
-)
-
-func appendLog(line string) {
-	f, err := os.OpenFile(%q, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return
-	}
-	_, _ = f.WriteString(line + "\n")
-	_ = f.Close()
-}
-
-func main() {
-	for _, a := range os.Args[1:] {
-		if a == "--version" || a == "-version" {
-			_, _ = os.Stdout.WriteString("Z3 version 4.13.0 - fake\n")
-			return
-		}
-	}
-	appendLog("SPAWN")
-	sc := bufio.NewScanner(os.Stdin)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		switch {
-		case line == "(reset)":
-			appendLog("RESET")
-		case strings.HasPrefix(line, "(echo"):
-			appendLog("FORBIDDEN_ECHO")
-			_, _ = os.Stdout.WriteString("(error \"echo forbidden\")\n")
-		case line == "(check-sat)":
-			_, _ = os.Stdout.WriteString("unsat\n")
-		case line == "(exit)":
-			return
-		}
-	}
-}
-`, logPath)
-	srcPath := filepath.Join(dir, "main.go")
-	if err := os.WriteFile(srcPath, []byte(src), 0o600); err != nil {
-		t.Fatalf("write fake z3: %v", err)
-	}
-	binName := "z3"
-	if runtime.GOOS == "windows" {
-		binName += ".exe"
-	}
-	binPath := filepath.Join(dir, binName)
-	cmd := exec.Command("go", "build", "-o", binPath, srcPath)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build fake z3: %v\n%s", err, out)
-	}
-	return binPath
-}
-
 func TestSolverPoolReusesSessionsWithResetWithoutEcho(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "events.log")
-	fakeZ3 := buildResetCountingZ3(t, logPath)
+	fakeZ3 := installLinkedMockSolver(t, "", "reset-counting-z3", "z3", map[string]string{"log": logPath})
 
 	const numUnits = 12
 	units := make([]*FuncUnit, numUnits)

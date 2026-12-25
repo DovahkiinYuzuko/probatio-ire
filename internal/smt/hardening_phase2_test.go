@@ -30,7 +30,7 @@ func checkInlineIRE(t *testing.T, src string) *checker.CheckedProgram {
 // F1: String ordering and concatenation must use native SMT strings and never lower to BV64 intern IDs.
 func TestF1StringOpsUseNativeStringsAndFailClosed(t *testing.T) {
 	z3 := requireZ3(t)
-	ctx := context.Background()
+	ctx := testZ3Context(t)
 
 	// Previously "z" received intern ID 1 and "a" received intern ID 2, so "z" < "a" evaluated to true (and its negation was pruned as unsat).
 	cpFalse := checkInlineIRE(t, `
@@ -108,7 +108,7 @@ flow f(s: string) -> Result<Unit, Error> read S.ok produces Good(s) {
 // F2: Nested flow calls across AssignStmt, ExprStmt, ReturnStmt, IfStmt cond, and EmitStmt must havoc schema writes.
 func TestF2NestedFlowCallsHavocSchemaWrites(t *testing.T) {
 	z3 := requireZ3(t)
-	ctx := context.Background()
+	ctx := testZ3Context(t)
 
 	cases := []struct {
 		name string
@@ -313,7 +313,7 @@ flow verify(age: int) -> Result<Unit, Error> produces Adult(age) {
   return Ok(unit())
 }
 `)
-	res := CheckTagProofs(context.Background(), cpProg, z3)
+	res := CheckTagProofs(testZ3Context(t), cpProg, z3)
 	if len(res) != 1 || res[0].Status != "PROVED" {
 		t.Fatalf("expected unshadowed const proof to remain PROVED, got %+v", res)
 	}
@@ -352,7 +352,7 @@ flow f(x: float64) -> Result<Unit, Error> read M.ok produces Good(x) {
 // F5: Wrapping / total QF_BV arithmetic in proves must require overflow and div-by-zero definedness.
 func TestF5ProvesDefinednessGuards(t *testing.T) {
 	z3 := requireZ3(t)
-	ctx := context.Background()
+	ctx := testZ3Context(t)
 
 	badCases := []struct {
 		name string
@@ -414,7 +414,7 @@ flow f(a: int, b: int) -> Result<Unit, Error> produces SafeDiv(a, b) {
 // F6: Unreachable nondet of an uninhabited type must not emit an unconditional (assert false).
 func TestF6GuardedNondetTypeAssertionNoExFalso(t *testing.T) {
 	z3 := requireZ3(t)
-	ctx := context.Background()
+	ctx := testZ3Context(t)
 
 	cp := checkInlineIRE(t, `
 type Empty = string where prefix("a"), pattern("^b+$")
@@ -475,7 +475,7 @@ flow f(s: Astral) -> Result<Unit, Error> produces Never(s) {
   return Ok(unit())
 }
 `)
-	res := CheckTagProofs(context.Background(), cp, z3)
+	res := CheckTagProofs(testZ3Context(t), cp, z3)
 	if len(res) != 1 || res[0].Status != "UNVERIFIED" {
 		t.Fatalf("expected Astral negated regex proof to fail closed to UNVERIFIED, got %+v", res)
 	}

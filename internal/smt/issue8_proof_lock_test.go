@@ -96,18 +96,22 @@ func installMockSolver(t *testing.T, baseName string) (binPath string, argLog st
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(exe)
-	if err != nil {
-		t.Fatal(err)
-	}
 	dir := t.TempDir()
 	name := baseName
 	if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(name), ".exe") {
 		name += ".exe"
 	}
 	binPath = filepath.Join(dir, name)
-	if err := os.WriteFile(binPath, data, 0755); err != nil {
-		t.Fatal(err)
+	// Prefer a hard link to avoid copying the multi-MB test binary per subtest
+	// (and triggering repeated AV scans on Windows); fall back to copying across volumes.
+	if err := os.Link(exe, binPath); err != nil {
+		data, rerr := os.ReadFile(exe)
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		if werr := os.WriteFile(binPath, data, 0755); werr != nil {
+			t.Fatal(werr)
+		}
 	}
 	argLog = filepath.Join(dir, "args.json")
 	return binPath, argLog

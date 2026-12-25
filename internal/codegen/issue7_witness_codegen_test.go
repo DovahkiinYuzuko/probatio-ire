@@ -11,6 +11,7 @@ import (
 
 	"probatio-ire/internal/driver"
 	"probatio-ire/internal/manifest"
+	"probatio-ire/internal/testutil"
 	"probatio-ire/runtime/rt"
 )
 
@@ -170,7 +171,8 @@ flow main() -> Result<Unit, Error>
 	if err := os.WriteFile(manifestPath, mOut, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	vCmd := exec.Command("go", "run", "./cmd/probatio-verify", outDir, manifestPath)
+	verifyBin := testutil.ToolBinary(t, "probatio-verify")
+	vCmd := exec.Command(verifyBin, outDir, manifestPath)
 	vCmd.Dir = root
 	if vOut, err := vCmd.CombinedOutput(); err != nil {
 		t.Fatalf("probatio-verify failed on generated module: %v\n%s", err, string(vOut))

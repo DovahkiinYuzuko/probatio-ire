@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"probatio-ire/internal/driver"
+	"probatio-ire/internal/testutil"
 )
 
 // TestDecodeParityAcrossValidateCodegenAndApply ensures driver.ValidateData,
@@ -17,15 +18,9 @@ import (
 // accept/reject decisions across boundary JSON values.
 func TestDecodeParityAcrossValidateCodegenAndApply(t *testing.T) {
 	t.Parallel()
-	root := repoRoot(t)
 	work := t.TempDir()
 
-	applyBin := filepath.Join(work, exeName("probatio-apply"))
-	cmdBuildApply := exec.Command("go", "build", "-o", applyBin, "./cmd/probatio-apply")
-	cmdBuildApply.Dir = root
-	if out, err := cmdBuildApply.CombinedOutput(); err != nil {
-		t.Fatalf("build probatio-apply failed: %v\n%s", err, out)
-	}
+	applyBin := testutil.ToolBinary(t, "probatio-apply")
 
 	contractSrc := `
 type Code = string where nonempty, len(2..4), prefix("A"), contains("B"), suffix("Z"), pattern("^A.*Z$")

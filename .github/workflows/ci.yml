@@ -24,23 +24,48 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-          check-latest: true
+          check-latest: false
           cache: false
+
+      - name: Resolve Go build cache path
+        id: go-cache-path
+        shell: bash
+        run: echo "dir=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Go build cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.go-cache-path.outputs.dir }}
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', '**/*.go') }}
+          restore-keys: |
+            go-build-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Show Go version
         run: go version
 
+      - name: Install Z3 CLI (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends z3
+          which z3
+          z3 --version
+
       - name: Run go vet
         run: go vet ./...
 
-      - name: Run Go tests (Unix)
+      - name: Run Go tests with Z3 required (Unix)
         if: runner.os != 'Windows'
+        env:
+          PROBATIO_REQUIRE_Z3: "1"
         run: go test -count=1 ./...
 
       - name: Run Go tests (Windows)
@@ -435,57 +460,20 @@ jobs:
           '@ | python -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Run strict JSON fuzz smoke
+      - name: Run example prove smoke checks with Z3 (Unix)
         if: runner.os != 'Windows'
-        run: go test -fuzz=FuzzParseStrictJSON -fuzztime=10s ./runtime/rt
-
-  go-test-z3:
-    name: Go test & prove with Z3 (ubuntu-latest)
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          check-latest: true
-          cache: false
-
-      - name: Show Go version
-        run: go version
-
-      - name: Install Z3 CLI
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends z3
-          which z3
-          z3 --version
-
-      - name: Run Go tests with Z3 required
-        env:
-          PROBATIO_REQUIRE_Z3: "1"
-        run: go test -count=1 ./...
-
-      - name: Build probatio-ire binary
-        run: go build -o "${{ runner.temp }}/probatio-ire" ./cmd/probatio-ire
-
-      - name: Run example prove smoke checks with Z3
-        shell: bash
-        run: |
-          set -euo pipefail
+          BIN_DIR="${RUNNER_TEMP}/probatio-bin"
           for ex in examples/dogfood_baseline examples/formal_stdlib; do
             echo "=== prove --solver z3 ${ex} (expect PASS=0) ==="
-            "${{ runner.temp }}/probatio-ire" prove --solver z3 "$ex"
+            "${BIN_DIR}/probatio-ire" prove --solver z3 "$ex"
           done
           for ex in examples/theme_app examples/release_gate; do
             echo "=== prove --solver z3 ${ex} (expect PASS=0 or UNVERIFIED=2) ==="
             set +e
-            "${{ runner.temp }}/probatio-ire" prove --solver z3 "$ex"
+            "${BIN_DIR}/probatio-ire" prove --solver z3 "$ex"
             PROVE_EC=$?
             set -e
             if [ "$PROVE_EC" -ne 0 ] && [ "$PROVE_EC" -ne 2 ]; then
@@ -494,26 +482,43 @@ jobs:
             fi
           done
 
+      - name: Run strict JSON fuzz smoke
+        if: runner.os != 'Windows'
+        run: go test -fuzz=FuzzParseStrictJSON -fuzztime=10s ./runtime/rt
+
   oracle-verify:
     name: Python Z3 & Hypothesis oracle
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-          check-latest: true
+          check-latest: false
           cache: false
+
+      - name: Resolve Go build cache path
+        id: go-cache-path
+        shell: bash
+        run: echo "dir=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Go build cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.go-cache-path.outputs.dir }}
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', '**/*.go') }}
+          restore-keys: |
+            go-build-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Build probatio-ire binary
         run: go build -o "${{ runner.temp }}/probatio-ire" ./cmd/probatio-ire
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
 

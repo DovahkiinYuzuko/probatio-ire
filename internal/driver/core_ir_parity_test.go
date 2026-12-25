@@ -10,6 +10,7 @@ import (
 	"probatio-ire/internal/checker"
 	"probatio-ire/internal/driver"
 	"probatio-ire/internal/manifest"
+	"probatio-ire/internal/testutil"
 )
 
 func runCoreIRParityCase(t *testing.T, name string, ireSrc string, extraFiles map[string]string, wantOut string, checkMainGo func(t *testing.T, mainGo string)) {
@@ -68,7 +69,8 @@ func runCoreIRParityCase(t *testing.T, name string, ireSrc string, extraFiles ma
 	if err := os.WriteFile(manifestPath, mBytes, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	verifyCmd := exec.Command("go", "run", "./cmd/probatio-verify", modDir, manifestPath)
+	verifyBin := testutil.ToolBinary(t, "probatio-verify")
+	verifyCmd := exec.Command(verifyBin, modDir, manifestPath)
 	verifyCmd.Dir = root
 	if vout, err := verifyCmd.CombinedOutput(); err != nil {
 		t.Fatalf("%s: probatio-verify failed: %v\n%s", name, err, string(vout))
@@ -94,6 +96,7 @@ func runCoreIRParityCase(t *testing.T, name string, ireSrc string, extraFiles ma
 func TestCoreIRParityAcrossCheckerProveSMTCodegenAndVerify(t *testing.T) {
 	t.Parallel()
 	t.Run("short_circuit_guarded_div_and_tag", func(t *testing.T) {
+		t.Parallel()
 		src := `
 tag Ready
 
@@ -128,6 +131,7 @@ entry flow main() -> Unit {
 	})
 
 	t.Run("local_method_calls", func(t *testing.T) {
+		t.Parallel()
 		src := `
 entry flow main() -> Unit {
   let xs: List<int> = [1, 2]
@@ -141,6 +145,7 @@ entry flow main() -> Unit {
 	})
 
 	t.Run("deferred_tag_match_try_emit_invalidation", func(t *testing.T) {
+		t.Parallel()
 		src := `
 schema Cfg @ "cfg.json" {
   a: string
@@ -205,6 +210,7 @@ entry flow main() -> Result<Unit, Error>
 	})
 
 	t.Run("loop_dbm_proved_safe_elision", func(t *testing.T) {
+		t.Parallel()
 		src := `
 fn sumDiff(n: int where 0..1000) -> int {
   var i = 0
