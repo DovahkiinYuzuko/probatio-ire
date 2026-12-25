@@ -1530,7 +1530,7 @@ func commonProofMeta(prior *loadedPlan, plans []*loadedPlan) *rt.PlanProofMeta {
 	}
 	check := func(pm *rt.PlanProofMeta) bool {
 		if pm == nil {
-			return true
+			return false
 		}
 		if want == nil {
 			cp := *pm

@@ -495,11 +495,8 @@ func decodePlanProofMeta(n *rt.JsonNode) (*rt.PlanProofMeta, error) {
 		case "axioms":
 			pm.Axioms, err = decodeStrings(f.Node, "proof_meta.axioms")
 			if err == nil {
-				for _, ax := range pm.Axioms {
-					if aerr := rt.ValidateProofAxiomCategory(ax, true); aerr != nil {
-						err = fmt.Errorf("proof_meta.axioms: %w", aerr)
-						break
-					}
+				if aerr := rt.ValidateLeanAxiomCategoryList(pm.Axioms, true); aerr != nil {
+					err = fmt.Errorf("proof_meta.axioms: %w", aerr)
 				}
 			}
 		case "verified_vcs":
@@ -517,8 +514,8 @@ func decodePlanProofMeta(n *rt.JsonNode) (*rt.PlanProofMeta, error) {
 			pm.Signed, err = expectBool(f.Node, "proof_meta.signed")
 		case "key_id":
 			pm.KeyID, err = expectString(f.Node, "proof_meta.key_id")
-			if err == nil && pm.KeyID == "" {
-				err = fmt.Errorf("proof_meta.key_id must be non-empty when present")
+			if err == nil && !rt.IsLowerKeyIDHex(pm.KeyID) {
+				err = fmt.Errorf("proof_meta.key_id must be 32 lowercase hex chars when present")
 			}
 		default:
 			return nil, fmt.Errorf("unknown proof_meta field %q", f.Key)

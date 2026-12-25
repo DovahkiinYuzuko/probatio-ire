@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"fmt"
+	"math"
 	"regexp"
 	"sort"
 	"strconv"
@@ -24,23 +25,27 @@ type LeanProofMeta struct {
 	Tactic              string   `json:"tactic"`
 	Axioms              []string `json:"axioms"`
 	PreludeSHA256       string   `json:"prelude_sha256,omitempty"`
+	PreludeCoreSHA256   string   `json:"prelude_core_sha256,omitempty"`
 	CoreSoundnessSHA256 string   `json:"core_soundness_sha256,omitempty"`
+	LakefileSHA256      string   `json:"lakefile_sha256,omitempty"`
+	LakeManifestSHA256  string   `json:"lake_manifest_sha256,omitempty"`
 	TCBNote             string   `json:"tcb_note,omitempty"`
 }
 
 // ProofLock records SHA-256 digests of SMT-LIB2 QF_BV verification conditions
 // discharged by an external solver or Lean 4 `bv_decide`.
 type ProofLock struct {
-	Version       int              `json:"version"`
-	Logic         string           `json:"logic"`
-	Solver        string           `json:"solver"`
-	SolverVersion string           `json:"solver_version,omitempty"`
-	SolverFlags   []string         `json:"solver_flags,omitempty"`
-	SolverSeed    *int             `json:"solver_seed,omitempty"`
-	LeanProof     *LeanProofMeta   `json:"lean_proof,omitempty"`
-	Entries       []ProofLockEntry `json:"entries"`
-	KeyID         string           `json:"key_id,omitempty"`
-	Signature     string           `json:"signature,omitempty"`
+	Version        int              `json:"version"`
+	Logic          string           `json:"logic"`
+	Solver         string           `json:"solver"`
+	SolverVersion  string           `json:"solver_version,omitempty"`
+	SolverFlags    []string         `json:"solver_flags,omitempty"`
+	SolverSeed     *int             `json:"solver_seed,omitempty"`
+	ManifestSHA256 string           `json:"manifest_sha256,omitempty"`
+	LeanProof      *LeanProofMeta   `json:"lean_proof,omitempty"`
+	Entries        []ProofLockEntry `json:"entries"`
+	KeyID          string           `json:"key_id,omitempty"`
+	Signature      string           `json:"signature,omitempty"`
 }
 
 // ProofLockEntry pins one solver-proved SMT verification condition.
@@ -111,12 +116,17 @@ func CanonicalAllowedProofSolver(raw string) (string, bool) {
 }
 
 // ValidateLeanAxiomCategoryList validates normalized axiom category names stored
-// in proof.lock.json (`lean_proof.axioms`).
+// in proof.lock.json (`lean_proof.axioms`), rejecting unknown and duplicate entries.
 func ValidateLeanAxiomCategoryList(cats []string, allowNativeBVDecide bool) error {
+	seen := make(map[string]bool, len(cats))
 	for _, c := range cats {
 		if err := ValidateProofAxiomCategory(c, allowNativeBVDecide); err != nil {
 			return err
 		}
+		if seen[c] {
+			return fmt.Errorf("duplicate axiom category %q", c)
+		}
+		seen[c] = true
 	}
 	return nil
 }
@@ -191,6 +201,9 @@ func ProofLockTranscript(pl ProofLock) []byte {
 	} else {
 		write("solver_seed", "<none>")
 	}
+	if pl.ManifestSHA256 != "" {
+		write("manifest_sha256", pl.ManifestSHA256)
+	}
 	if pl.LeanProof != nil {
 		write("lean_toolchain", pl.LeanProof.Toolchain)
 		write("lean_tactic", pl.LeanProof.Tactic)
@@ -203,7 +216,16 @@ func ProofLockTranscript(pl ProofLock) []byte {
 		if pl.LeanProof.PreludeSHA256 != "" {
 			write("lean_prelude_sha256", pl.LeanProof.PreludeSHA256)
 		}
+		if pl.LeanProof.PreludeCoreSHA256 != "" {
+			write("lean_prelude_core_sha256", pl.LeanProof.PreludeCoreSHA256)
+		}
 		write("lean_core_soundness_sha256", pl.LeanProof.CoreSoundnessSHA256)
+		if pl.LeanProof.LakefileSHA256 != "" {
+			write("lean_lakefile_sha256", pl.LeanProof.LakefileSHA256)
+		}
+		if pl.LeanProof.LakeManifestSHA256 != "" {
+			write("lean_lake_manifest_sha256", pl.LeanProof.LakeManifestSHA256)
+		}
 		write("lean_tcb_note", pl.LeanProof.TCBNote)
 	}
 	entries := append([]ProofLockEntry(nil), pl.Entries...)
@@ -264,16 +286,17 @@ func LoadProofLockBytes(path string, raw []byte) (*ProofLock, error) {
 		return nil, fmt.Errorf("proof lock %q: root must be a JSON object", path)
 	}
 	allowedRoot := map[string]bool{
-		"version":        true,
-		"logic":          true,
-		"solver":         true,
-		"solver_version": true,
-		"solver_flags":   true,
-		"solver_seed":    true,
-		"lean_proof":     true,
-		"entries":        true,
-		"key_id":         true,
-		"signature":      true,
+		"version":         true,
+		"logic":           true,
+		"solver":          true,
+		"solver_version":  true,
+		"solver_flags":    true,
+		"solver_seed":     true,
+		"manifest_sha256": true,
+		"lean_proof":      true,
+		"entries":         true,
+		"key_id":          true,
+		"signature":       true,
 	}
 	for _, f := range root.Fields {
 		if !allowedRoot[f.Key] {
@@ -338,8 +361,22 @@ func LoadProofLockBytes(path string, raw []byte) (*ProofLock, error) {
 		if err != nil {
 			return nil, fmt.Errorf("proof lock %q: %w", path, err)
 		}
+		if n < int64(math.MinInt) || n > int64(math.MaxInt) {
+			return nil, fmt.Errorf("proof lock %q: root.solver_seed out of int range: %d", path, n)
+		}
 		s := int(n)
 		solverSeed = &s
+	}
+	var manifestSHA string
+	if _, has := root.Index["manifest_sha256"]; has {
+		var err error
+		manifestSHA, err = plExpectString(root, "manifest_sha256", "root")
+		if err != nil {
+			return nil, fmt.Errorf("proof lock %q: %w", path, err)
+		}
+		if !IsLowerSHA256Hex(manifestSHA) {
+			return nil, fmt.Errorf("proof lock %q: root.manifest_sha256 must be 64 lowercase hex chars", path)
+		}
 	}
 	var leanProof *LeanProofMeta
 	if idx, has := root.Index["lean_proof"]; has {
@@ -364,8 +401,8 @@ func LoadProofLockBytes(path string, raw []byte) (*ProofLock, error) {
 	if hasKeyID {
 		var err error
 		keyID, err = plExpectString(root, "key_id", "root")
-		if err != nil || strings.TrimSpace(keyID) == "" {
-			return nil, fmt.Errorf("proof lock %q: root.key_id must be a non-empty string", path)
+		if err != nil || !IsLowerKeyIDHex(keyID) {
+			return nil, fmt.Errorf("proof lock %q: root.key_id must be 32 lowercase hex chars", path)
 		}
 		signature, err = plExpectString(root, "signature", "root")
 		if err != nil || strings.TrimSpace(signature) == "" {
@@ -421,12 +458,12 @@ func LoadProofLockBytes(path string, raw []byte) (*ProofLock, error) {
 			return nil, err
 		}
 		line, err := plExpectInt(el, "line", ctx)
-		if err != nil || line <= 0 {
-			return nil, fmt.Errorf("proof lock %q: %s.line must be a positive integer", path, ctx)
+		if err != nil || line <= 0 || line > int64(math.MaxInt) {
+			return nil, fmt.Errorf("proof lock %q: %s.line must be a positive integer within int range", path, ctx)
 		}
 		col, err := plExpectInt(el, "col", ctx)
-		if err != nil || col <= 0 {
-			return nil, fmt.Errorf("proof lock %q: %s.col must be a positive integer", path, ctx)
+		if err != nil || col <= 0 || col > int64(math.MaxInt) {
+			return nil, fmt.Errorf("proof lock %q: %s.col must be a positive integer within int range", path, ctx)
 		}
 		status, err := plExpectString(el, "status", ctx)
 		if err != nil {
@@ -477,16 +514,17 @@ func LoadProofLockBytes(path string, raw []byte) (*ProofLock, error) {
 		})
 	}
 	return &ProofLock{
-		Version:       int(ver),
-		Logic:         logic,
-		Solver:        solver,
-		SolverVersion: solverVer,
-		SolverFlags:   solverFlags,
-		SolverSeed:    solverSeed,
-		LeanProof:     leanProof,
-		Entries:       entries,
-		KeyID:         keyID,
-		Signature:     signature,
+		Version:        int(ver),
+		Logic:          logic,
+		Solver:         solver,
+		SolverVersion:  solverVer,
+		SolverFlags:    solverFlags,
+		SolverSeed:     solverSeed,
+		ManifestSHA256: manifestSHA,
+		LeanProof:      leanProof,
+		Entries:        entries,
+		KeyID:          keyID,
+		Signature:      signature,
 	}, nil
 }
 
@@ -499,7 +537,10 @@ func parseLeanProofMeta(path string, n *JsonNode) (*LeanProofMeta, error) {
 		"tactic":                true,
 		"axioms":                true,
 		"prelude_sha256":        true,
+		"prelude_core_sha256":   true,
 		"core_soundness_sha256": true,
+		"lakefile_sha256":       true,
+		"lake_manifest_sha256":  true,
 		"tcb_note":              true,
 	}
 	for _, f := range n.Fields {
@@ -540,12 +581,33 @@ func parseLeanProofMeta(path string, n *JsonNode) (*LeanProofMeta, error) {
 	if !IsLowerSHA256Hex(preludeSHA) {
 		return nil, fmt.Errorf("proof lock %q: root.lean_proof.prelude_sha256 must be 64 lowercase hex chars", path)
 	}
+	var preludeCoreSHA string
+	if _, has := n.Index["prelude_core_sha256"]; has {
+		preludeCoreSHA, err = plExpectString(n, "prelude_core_sha256", "root.lean_proof")
+		if err != nil || !IsLowerSHA256Hex(preludeCoreSHA) {
+			return nil, fmt.Errorf("proof lock %q: root.lean_proof.prelude_core_sha256 must be 64 lowercase hex chars", path)
+		}
+	}
 	coreSHA, err := plExpectString(n, "core_soundness_sha256", "root.lean_proof")
 	if err != nil {
 		return nil, err
 	}
 	if !IsLowerSHA256Hex(coreSHA) {
 		return nil, fmt.Errorf("proof lock %q: root.lean_proof.core_soundness_sha256 must be 64 lowercase hex chars", path)
+	}
+	var lakefileSHA string
+	if _, has := n.Index["lakefile_sha256"]; has {
+		lakefileSHA, err = plExpectString(n, "lakefile_sha256", "root.lean_proof")
+		if err != nil || !IsLowerSHA256Hex(lakefileSHA) {
+			return nil, fmt.Errorf("proof lock %q: root.lean_proof.lakefile_sha256 must be 64 lowercase hex chars", path)
+		}
+	}
+	var lakeManifestSHA string
+	if _, has := n.Index["lake_manifest_sha256"]; has {
+		lakeManifestSHA, err = plExpectString(n, "lake_manifest_sha256", "root.lean_proof")
+		if err != nil || !IsLowerSHA256Hex(lakeManifestSHA) {
+			return nil, fmt.Errorf("proof lock %q: root.lean_proof.lake_manifest_sha256 must be 64 lowercase hex chars", path)
+		}
 	}
 	var tcbNote string
 	if _, has := n.Index["tcb_note"]; has {
@@ -559,7 +621,10 @@ func parseLeanProofMeta(path string, n *JsonNode) (*LeanProofMeta, error) {
 		Tactic:              tactic,
 		Axioms:              axs,
 		PreludeSHA256:       preludeSHA,
+		PreludeCoreSHA256:   preludeCoreSHA,
 		CoreSoundnessSHA256: coreSHA,
+		LakefileSHA256:      lakefileSHA,
+		LakeManifestSHA256:  lakeManifestSHA,
 		TCBNote:             tcbNote,
 	}, nil
 }

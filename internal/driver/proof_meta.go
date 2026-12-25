@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"os"
+	"path/filepath"
 	"probatio-ire/internal/diag"
 	"probatio-ire/internal/smt"
 	"probatio-ire/runtime/rt"
@@ -43,7 +43,26 @@ func attachProofMetaToPlanFile(planPath string, v *verifiedProofLock) []diag.Dia
 		return nil
 	}
 	meta := buildPlanProofMetaFromVerified(v)
-	planRaw, err := os.ReadFile(planPath)
+	absPath, err := filepath.Abs(planPath)
+	if err != nil {
+		return []diag.Diagnostic{{
+			Code:     "PIRE502",
+			Rule:     "io_error",
+			Category: diag.CatCodeFix,
+			Message:  fmt.Sprintf("failed to resolve generated plan %q for proof_meta: %v", planPath, err),
+		}}
+	}
+	parentRoot, baseName, err := rt.OpenNoSymlinkParentRoot(absPath)
+	if err != nil {
+		return []diag.Diagnostic{{
+			Code:     "PIRE502",
+			Rule:     "io_error",
+			Category: diag.CatCodeFix,
+			Message:  fmt.Sprintf("failed to open parent of generated plan %q safely: %v", planPath, err),
+		}}
+	}
+	planRaw, _, err := rt.ReadFileNoSymlink(parentRoot, baseName, planPath)
+	_ = parentRoot.Close()
 	if err != nil {
 		return []diag.Diagnostic{{
 			Code:     "PIRE502",
@@ -61,21 +80,32 @@ func attachProofMetaToPlanFile(planPath string, v *verifiedProofLock) []diag.Dia
 			Message:  fmt.Sprintf("failed to strictly parse generated plan %q for proof_meta: %v", planPath, err),
 		}}
 	}
-	var doc rt.PlanDoc
-	if err := json.Unmarshal(planRaw, &doc); err != nil {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(planRaw, &fields); err != nil || fields == nil {
 		return []diag.Diagnostic{{
 			Code:     "PIRE502",
 			Rule:     "io_error",
 			Category: diag.CatCodeFix,
-			Message:  fmt.Sprintf("failed to decode generated plan %q for proof_meta: %v", planPath, err),
+			Message:  fmt.Sprintf("failed to decode generated plan %q object for proof_meta: %v", planPath, err),
 		}}
 	}
-	doc.ProofMeta = meta
+	var metaBuf bytes.Buffer
+	metaEnc := json.NewEncoder(&metaBuf)
+	metaEnc.SetEscapeHTML(false)
+	if err := metaEnc.Encode(meta); err != nil {
+		return []diag.Diagnostic{{
+			Code:     "PIRE502",
+			Rule:     "io_error",
+			Category: diag.CatCodeFix,
+			Message:  fmt.Sprintf("failed to encode proof_meta for plan %q: %v", planPath, err),
+		}}
+	}
+	fields["proof_meta"] = json.RawMessage(bytes.TrimSpace(metaBuf.Bytes()))
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
-	if err := enc.Encode(doc); err != nil {
+	if err := enc.Encode(fields); err != nil {
 		return []diag.Diagnostic{{
 			Code:     "PIRE502",
 			Rule:     "io_error",
@@ -83,7 +113,7 @@ func attachProofMetaToPlanFile(planPath string, v *verifiedProofLock) []diag.Dia
 			Message:  fmt.Sprintf("failed to encode plan %q with proof_meta: %v", planPath, err),
 		}}
 	}
-	if err := rt.WriteFileAtomic(planPath, buf.Bytes(), 0644); err != nil {
+	if err := rt.WriteFileAtomic(absPath, buf.Bytes(), 0644); err != nil {
 		return []diag.Diagnostic{{
 			Code:     "PIRE502",
 			Rule:     "io_error",

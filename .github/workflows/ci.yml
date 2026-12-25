@@ -665,11 +665,16 @@ jobs:
         run: |
           set -euo pipefail
           if [ ! -x "$HOME/.elan/bin/elan" ]; then
-            curl -sSf https://elan.lean-lang.org/elan-init.sh | sh -s -- --default-toolchain none -y
+            tmp="$(mktemp -d)"
+            trap 'rm -rf "$tmp"' EXIT
+            curl -sSfL "https://github.com/leanprover/elan/releases/download/v4.5.0/elan-x86_64-unknown-linux-gnu.tar.gz" -o "$tmp/elan.tar.gz"
+            echo "797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4  $tmp/elan.tar.gz" | sha256sum -c -
+            tar -xzf "$tmp/elan.tar.gz" -C "$tmp"
+            "$tmp/elan-init" -y --default-toolchain none --no-modify-path
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
-          "$HOME/.elan/bin/elan" override set --path formal/lean "$LEAN_TOOLCHAIN" || true
+          "$HOME/.elan/bin/elan" override set --path formal/lean "$LEAN_TOOLCHAIN"
           (cd formal/lean && "$HOME/.elan/bin/lean" --version && "$HOME/.elan/bin/lake" --version)
 
       - name: Check forbidden Lean syntax
@@ -678,17 +683,76 @@ jobs:
           python3 - <<'PY'
           import pathlib, re, sys
 
+          def strip_lean_comments_and_strings(text: str) -> str:
+              out = []
+              i = 0
+              n = len(text)
+              block = 0
+              in_str = False
+              while i < n:
+                  ch = text[i]
+                  nxt = text[i:i+2]
+                  if block > 0:
+                      if nxt == "/-":
+                          block += 1
+                          out.append("  ")
+                          i += 2
+                      elif nxt == "-/":
+                          block -= 1
+                          out.append("  ")
+                          i += 2
+                      elif ch == "\n":
+                          out.append("\n")
+                          i += 1
+                      else:
+                          out.append(" ")
+                          i += 1
+                      continue
+                  if in_str:
+                      if ch == "\\" and i + 1 < n:
+                          out.append("\n" if text[i+1] == "\n" else " ")
+                          i += 2
+                          continue
+                      if ch == '"':
+                          in_str = False
+                      out.append("\n" if ch == "\n" else " ")
+                      i += 1
+                      continue
+                  if nxt == "/-":
+                      block = 1
+                      out.append("  ")
+                      i += 2
+                  elif nxt == "--":
+                      while i < n and text[i] != "\n":
+                          out.append(" ")
+                          i += 1
+                  elif ch == '"':
+                      in_str = True
+                      out.append(" ")
+                      i += 1
+                  else:
+                      out.append(ch)
+                      i += 1
+              return "".join(out)
+
           root = pathlib.Path("formal/lean")
-          forbidden = re.compile(r"\bsorry\b|\badmit\b|^\s*axiom\s|\bnative_decide\b|\bunsafe\b|@\[extern|@\[implemented_by", re.M)
+          forbidden = re.compile(
+              r"\bsorry\b|\badmit\b|\bnative_decide\b|\bunsafe\b|\bpartial\s+def\b"
+              r"|@\[\s*extern\b|@\[\s*implemented_by\b|\bLean\.ofReduceBool\b|\bLean\.trustCompiler\b"
+              r"|^\s*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable)\s+)*axiom\s"
+              r"|\b(?:private|protected|noncomputable)\s+axiom\s",
+              re.M,
+          )
           errors = []
           checked = 0
           for p in sorted(root.rglob("*.lean")):
               if ".lake" in p.parts:
                   continue
               checked += 1
-              text = p.read_text(encoding="utf-8")
-              for m in forbidden.finditer(text):
-                  line = text.count("\n", 0, m.start()) + 1
+              raw = p.read_text(encoding="utf-8")
+              cleaned = strip_lean_comments_and_strings(raw)
+              for m in forbidden.finditer(cleaned):
+                  line = cleaned.count("\n", 0, m.start()) + 1
                   errors.append(f"{p}:{line}: forbidden construct {m.group(0)!r}")
           if checked == 0:
               print("ERROR: no .lean files found under formal/lean", file=sys.stderr)
@@ -703,97 +767,142 @@ jobs:
         working-directory: formal/lean
         run: lake build
 
-      - name: Verify CoreBVSoundness uses only standard 3 axioms
+      - name: Verify PreludeCore and CoreBVSoundness use only standard 3 axioms
         working-directory: formal/lean
         shell: bash
         run: |
           python3 - <<'PY'
           import pathlib, re, subprocess, sys
 
-          src = pathlib.Path("Probatio/CoreBVSoundness.lean").read_text(encoding="utf-8")
-          scope_stack = []
-          theorems = []
-          in_block_comment = 0
-          for raw in src.splitlines():
-              cleaned = []
+          def strip_lean_comments_and_strings(text: str) -> str:
+              out = []
               i = 0
-              while i < len(raw):
-                  if in_block_comment > 0:
-                      if raw[i:i+2] == "/-":
-                          in_block_comment += 1
+              n = len(text)
+              block = 0
+              in_str = False
+              while i < n:
+                  ch = text[i]
+                  nxt = text[i:i+2]
+                  if block > 0:
+                      if nxt == "/-":
+                          block += 1
+                          out.append("  ")
                           i += 2
-                      elif raw[i:i+2] == "-/":
-                          in_block_comment -= 1
+                      elif nxt == "-/":
+                          block -= 1
+                          out.append("  ")
                           i += 2
+                      elif ch == "\n":
+                          out.append("\n")
+                          i += 1
                       else:
+                          out.append(" ")
                           i += 1
                       continue
-                  if raw[i:i+2] == "/-":
-                      in_block_comment += 1
-                      i += 2
+                  if in_str:
+                      if ch == "\\" and i + 1 < n:
+                          out.append("\n" if text[i+1] == "\n" else " ")
+                          i += 2
+                          continue
+                      if ch == '"':
+                          in_str = False
+                      out.append("\n" if ch == "\n" else " ")
+                      i += 1
                       continue
-                  if raw[i:i+2] == "--":
-                      break
-                  cleaned.append(raw[i])
-                  i += 1
-              line = "".join(cleaned).strip()
-              if not line:
-                  continue
-              m_ns = re.match(r"^namespace\s+([A-Za-z0-9_.]+)$", line)
-              if m_ns:
-                  scope_stack.append(("ns", m_ns.group(1)))
-                  continue
-              if re.match(r"^(?:mutual|section)(?:\s|$)", line):
-                  scope_stack.append(("other", None))
-                  continue
-              m_end = re.match(r"^end(?:\s+([A-Za-z0-9_.]+))?$", line)
-              if m_end and scope_stack:
-                  end_name = m_end.group(1)
-                  kind, name = scope_stack[-1]
-                  if end_name is None or (kind == "ns" and (name == end_name or name.endswith("." + end_name))):
-                      scope_stack.pop()
-                  continue
-              m_thm = re.match(r"^(?:theorem|lemma)\s+([A-Za-z0-9_]+)\b", line)
-              if m_thm:
-                  ns_parts = [name for kind, name in scope_stack if kind == "ns"]
-                  full = ".".join(ns_parts + [m_thm.group(1)])
-                  theorems.append(full)
+                  if nxt == "/-":
+                      block = 1
+                      out.append("  ")
+                      i += 2
+                  elif nxt == "--":
+                      while i < n and text[i] != "\n":
+                          out.append(" ")
+                          i += 1
+                  elif ch == '"':
+                      in_str = True
+                      out.append(" ")
+                      i += 1
+                  else:
+                      out.append(ch)
+                      i += 1
+              return "".join(out)
 
-          if not theorems:
-              print("ERROR: no theorems extracted from CoreBVSoundness.lean", file=sys.stderr)
-              sys.exit(1)
+          def extract_public_theorems(path: pathlib.Path):
+              src = strip_lean_comments_and_strings(path.read_text(encoding="utf-8"))
+              scope_stack = []
+              theorems = []
+              skipped_private = 0
+              thm_re = re.compile(
+                  r"^(?:@\[[^\]]*\]\s*)*(?:(?P<vis>private|protected|noncomputable)\s+)*(?:theorem|lemma)\s+([A-Za-z0-9_.']+)\b"
+              )
+              for raw in src.splitlines():
+                  line = raw.strip()
+                  if not line:
+                      continue
+                  m_ns = re.match(r"^namespace\s+([A-Za-z0-9_.]+)$", line)
+                  if m_ns:
+                      scope_stack.append(("ns", m_ns.group(1)))
+                      continue
+                  if re.match(r"^(?:mutual|section)(?:\s|$)", line):
+                      scope_stack.append(("other", None))
+                      continue
+                  m_end = re.match(r"^end(?:\s+([A-Za-z0-9_.]+))?$", line)
+                  if m_end and scope_stack:
+                      end_name = m_end.group(1)
+                      kind, name = scope_stack[-1]
+                      if end_name is None or (kind == "ns" and (name == end_name or name.endswith("." + end_name))):
+                          scope_stack.pop()
+                      continue
+                  m_thm = thm_re.match(line)
+                  if m_thm:
+                      if re.match(r"^(?:@\[[^\]]*\]\s*)*private\s+", line):
+                          skipped_private += 1
+                          continue
+                      ns_parts = [name for kind, name in scope_stack if kind == "ns"]
+                      full = ".".join(ns_parts + [m_thm.group(2)])
+                      theorems.append(full)
+              return theorems, skipped_private
 
-          stdin = "import Probatio.CoreBVSoundness\n" + "\n".join(f"#print axioms {t}" for t in theorems) + "\n"
-          proc = subprocess.run(["lake", "env", "lean", "--stdin"], input=stdin, text=True, capture_output=True)
-          if proc.returncode != 0:
-              print(proc.stdout, file=sys.stderr)
-              print(proc.stderr, file=sys.stderr)
-              sys.exit(proc.returncode)
-
-          out = proc.stdout + "\n" + proc.stderr
+          targets = [
+              ("Probatio.PreludeCore", pathlib.Path("Probatio/PreludeCore.lean")),
+              ("Probatio.CoreBVSoundness", pathlib.Path("Probatio/CoreBVSoundness.lean")),
+          ]
           allowed = {"propext", "Classical.choice", "Quot.sound"}
-          deps_re = re.compile(r"'([^']+)'\s+depends on axioms:\s*\[([^\]]*)\]")
-          none_re = re.compile(r"'([^']+)'\s+does not depend on any axioms")
-          parsed = {}
-          for m in deps_re.finditer(out):
-              name = m.group(1).strip()
-              body = m.group(2).strip()
-              parsed[name] = [x.strip() for x in body.split(",") if x.strip()] if body else []
-          for m in none_re.finditer(out):
-              parsed[m.group(1).strip()] = []
-
-          errors = []
-          for t in theorems:
-              if t not in parsed:
-                  errors.append(f"missing #print axioms output for {t}")
-                  continue
-              bad = [ax for ax in parsed[t] if ax not in allowed]
-              if bad:
-                  errors.append(f"{t} uses disallowed axioms: {bad}")
-          if errors:
-              print("\n".join(errors), file=sys.stderr)
-              sys.exit(1)
-          print(f"OK: verified {len(theorems)} theorem(s) in Probatio.CoreBVSoundness use only standard 3 axioms")
+          deps_re = re.compile(r"^'([^']+)'\s+depends on axioms:\s*\[([^\]]*)\]", re.M)
+          none_re = re.compile(r"^'([^']+)'\s+does not depend on any axioms", re.M)
+          total = 0
+          for mod, p in targets:
+              theorems, skipped = extract_public_theorems(p)
+              if not theorems:
+                  print(f"ERROR: no public theorems extracted from {p}", file=sys.stderr)
+                  sys.exit(1)
+              stdin = f"import {mod}\n" + "\n".join(f"#print axioms {t}" for t in theorems) + "\n"
+              proc = subprocess.run(["lake", "env", "lean", "--stdin"], input=stdin, text=True, capture_output=True)
+              if proc.returncode != 0:
+                  print(proc.stdout, file=sys.stderr)
+                  print(proc.stderr, file=sys.stderr)
+                  sys.exit(proc.returncode)
+              out = proc.stdout + "\n" + proc.stderr
+              parsed = {}
+              for m in deps_re.finditer(out):
+                  name = m.group(1).strip()
+                  body = m.group(2).strip()
+                  parsed[name] = [x.strip() for x in body.split(",") if x.strip()] if body else []
+              for m in none_re.finditer(out):
+                  parsed[m.group(1).strip()] = []
+              errors = []
+              for t in theorems:
+                  if t not in parsed:
+                      errors.append(f"{mod}: missing #print axioms output for {t}")
+                      continue
+                  bad = [ax for ax in parsed[t] if ax not in allowed]
+                  if bad:
+                      errors.append(f"{mod}: {t} uses disallowed axioms: {bad}")
+              if errors:
+                  print("\n".join(errors), file=sys.stderr)
+                  sys.exit(1)
+              total += len(theorems)
+              print(f"OK: {mod}: verified {len(theorems)} public theorem(s) (skipped {skipped} private; checked by lake check --paranoid)")
+          print(f"OK: verified {total} theorem(s) across PreludeCore and CoreBVSoundness use only standard 3 axioms")
           PY
 
       - name: Run lake check --paranoid on pure-kernel CoreBVSoundness target
@@ -805,7 +914,7 @@ jobs:
           mkdir -p "$CORE_DIR/Probatio"
           cp formal/lean/lean-toolchain "$CORE_DIR/"
           cp formal/lean/lake-manifest.json "$CORE_DIR/"
-          cp formal/lean/Probatio/Prelude.lean "$CORE_DIR/Probatio/"
+          cp formal/lean/Probatio/PreludeCore.lean "$CORE_DIR/Probatio/"
           cp formal/lean/Probatio/CoreBVSoundness.lean "$CORE_DIR/Probatio/"
           cat > "$CORE_DIR/lakefile.toml" <<'EOF'
           name = "probatio_core_check"
@@ -813,7 +922,7 @@ jobs:
 
           [[lean_lib]]
           name = "ProbatioCore"
-          roots = ["Probatio.Prelude", "Probatio.CoreBVSoundness"]
+          roots = ["Probatio.PreludeCore", "Probatio.CoreBVSoundness"]
           EOF
           (cd "$CORE_DIR" && lake build ProbatioCore && lake check --paranoid --json | tee "${RUNNER_TEMP}/lake-check-core.json")
           {
@@ -829,8 +938,11 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
-          lake check --paranoid --json > "${RUNNER_TEMP}/lake-check-full.json" 2>&1
-          ec=$?
+          if lake check --paranoid --json > "${RUNNER_TEMP}/lake-check-full.json" 2>&1; then
+            ec=0
+          else
+            ec=$?
+          fi
           {
             echo "### lake check --paranoid (full Probatio, exit=${ec})"
             echo '```json'

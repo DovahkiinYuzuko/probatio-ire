@@ -200,7 +200,6 @@ func loadPolicy(path string) (*policyDoc, error) {
 			if err != nil {
 				return nil, err
 			}
-			pol.HasRequireProofSigned = true
 			pol.RequireProofLockSigned = b
 		case "require_proof_lock_key_id":
 			s, err := expectString(f.Node, "policy.require_proof_lock_key_id")

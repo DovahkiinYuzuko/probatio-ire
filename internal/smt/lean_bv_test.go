@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -397,12 +398,85 @@ fn unsafeAdd(a: int, b: int) -> int {
 	}
 }
 
+func stripLeanCommentsAndStrings(src string) string {
+	out := make([]byte, 0, len(src))
+	block := 0
+	inStr := false
+	for i := 0; i < len(src); {
+		ch := src[i]
+		if block > 0 {
+			if i+1 < len(src) && src[i] == '/' && src[i+1] == '-' {
+				block++
+				out = append(out, ' ', ' ')
+				i += 2
+				continue
+			}
+			if i+1 < len(src) && src[i] == '-' && src[i+1] == '/' {
+				block--
+				out = append(out, ' ', ' ')
+				i += 2
+				continue
+			}
+			if ch == '\n' {
+				out = append(out, '\n')
+			} else {
+				out = append(out, ' ')
+			}
+			i++
+			continue
+		}
+		if inStr {
+			if ch == '\\' && i+1 < len(src) {
+				if src[i+1] == '\n' {
+					out = append(out, '\n')
+				} else {
+					out = append(out, ' ')
+				}
+				i += 2
+				continue
+			}
+			if ch == '"' {
+				inStr = false
+			}
+			if ch == '\n' {
+				out = append(out, '\n')
+			} else {
+				out = append(out, ' ')
+			}
+			i++
+			continue
+		}
+		if i+1 < len(src) && src[i] == '/' && src[i+1] == '-' {
+			block = 1
+			out = append(out, ' ', ' ')
+			i += 2
+			continue
+		}
+		if i+1 < len(src) && src[i] == '-' && src[i+1] == '-' {
+			for i < len(src) && src[i] != '\n' {
+				out = append(out, ' ')
+				i++
+			}
+			continue
+		}
+		if ch == '"' {
+			inStr = true
+			out = append(out, ' ')
+			i++
+			continue
+		}
+		out = append(out, ch)
+		i++
+	}
+	return string(out)
+}
+
 func TestFormalLeanContainsNoSorryAdmitOrAxiom(t *testing.T) {
 	pdir, err := FindLeanProjectDir()
 	if err != nil {
 		t.Skipf("formal/lean not available: %v", err)
 	}
-	forbidden := regexp.MustCompile(`(?m)\bsorry\b|\badmit\b|^\s*axiom\s|\bnative_decide\b|\bunsafe\b|@\[extern|@\[implemented_by`)
+	forbidden := regexp.MustCompile(`(?m)\bsorry\b|\badmit\b|\bnative_decide\b|\bunsafe\b|\bpartial\s+def\b|@\[\s*extern\b|@\[\s*implemented_by\b|\bLean\.ofReduceBool\b|\bLean\.trustCompiler\b|^\s*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable)\s+)*axiom\s|\b(?:private|protected|noncomputable)\s+axiom\s`)
 	checked := 0
 	err = filepath.WalkDir(pdir, func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -422,8 +496,9 @@ func TestFormalLeanContainsNoSorryAdmitOrAxiom(t *testing.T) {
 			return rerr
 		}
 		checked++
-		if loc := forbidden.FindIndex(raw); loc != nil {
-			t.Errorf("forbidden Lean construct in %s: %q", path, string(raw[loc[0]:loc[1]]))
+		cleaned := stripLeanCommentsAndStrings(string(raw))
+		if loc := forbidden.FindStringIndex(cleaned); loc != nil {
+			t.Errorf("forbidden Lean construct in %s: %q", path, cleaned[loc[0]:loc[1]])
 		}
 		return nil
 	})
@@ -557,4 +632,74 @@ flow strFlow(s: string) -> Result<Unit, Error>
 			t.Fatalf("expected non-QF_BV string tag proof UNVERIFIED, got %+v", tpsStr)
 		}
 	})
+}
+
+func TestLeanBVHardeningRegressions(t *testing.T) {
+	// 1. Forbidden syntax detector catches modified axioms, partial defs, spaced extern, and compiler axioms,
+	//    while ignoring comments and string literals.
+	forbidden := regexp.MustCompile(`(?m)\bsorry\b|\badmit\b|\bnative_decide\b|\bunsafe\b|\bpartial\s+def\b|@\[\s*extern\b|@\[\s*implemented_by\b|\bLean\.ofReduceBool\b|\bLean\.trustCompiler\b|^\s*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable)\s+)*axiom\s|\b(?:private|protected|noncomputable)\s+axiom\s`)
+	shouldCatch := []string{
+		"private axiom secret : False",
+		"protected axiom secret : False",
+		"noncomputable axiom secret : False",
+		"@[irreducible] axiom secret : False",
+		"partial def loop : Nat := loop",
+		`@[ extern "c_fn" ] def f : Nat := 0`,
+		"theorem t : True := Lean.ofReduceBool",
+		"theorem t : True := Lean.trustCompiler",
+	}
+	for _, sample := range shouldCatch {
+		cleaned := stripLeanCommentsAndStrings(sample)
+		if !forbidden.MatchString(cleaned) {
+			t.Errorf("expected forbidden pattern to catch %q (cleaned=%q)", sample, cleaned)
+		}
+	}
+	shouldAllow := []string{
+		"-- private axiom commented : False",
+		"/- sorry admit native_decide -/",
+		`def s : String := "axiom fake : False"`,
+	}
+	for _, sample := range shouldAllow {
+		cleaned := stripLeanCommentsAndStrings(sample)
+		if forbidden.MatchString(cleaned) {
+			t.Errorf("expected comments/strings to be ignored for %q (cleaned=%q)", sample, cleaned)
+		}
+	}
+
+	// 2. camelCase prelude symbols are rejected as declare-const collisions.
+	for _, sym := range []string{"addOk", "minI64_128", "smtSdiv", "inI64"} {
+		u := &FuncUnit{
+			Name: "collide_" + sym, Supported: true, Logic: "QF_BV",
+			Decls: []string{fmt.Sprintf("(declare-const %s (_ BitVec 64))", sym)},
+			VCs:   []VC{{ID: "vc_1", Formula: "true"}},
+		}
+		if _, _, _, err := RenderLeanBVFile(u, u.VCs); err == nil {
+			t.Errorf("expected collision error for reserved prelude symbol %q", sym)
+		}
+	}
+
+	// 3. Anchored #print axioms parser ignores non-line-start decoy text.
+	if _, _, err := ParseAndValidateLeanAxioms("log: 'vc_0' depends on axioms: [propext]\n", []string{"vc_0"}, true); err == nil {
+		t.Errorf("expected non-anchored #print axioms line to be ignored and fail as missing")
+	}
+
+	// 4. ReadLeanSupportInfo returns valid lowercase SHA-256 digests for all support files.
+	pdir, err := FindLeanProjectDir()
+	if err == nil {
+		info, ierr := ReadLeanSupportInfo(pdir)
+		if ierr != nil {
+			t.Fatalf("ReadLeanSupportInfo: %v", ierr)
+		}
+		for name, dig := range map[string]string{
+			"PreludeSHA256":       info.PreludeSHA256,
+			"PreludeCoreSHA256":   info.PreludeCoreSHA256,
+			"CoreSoundnessSHA256": info.CoreSoundnessSHA256,
+			"LakefileSHA256":      info.LakefileSHA256,
+			"LakeManifestSHA256":  info.LakeManifestSHA256,
+		} {
+			if !isLowerSHA256Hex(dig) {
+				t.Errorf("%s is not valid lowercase SHA-256 hex: %q", name, dig)
+			}
+		}
+	}
 }

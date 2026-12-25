@@ -3,20 +3,31 @@
 package smt
 
 import (
+	"context"
 	"fmt"
+	"io"
+	"os"
 	"os/exec"
+	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"unsafe"
 )
 
 const (
-	winProcessTerminate               = 0x0001
-	winProcessSetQuota                = 0x0100
 	winProcessQueryLimitedInformation = 0x1000
 	winStillActive                    = 259
 	winJobObjectExtendedLimitClass    = 9
 	winJobObjectLimitKillOnJobClose   = 0x00002000
+
+	winProcThreadAttributeHandleList = 0x00020002
+	winProcThreadAttributeJobList    = 0x0002000D
+	winExtendedStartupInfoPresent    = 0x00080000
+	winCreateNoWindow                = 0x08000000
+	winStartfUseStdHandles           = 0x00000100
+	winHandleFlagInherit             = 0x00000001
+	winInfinite                      = 0xFFFFFFFF
 )
 
 type winIOCounters struct {
@@ -49,39 +60,44 @@ type winJobObjectExtendedLimitInfo struct {
 	PeakJobMemoryUsed     uintptr
 }
 
-var (
-	kernel32DLL                 = syscall.NewLazyDLL("kernel32.dll")
-	procCreateJobObjectW        = kernel32DLL.NewProc("CreateJobObjectW")
-	procSetInformationJobObject = kernel32DLL.NewProc("SetInformationJobObject")
-	procAssignProcessToJobObj   = kernel32DLL.NewProc("AssignProcessToJobObject")
-	procTerminateJobObject      = kernel32DLL.NewProc("TerminateJobObject")
-	procOpenProcess             = kernel32DLL.NewProc("OpenProcess")
-	procGetExitCodeProcess      = kernel32DLL.NewProc("GetExitCodeProcess")
+type winStartupInfoExW struct {
+	StartupInfo   syscall.StartupInfo
+	AttributeList *byte
+}
 
-	solverJobsMu sync.Mutex
-	solverJobs   = make(map[int]syscall.Handle)
+var (
+	kernel32DLL                        = syscall.NewLazyDLL("kernel32.dll")
+	procCreateJobObjectW               = kernel32DLL.NewProc("CreateJobObjectW")
+	procSetInformationJobObject        = kernel32DLL.NewProc("SetInformationJobObject")
+	procTerminateJobObject             = kernel32DLL.NewProc("TerminateJobObject")
+	procOpenProcess                    = kernel32DLL.NewProc("OpenProcess")
+	procGetExitCodeProcess             = kernel32DLL.NewProc("GetExitCodeProcess")
+	procInitializeProcThreadAttrList   = kernel32DLL.NewProc("InitializeProcThreadAttributeList")
+	procUpdateProcThreadAttr           = kernel32DLL.NewProc("UpdateProcThreadAttribute")
+	procDeleteProcThreadAttrList       = kernel32DLL.NewProc("DeleteProcThreadAttributeList")
+	procCreateProcessW                 = kernel32DLL.NewProc("CreateProcessW")
+	procSetHandleInformation           = kernel32DLL.NewProc("SetHandleInformation")
+	procWaitForSingleObject            = kernel32DLL.NewProc("WaitForSingleObject")
+	procTerminateProcess               = kernel32DLL.NewProc("TerminateProcess")
 )
 
-func setSolverProcAttr(_ *exec.Cmd) {}
+type managedPipeProc struct {
+	PID    int
+	Stdin  io.WriteCloser
+	Stdout io.ReadCloser
+	Wait   func() error
+	Kill   func()
+}
 
-// attachSolverJob binds a newly started solver process into a Windows Job Object
-// configured with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE so killing or closing the
-// job terminates grandchild processes (such as python.exe spawned by pyz3shim).
-func attachSolverJob(cmd *exec.Cmd) func() {
-	if cmd == nil || cmd.Process == nil || cmd.Process.Pid <= 0 {
-		return func() {}
-	}
-	pid := cmd.Process.Pid
-
-	job, _, _ := procCreateJobObjectW.Call(0, 0)
+func newKillOnCloseJob() (syscall.Handle, error) {
+	job, _, callErr := procCreateJobObjectW.Call(0, 0)
 	if job == 0 {
-		return func() {}
+		return 0, fmt.Errorf("CreateJobObjectW: %w", callErr)
 	}
 	jobHandle := syscall.Handle(job)
-
 	var info winJobObjectExtendedLimitInfo
 	info.BasicLimitInformation.LimitFlags = winJobObjectLimitKillOnJobClose
-	r1, _, _ := procSetInformationJobObject.Call(
+	r1, _, callErr := procSetInformationJobObject.Call(
 		uintptr(jobHandle),
 		uintptr(winJobObjectExtendedLimitClass),
 		uintptr(unsafe.Pointer(&info)),
@@ -89,64 +105,336 @@ func attachSolverJob(cmd *exec.Cmd) func() {
 	)
 	if r1 == 0 {
 		_ = syscall.CloseHandle(jobHandle)
-		return func() {}
+		return 0, fmt.Errorf("SetInformationJobObject: %w", callErr)
+	}
+	return jobHandle, nil
+}
+
+func buildWinCmdLine(app string, args []string) string {
+	parts := make([]string, 0, len(args)+1)
+	parts = append(parts, syscall.EscapeArg(app))
+	for _, a := range args {
+		parts = append(parts, syscall.EscapeArg(a))
+	}
+	return strings.Join(parts, " ")
+}
+
+func spawnProcessInJob(bin string, args []string, dir string, stdinFile, stdoutFile, stderrFile *os.File) (procHandle, jobHandle syscall.Handle, pid int, err error) {
+	resolved, err := exec.LookPath(bin)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	jobHandle, err = newKillOnCloseJob()
+	if err != nil {
+		return 0, 0, 0, err
 	}
 
-	procHandleRaw, _, _ := procOpenProcess.Call(
-		uintptr(winProcessSetQuota|winProcessTerminate),
+	childHandles := []syscall.Handle{
+		syscall.Handle(stdinFile.Fd()),
+		syscall.Handle(stdoutFile.Fd()),
+		syscall.Handle(stderrFile.Fd()),
+	}
+	for _, h := range childHandles {
+		r1, _, callErr := procSetHandleInformation.Call(uintptr(h), winHandleFlagInherit, winHandleFlagInherit)
+		if r1 == 0 {
+			_ = syscall.CloseHandle(jobHandle)
+			return 0, 0, 0, fmt.Errorf("SetHandleInformation: %w", callErr)
+		}
+	}
+
+	var attrSize uintptr
+	_, _, _ = procInitializeProcThreadAttrList.Call(0, 2, 0, uintptr(unsafe.Pointer(&attrSize)))
+	if attrSize == 0 {
+		_ = syscall.CloseHandle(jobHandle)
+		return 0, 0, 0, fmt.Errorf("InitializeProcThreadAttributeList size probe returned 0")
+	}
+	attrBuf := make([]byte, attrSize)
+	r1, _, callErr := procInitializeProcThreadAttrList.Call(uintptr(unsafe.Pointer(&attrBuf[0])), 2, 0, uintptr(unsafe.Pointer(&attrSize)))
+	if r1 == 0 {
+		_ = syscall.CloseHandle(jobHandle)
+		return 0, 0, 0, fmt.Errorf("InitializeProcThreadAttributeList: %w", callErr)
+	}
+	defer procDeleteProcThreadAttrList.Call(uintptr(unsafe.Pointer(&attrBuf[0])))
+
+	jobHandles := []syscall.Handle{jobHandle}
+	r1, _, callErr = procUpdateProcThreadAttr.Call(
+		uintptr(unsafe.Pointer(&attrBuf[0])),
 		0,
-		uintptr(uint32(pid)),
+		winProcThreadAttributeJobList,
+		uintptr(unsafe.Pointer(&jobHandles[0])),
+		uintptr(len(jobHandles))*unsafe.Sizeof(jobHandles[0]),
+		0,
+		0,
 	)
-	if procHandleRaw == 0 {
+	if r1 == 0 {
 		_ = syscall.CloseHandle(jobHandle)
-		return func() {}
-	}
-	procHandle := syscall.Handle(procHandleRaw)
-	assigned, _, _ := procAssignProcessToJobObj.Call(uintptr(jobHandle), uintptr(procHandle))
-	_ = syscall.CloseHandle(procHandle)
-	if assigned == 0 {
-		_ = syscall.CloseHandle(jobHandle)
-		return func() {}
+		return 0, 0, 0, fmt.Errorf("UpdateProcThreadAttribute(JOB_LIST): %w", callErr)
 	}
 
-	solverJobsMu.Lock()
-	solverJobs[pid] = jobHandle
-	solverJobsMu.Unlock()
+	r1, _, callErr = procUpdateProcThreadAttr.Call(
+		uintptr(unsafe.Pointer(&attrBuf[0])),
+		0,
+		winProcThreadAttributeHandleList,
+		uintptr(unsafe.Pointer(&childHandles[0])),
+		uintptr(len(childHandles))*unsafe.Sizeof(childHandles[0]),
+		0,
+		0,
+	)
+	if r1 == 0 {
+		_ = syscall.CloseHandle(jobHandle)
+		return 0, 0, 0, fmt.Errorf("UpdateProcThreadAttribute(HANDLE_LIST): %w", callErr)
+	}
 
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			solverJobsMu.Lock()
-			h, ok := solverJobs[pid]
-			if ok && h == jobHandle {
-				delete(solverJobs, pid)
-			}
-			solverJobsMu.Unlock()
-			if ok && h == jobHandle {
-				_ = syscall.CloseHandle(h)
-			}
-		})
+	appUTF16, err := syscall.UTF16PtrFromString(resolved)
+	if err != nil {
+		_ = syscall.CloseHandle(jobHandle)
+		return 0, 0, 0, err
+	}
+	cmdUTF16, err := syscall.UTF16FromString(buildWinCmdLine(resolved, args))
+	if err != nil {
+		_ = syscall.CloseHandle(jobHandle)
+		return 0, 0, 0, err
+	}
+	var dirUTF16 *uint16
+	if dir != "" {
+		dirUTF16, err = syscall.UTF16PtrFromString(dir)
+		if err != nil {
+			_ = syscall.CloseHandle(jobHandle)
+			return 0, 0, 0, err
+		}
+	}
+
+	var si winStartupInfoExW
+	si.StartupInfo.Cb = uint32(unsafe.Sizeof(si))
+	si.StartupInfo.Flags = winStartfUseStdHandles
+	si.StartupInfo.StdInput = childHandles[0]
+	si.StartupInfo.StdOutput = childHandles[1]
+	si.StartupInfo.StdErr = childHandles[2]
+	si.AttributeList = &attrBuf[0]
+
+	var pi syscall.ProcessInformation
+	flags := uint32(winExtendedStartupInfoPresent | winCreateNoWindow)
+	r1, _, callErr = procCreateProcessW.Call(
+		uintptr(unsafe.Pointer(appUTF16)),
+		uintptr(unsafe.Pointer(&cmdUTF16[0])),
+		0,
+		0,
+		1, // bInheritHandles = TRUE (restricted to HANDLE_LIST)
+		uintptr(flags),
+		0, // inherit parent environment
+		uintptr(unsafe.Pointer(dirUTF16)),
+		uintptr(unsafe.Pointer(&si.StartupInfo)),
+		uintptr(unsafe.Pointer(&pi)),
+	)
+	runtime.KeepAlive(jobHandles)
+	runtime.KeepAlive(childHandles)
+	runtime.KeepAlive(attrBuf)
+	runtime.KeepAlive(appUTF16)
+	runtime.KeepAlive(cmdUTF16)
+	runtime.KeepAlive(dirUTF16)
+	runtime.KeepAlive(&si)
+	runtime.KeepAlive(stdinFile)
+	runtime.KeepAlive(stdoutFile)
+	runtime.KeepAlive(stderrFile)
+
+	if r1 == 0 {
+		_ = syscall.CloseHandle(jobHandle)
+		return 0, 0, 0, fmt.Errorf("CreateProcessW %q: %w", resolved, callErr)
+	}
+	_ = syscall.CloseHandle(pi.Thread)
+	return pi.Process, jobHandle, int(pi.ProcessId), nil
+}
+
+func waitWinProcess(procHandle syscall.Handle) error {
+	_, _, _ = procWaitForSingleObject.Call(uintptr(procHandle), winInfinite)
+	var code uint32
+	r1, _, callErr := procGetExitCodeProcess.Call(uintptr(procHandle), uintptr(unsafe.Pointer(&code)))
+	if r1 == 0 {
+		return fmt.Errorf("GetExitCodeProcess: %w", callErr)
+	}
+	if code != 0 {
+		return fmt.Errorf("exit status %d", code)
+	}
+	return nil
+}
+
+func terminateWinJob(procHandle, jobHandle syscall.Handle, mu *sync.Mutex, closed *bool) {
+	mu.Lock()
+	defer mu.Unlock()
+	if *closed {
+		return
+	}
+	if jobHandle != 0 {
+		_, _, _ = procTerminateJobObject.Call(uintptr(jobHandle), 1)
+	}
+	if procHandle != 0 {
+		_, _, _ = procTerminateProcess.Call(uintptr(procHandle), 1)
 	}
 }
 
-func killProcessTree(cmd *exec.Cmd) {
-	if cmd == nil || cmd.Process == nil {
+func closeWinHandles(procHandle, jobHandle syscall.Handle, mu *sync.Mutex, closed *bool) {
+	mu.Lock()
+	defer mu.Unlock()
+	if *closed {
 		return
 	}
-	pid := cmd.Process.Pid
-	if pid > 0 {
-		solverJobsMu.Lock()
-		job, ok := solverJobs[pid]
-		if ok {
-			delete(solverJobs, pid)
-		}
-		solverJobsMu.Unlock()
-		if ok && job != 0 {
-			_, _, _ = procTerminateJobObject.Call(uintptr(job), 1)
-			_ = syscall.CloseHandle(job)
-		}
+	*closed = true
+	if jobHandle != 0 {
+		_ = syscall.CloseHandle(jobHandle)
 	}
-	_ = cmd.Process.Kill()
+	if procHandle != 0 {
+		_ = syscall.CloseHandle(procHandle)
+	}
+}
+
+func startManagedPipeProcess(bin string, args []string, dir string, stderr io.Writer) (*managedPipeProc, error) {
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		_ = inR.Close()
+		_ = inW.Close()
+		return nil, err
+	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		_ = inR.Close()
+		_ = inW.Close()
+		_ = outR.Close()
+		_ = outW.Close()
+		return nil, err
+	}
+
+	procH, jobH, pid, err := spawnProcessInJob(bin, args, dir, inR, outW, errW)
+	_ = inR.Close()
+	_ = outW.Close()
+	_ = errW.Close()
+	if err != nil {
+		_ = inW.Close()
+		_ = outR.Close()
+		_ = errR.Close()
+		return nil, err
+	}
+
+	var errWG sync.WaitGroup
+	errWG.Add(1)
+	go func() {
+		defer errWG.Done()
+		if stderr != nil {
+			_, _ = io.Copy(stderr, errR)
+		} else {
+			_, _ = io.Copy(io.Discard, errR)
+		}
+		_ = errR.Close()
+	}()
+
+	var handleMu sync.Mutex
+	var closed bool
+	var waitOnce sync.Once
+	var waitErr error
+	return &managedPipeProc{
+		PID:    pid,
+		Stdin:  inW,
+		Stdout: outR,
+		Kill: func() {
+			terminateWinJob(procH, jobH, &handleMu, &closed)
+		},
+		Wait: func() error {
+			waitOnce.Do(func() {
+				waitErr = waitWinProcess(procH)
+				closeWinHandles(procH, jobH, &handleMu, &closed)
+				errWG.Wait()
+			})
+			return waitErr
+		},
+	}, nil
+}
+
+func runManagedProcess(ctx context.Context, bin string, args []string, dir string, stdin io.Reader, stdout, stderr io.Writer) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		_ = inR.Close()
+		_ = inW.Close()
+		return err
+	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		_ = inR.Close()
+		_ = inW.Close()
+		_ = outR.Close()
+		_ = outW.Close()
+		return err
+	}
+
+	procH, jobH, _, err := spawnProcessInJob(bin, args, dir, inR, outW, errW)
+	_ = inR.Close()
+	_ = outW.Close()
+	_ = errW.Close()
+	if err != nil {
+		_ = inW.Close()
+		_ = outR.Close()
+		_ = errR.Close()
+		return err
+	}
+
+	var ioWG sync.WaitGroup
+	ioWG.Add(2)
+	go func() {
+		defer ioWG.Done()
+		if stdout != nil {
+			_, _ = io.Copy(stdout, outR)
+		} else {
+			_, _ = io.Copy(io.Discard, outR)
+		}
+		_ = outR.Close()
+	}()
+	go func() {
+		defer ioWG.Done()
+		if stderr != nil {
+			_, _ = io.Copy(stderr, errR)
+		} else {
+			_, _ = io.Copy(io.Discard, errR)
+		}
+		_ = errR.Close()
+	}()
+	if stdin != nil {
+		go func() {
+			_, _ = io.Copy(inW, stdin)
+			_ = inW.Close()
+		}()
+	} else {
+		_ = inW.Close()
+	}
+
+	var handleMu sync.Mutex
+	var closed bool
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			terminateWinJob(procH, jobH, &handleMu, &closed)
+		case <-done:
+		}
+	}()
+
+	waitErr := waitWinProcess(procH)
+	close(done)
+	_ = inW.Close()
+	closeWinHandles(procH, jobH, &handleMu, &closed)
+	ioWG.Wait()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return waitErr
 }
 
 func solverProcessGone(pid int) error {

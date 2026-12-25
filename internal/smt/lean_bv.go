@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -152,22 +153,89 @@ func readLeanSourceSHA256(projectDir string, elem ...string) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// LeanSupportDigests returns the SHA-256 digests and toolchain pinning the
-// Lean helper and soundness modules used by `lean-bv-decide`.
-func LeanSupportDigests(projectDir string) (toolchain, preludeSHA, coreSoundnessSHA string, err error) {
-	toolchain, err = readLeanToolchain(projectDir)
-	if err != nil {
-		return "", "", "", err
+// LeanSupportInfo records the toolchain and SHA-256 digests pinning the
+// Lean helper, soundness, and project manifest files used by `lean-bv-decide`.
+type LeanSupportInfo struct {
+	Toolchain           string
+	PreludeSHA256       string
+	PreludeCoreSHA256   string
+	CoreSoundnessSHA256 string
+	LakefileSHA256      string
+	LakeManifestSHA256  string
+}
+
+func (s LeanSupportInfo) fingerprint() string {
+	h := sha256.New()
+	for _, p := range []string{s.Toolchain, s.PreludeSHA256, s.PreludeCoreSHA256, s.CoreSoundnessSHA256, s.LakefileSHA256, s.LakeManifestSHA256} {
+		fmt.Fprintf(h, "%d:%s\n", len(p), p)
 	}
-	preludeSHA, err = readLeanSourceSHA256(projectDir, "Probatio", "Prelude.lean")
-	if err != nil {
-		return "", "", "", err
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+var (
+	leanBuiltMu          sync.Mutex
+	leanBuiltFingerprint = make(map[string]string)
+)
+
+func ensureLeanPreludeBuilt(ctx context.Context, projectDir, lakeBin string, info LeanSupportInfo) error {
+	fp := info.fingerprint()
+	leanBuiltMu.Lock()
+	if leanBuiltFingerprint[projectDir] == fp {
+		leanBuiltMu.Unlock()
+		return nil
 	}
-	coreSoundnessSHA, err = readLeanSourceSHA256(projectDir, "Probatio", "CoreBVSoundness.lean")
-	if err != nil {
-		return "", "", "", err
+	leanBuiltMu.Unlock()
+
+	outBuf := &lockedCapBuffer{max: 256 * 1024}
+	errBuf := &lockedCapBuffer{max: 256 * 1024}
+	if err := runManagedProcess(ctx, lakeBin, []string{"build", "Probatio.Prelude"}, projectDir, strings.NewReader(""), outBuf, errBuf); err != nil {
+		msg := strings.TrimSpace(outBuf.String() + "\n" + errBuf.String())
+		if msg != "" {
+			return fmt.Errorf("lake build Probatio.Prelude: %w\n%s", err, msg)
+		}
+		return fmt.Errorf("lake build Probatio.Prelude: %w", err)
 	}
-	return toolchain, preludeSHA, coreSoundnessSHA, nil
+	leanBuiltMu.Lock()
+	leanBuiltFingerprint[projectDir] = fp
+	leanBuiltMu.Unlock()
+	return nil
+}
+
+// ReadLeanSupportInfo returns the toolchain and SHA-256 digests pinning the
+// Lean helper, soundness, and Lake configuration files used by `lean-bv-decide`.
+func ReadLeanSupportInfo(projectDir string) (LeanSupportInfo, error) {
+	toolchain, err := readLeanToolchain(projectDir)
+	if err != nil {
+		return LeanSupportInfo{}, err
+	}
+	preludeSHA, err := readLeanSourceSHA256(projectDir, "Probatio", "Prelude.lean")
+	if err != nil {
+		return LeanSupportInfo{}, err
+	}
+	preludeCoreSHA, err := readLeanSourceSHA256(projectDir, "Probatio", "PreludeCore.lean")
+	if err != nil {
+		return LeanSupportInfo{}, err
+	}
+	coreSoundnessSHA, err := readLeanSourceSHA256(projectDir, "Probatio", "CoreBVSoundness.lean")
+	if err != nil {
+		return LeanSupportInfo{}, err
+	}
+	lakefileSHA, err := readLeanSourceSHA256(projectDir, "lakefile.toml")
+	if err != nil {
+		return LeanSupportInfo{}, err
+	}
+	lakeManifestSHA, err := readLeanSourceSHA256(projectDir, "lake-manifest.json")
+	if err != nil {
+		return LeanSupportInfo{}, err
+	}
+	return LeanSupportInfo{
+		Toolchain:           toolchain,
+		PreludeSHA256:       preludeSHA,
+		PreludeCoreSHA256:   preludeCoreSHA,
+		CoreSoundnessSHA256: coreSoundnessSHA,
+		LakefileSHA256:      lakefileSHA,
+		LakeManifestSHA256:  lakeManifestSHA,
+	}, nil
 }
 
 type bvSort int
@@ -304,6 +372,9 @@ func parseSMTSort(raw string) (bvSort, error) {
 var reservedLeanPreludeSymbols = map[string]bool{
 	"min_i64_128": true, "max_i64_128": true, "in_i64": true, "sext64": true,
 	"add_ok": true, "sub_ok": true, "mul_ok": true, "neg_ok": true, "div_ok": true, "mod_ok": true,
+	"minI64_128": true, "maxI64_128": true, "minI64Int": true, "maxI64Int": true, "inI64Int": true,
+	"inI64": true, "addOk": true, "subOk": true, "mulOk": true, "negOk": true, "divOk": true, "modOk": true,
+	"smtSdiv": true, "smtSrem": true,
 	"true": true, "false": true,
 }
 
@@ -400,24 +471,24 @@ type leanBinaryOpSpec struct {
 }
 
 var leanUnaryOps = map[string]leanUnaryOpSpec{
-	"sext64": {argSort: bvSort64, retSort: bvSort128, helper: "sext64", template: "(sext64 %s)", errTarget: "BitVec 64"},
-	"in_i64": {argSort: bvSort128, retSort: bvSortBool, helper: "inI64", template: "(inI64 %s)", errTarget: "BitVec 128"},
-	"neg_ok": {argSort: bvSort64, retSort: bvSortBool, helper: "negOk", template: "(negOk %s)", errTarget: "BitVec 64"},
+	"sext64": {argSort: bvSort64, retSort: bvSort128, helper: "sext64", template: "(Probatio.Prelude.sext64 %s)", errTarget: "BitVec 64"},
+	"in_i64": {argSort: bvSort128, retSort: bvSortBool, helper: "inI64", template: "(Probatio.Prelude.inI64 %s)", errTarget: "BitVec 128"},
+	"neg_ok": {argSort: bvSort64, retSort: bvSortBool, helper: "negOk", template: "(Probatio.Prelude.negOk %s)", errTarget: "BitVec 64"},
 	"bvneg":  {anyBV: true, retSort: bvSortInvalid, template: "(- %s)", errTarget: "BitVec"},
 	"not":    {argSort: bvSortBool, retSort: bvSortBool, template: "(!%s)", errTarget: "Bool"},
 }
 
 var leanBinaryOps = map[string]leanBinaryOpSpec{
-	"add_ok": {argSort: bvSort64, retSort: bvSortBool, helper: "addOk", template: "(addOk %s %s)", errTarget: "(BitVec 64, BitVec 64)"},
-	"sub_ok": {argSort: bvSort64, retSort: bvSortBool, helper: "subOk", template: "(subOk %s %s)", errTarget: "(BitVec 64, BitVec 64)"},
-	"mul_ok": {argSort: bvSort64, retSort: bvSortBool, helper: "mulOk", template: "(mulOk %s %s)", errTarget: "(BitVec 64, BitVec 64)"},
-	"div_ok": {argSort: bvSort64, retSort: bvSortBool, helper: "divOk", template: "(divOk %s %s)", errTarget: "(BitVec 64, BitVec 64)"},
-	"mod_ok": {argSort: bvSort64, retSort: bvSortBool, helper: "modOk", template: "(modOk %s %s)", errTarget: "(BitVec 64, BitVec 64)"},
+	"add_ok": {argSort: bvSort64, retSort: bvSortBool, helper: "addOk", template: "(Probatio.Prelude.addOk %s %s)", errTarget: "(BitVec 64, BitVec 64)"},
+	"sub_ok": {argSort: bvSort64, retSort: bvSortBool, helper: "subOk", template: "(Probatio.Prelude.subOk %s %s)", errTarget: "(BitVec 64, BitVec 64)"},
+	"mul_ok": {argSort: bvSort64, retSort: bvSortBool, helper: "mulOk", template: "(Probatio.Prelude.mulOk %s %s)", errTarget: "(BitVec 64, BitVec 64)"},
+	"div_ok": {argSort: bvSort64, retSort: bvSortBool, helper: "divOk", template: "(Probatio.Prelude.divOk %s %s)", errTarget: "(BitVec 64, BitVec 64)"},
+	"mod_ok": {argSort: bvSort64, retSort: bvSortBool, helper: "modOk", template: "(Probatio.Prelude.modOk %s %s)", errTarget: "(BitVec 64, BitVec 64)"},
 	"bvadd":  {anyBV: true, matchSame: true, retSort: bvSortInvalid, template: "(%s + %s)", errTarget: "matching BitVec args"},
 	"bvsub":  {anyBV: true, matchSame: true, retSort: bvSortInvalid, template: "(%s - %s)", errTarget: "matching BitVec args"},
 	"bvmul":  {anyBV: true, matchSame: true, retSort: bvSortInvalid, template: "(%s * %s)", errTarget: "matching BitVec args"},
-	"bvsdiv": {argSort: bvSort64, retSort: bvSort64, helper: "smtSdiv", template: "(smtSdiv %s %s)", errTarget: "(BitVec 64, BitVec 64)"},
-	"bvsrem": {argSort: bvSort64, retSort: bvSort64, helper: "smtSrem", template: "(smtSrem %s %s)", errTarget: "(BitVec 64, BitVec 64)"},
+	"bvsdiv": {argSort: bvSort64, retSort: bvSort64, helper: "smtSdiv", template: "(Probatio.Prelude.smtSdiv %s %s)", errTarget: "(BitVec 64, BitVec 64)"},
+	"bvsrem": {argSort: bvSort64, retSort: bvSort64, helper: "smtSrem", template: "(Probatio.Prelude.smtSrem %s %s)", errTarget: "(BitVec 64, BitVec 64)"},
 	"bvslt":  {anyBV: true, matchSame: true, retSort: bvSortBool, template: "(BitVec.slt %s %s)", errTarget: "matching BitVec args"},
 	"bvsle":  {anyBV: true, matchSame: true, retSort: bvSortBool, template: "(BitVec.sle %s %s)", errTarget: "matching BitVec args"},
 	"bvsgt":  {anyBV: true, matchSame: true, retSort: bvSortBool, template: "(BitVec.slt %s %s)", swapArgs: true, errTarget: "matching BitVec args"},
@@ -754,7 +825,11 @@ func RenderLeanBVFile(u *FuncUnit, vcs []VC) (src string, thmNames []string, sha
 		fmt.Fprintf(&b, " : %s = true := by\n", goal.code)
 		helpers := sortedHelperNames(ctx.usedHelpers)
 		if len(helpers) > 0 {
-			fmt.Fprintf(&b, "  unfold %s at *\n", strings.Join(helpers, " "))
+			qualified := make([]string, len(helpers))
+			for hi, hn := range helpers {
+				qualified[hi] = "Probatio.Prelude." + hn
+			}
+			fmt.Fprintf(&b, "  unfold %s at *\n", strings.Join(qualified, " "))
 		}
 		b.WriteString("  bv_decide\n\n")
 		fmt.Fprintf(&b, "#print axioms %s\n\n", thm)
@@ -770,8 +845,8 @@ func RenderLeanBVFile(u *FuncUnit, vcs []VC) (src string, thmNames []string, sha
 // and any axiom outside standard {propext, Classical.choice, Quot.sound} or
 // `<thm>._native.bv_decide.ax_<...>`.
 func ParseAndValidateLeanAxioms(stdout string, expectedThms []string, allowNativeBVDecide bool) (map[string][]string, []string, error) {
-	depsRe := regexp.MustCompile(`'([^']+)'\s+depends on axioms:\s*\[([^\]]*)\]`)
-	noneRe := regexp.MustCompile(`'([^']+)'\s+does not depend on any axioms`)
+	depsRe := regexp.MustCompile(`(?m)^'([^']+)'\s+depends on axioms:\s*\[([^\]]*)\]`)
+	noneRe := regexp.MustCompile(`(?m)^'([^']+)'\s+does not depend on any axioms`)
 	parsed := make(map[string][]string, len(expectedThms))
 	seen := make(map[string]bool, len(expectedThms))
 	for _, m := range depsRe.FindAllStringSubmatch(stdout, -1) {
@@ -858,25 +933,28 @@ func ValidateLeanAxiomCategoryList(cats []string, allowNativeBVDecide bool) erro
 
 func runLeanBVFile(ctx context.Context, projectDir string, src string, thms []string) (phase LeanBVPhase, axioms []string, detail string) {
 	fsm := &leanBVMachine{phase: LeanBVIdle}
+	step := func(next LeanBVPhase, msg string) (LeanBVPhase, []string, string) {
+		if err := fsm.transition(next); err != nil {
+			return LeanBVFailed, nil, fmt.Sprintf("%s (%v)", msg, err)
+		}
+		return fsm.phase, nil, msg
+	}
 	if err := fsm.transition(LeanBVRendered); err != nil {
 		return LeanBVFailed, nil, err.Error()
 	}
 	lakeBin, err := exec.LookPath("lake")
 	if err != nil {
-		_ = fsm.transition(LeanBVFailed)
-		return fsm.phase, nil, "lake binary not found in PATH: " + err.Error()
+		return step(LeanBVFailed, "lake binary not found in PATH: "+err.Error())
 	}
 	tmpDir, err := os.MkdirTemp("", "probatio-lean-bv-*")
 	if err != nil {
-		_ = fsm.transition(LeanBVFailed)
-		return fsm.phase, nil, "create temp dir: " + err.Error()
+		return step(LeanBVFailed, "create temp dir: "+err.Error())
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	leanFile := filepath.Join(tmpDir, "CheckVC.lean")
 	if err := os.WriteFile(leanFile, []byte(strings.ReplaceAll(src, "\r\n", "\n")), 0600); err != nil {
-		_ = fsm.transition(LeanBVFailed)
-		return fsm.phase, nil, "write temp lean file: " + err.Error()
+		return step(LeanBVFailed, "write temp lean file: "+err.Error())
 	}
 
 	if err := fsm.transition(LeanBVCompiling); err != nil {
@@ -885,28 +963,9 @@ func runLeanBVFile(ctx context.Context, projectDir string, src string, thms []st
 	rctx, cancel := context.WithTimeout(ctx, defaultLeanBVTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(rctx, lakeBin, "env", "lean", leanFile)
-	cmd.Dir = projectDir
-	cmd.Stdin = strings.NewReader("")
-	setSolverProcAttr(cmd)
-	cmd.WaitDelay = 2 * time.Second
-	cmd.Cancel = func() error {
-		killProcessTree(cmd)
-		return nil
-	}
 	outBuf := &lockedCapBuffer{max: 1024 * 1024}
 	errBuf := &lockedCapBuffer{max: 1024 * 1024}
-	cmd.Stdout = outBuf
-	cmd.Stderr = errBuf
-
-	startErr := cmd.Start()
-	if startErr != nil {
-		_ = fsm.transition(LeanBVFailed)
-		return fsm.phase, nil, "start lake env lean: " + startErr.Error()
-	}
-	cleanupJob := attachSolverJob(cmd)
-	runErr := cmd.Wait()
-	cleanupJob()
+	runErr := runManagedProcess(rctx, lakeBin, []string{"env", "lean", leanFile}, projectDir, strings.NewReader(""), outBuf, errBuf)
 
 	combinedOut := outBuf.String()
 	combinedErr := errBuf.String()
@@ -919,35 +978,31 @@ func runLeanBVFile(ctx context.Context, projectDir string, src string, thms []st
 	}
 
 	if outBuf.Truncated() || errBuf.Truncated() {
-		_ = fsm.transition(LeanBVFailed)
-		return fsm.phase, nil, "lean bv_decide output exceeded capture limit (truncated)"
+		return step(LeanBVFailed, "lean bv_decide output exceeded capture limit (truncated)")
 	}
 	if errors.Is(rctx.Err(), context.DeadlineExceeded) {
-		_ = fsm.transition(LeanBVTimedOut)
-		return fsm.phase, nil, fmt.Sprintf("lean bv_decide timed out after %s", defaultLeanBVTimeout)
+		return step(LeanBVTimedOut, fmt.Sprintf("lean bv_decide timed out after %s", defaultLeanBVTimeout))
 	}
 	if errors.Is(rctx.Err(), context.Canceled) {
-		_ = fsm.transition(LeanBVFailed)
-		return fsm.phase, nil, "lean bv_decide canceled"
+		return step(LeanBVFailed, "lean bv_decide canceled")
 	}
 	if runErr != nil {
 		low := strings.ToLower(combined)
-		if strings.Contains(low, "the prover found a counterexample") || strings.Contains(low, "found a potentially spurious counterexample") {
-			_ = fsm.transition(LeanBVRefuted)
-			return fsm.phase, nil, strings.TrimSpace(combined)
+		if strings.Contains(low, "the prover found a counterexample") && !strings.Contains(low, "potentially spurious counterexample") {
+			return step(LeanBVRefuted, strings.TrimSpace(combined))
 		}
-		_ = fsm.transition(LeanBVFailed)
-		return fsm.phase, nil, fmt.Sprintf("lean bv_decide failed: %v\n%s", runErr, strings.TrimSpace(combined))
+		return step(LeanBVFailed, fmt.Sprintf("lean bv_decide failed: %v\n%s", runErr, strings.TrimSpace(combined)))
 	}
 	if err := fsm.transition(LeanBVCheckingAxioms); err != nil {
 		return LeanBVFailed, nil, err.Error()
 	}
 	_, cats, axErr := ParseAndValidateLeanAxioms(combinedOut, thms, true)
 	if axErr != nil {
-		_ = fsm.transition(LeanBVFailed)
-		return fsm.phase, nil, "axiom check failed: " + axErr.Error()
+		return step(LeanBVFailed, "axiom check failed: "+axErr.Error())
 	}
-	_ = fsm.transition(LeanBVVerified)
+	if err := fsm.transition(LeanBVVerified); err != nil {
+		return LeanBVFailed, nil, err.Error()
+	}
 	return fsm.phase, cats, ""
 }
 
@@ -1017,18 +1072,30 @@ func CheckUnitLeanBV(ctx context.Context, u *FuncUnit) FuncResult {
 		res.Reasons = []string{err.Error()}
 		return res
 	}
-	toolchain, _, _, err := LeanSupportDigests(projectDir)
+	supportInfo, err := ReadLeanSupportInfo(projectDir)
 	if err != nil {
 		res.Status = "UNVERIFIED"
 		res.Reasons = []string{err.Error()}
 		return res
 	}
-	res.SolverVersion = toolchain
+	res.SolverVersion = supportInfo.Toolchain
 	res.SolverFlags = []string{"env", "lean", "bv_decide"}
-	res.LeanToolchain = toolchain
+	res.LeanToolchain = supportInfo.Toolchain
 
 	uctx, ucancel := context.WithTimeout(ctx, defaultLeanBVUnitTimeout)
 	defer ucancel()
+
+	lakeBin, err := exec.LookPath("lake")
+	if err != nil {
+		res.Status = "UNVERIFIED"
+		res.Reasons = []string{"lake binary not found in PATH: " + err.Error()}
+		return res
+	}
+	if err := ensureLeanPreludeBuilt(uctx, projectDir, lakeBin, supportInfo); err != nil {
+		res.Status = "UNVERIFIED"
+		res.Reasons = []string{err.Error()}
+		return res
+	}
 
 	// Fast path: batch all VCs of the unit into a single Lean invocation.
 	var batchDetail string
@@ -1076,7 +1143,9 @@ func CheckUnitLeanBV(ctx context.Context, u *FuncUnit) FuncResult {
 	overall := "PROVED"
 	for _, vc := range u.VCs {
 		if uctx.Err() != nil {
-			overall = "UNVERIFIED"
+			if overall == "PROVED" {
+				overall = "UNVERIFIED"
+			}
 			res.Reasons = append(res.Reasons, fmt.Sprintf("lean-bv-decide unit budget exhausted: %v", uctx.Err()))
 			break
 		}

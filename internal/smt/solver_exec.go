@@ -89,22 +89,8 @@ func resolveSolverMetadata(solverBin string) (version string, flags []string, se
 
 	vctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(vctx, resolved, "--version")
-	cmd.Stdin = strings.NewReader("")
-	setSolverProcAttr(cmd)
-	cmd.WaitDelay = time.Second
-	cmd.Cancel = func() error {
-		killProcessTree(cmd)
-		return nil
-	}
 	stdout := &lockedCapBuffer{max: 64 * 1024}
-	cmd.Stdout = stdout
-	runErr := cmd.Start()
-	if runErr == nil {
-		cleanupJob := attachSolverJob(cmd)
-		runErr = cmd.Wait()
-		cleanupJob()
-	}
+	runErr := runManagedProcess(vctx, resolved, []string{"--version"}, "", strings.NewReader(""), stdout, nil)
 	if runErr == nil {
 		for _, line := range strings.Split(stdout.String(), "\n") {
 			trimmed := strings.TrimSpace(line)
@@ -169,7 +155,7 @@ func (b *lockedCapBuffer) Reset() {
 }
 
 type incrementalSession struct {
-	cmd             *exec.Cmd
+	proc            *managedPipeProc
 	stdinPipe       io.WriteCloser
 	stdin           *bufio.Writer
 	stdoutPipe      io.ReadCloser
@@ -177,42 +163,25 @@ type incrementalSession struct {
 	stderr          *lockedCapBuffer
 	header          string
 	headerSent      bool
-	cleanupJob      func()
 	closeStdinOnce  sync.Once
 	closeStdoutOnce sync.Once
 	waitOnce        sync.Once
 }
 
 func startIncrementalSession(solverBin string, flags []string, header string) (*incrementalSession, error) {
-	cmd := exec.Command(solverBin, flags...)
-	cmd.WaitDelay = time.Second
-	setSolverProcAttr(cmd)
-	stdinPipe, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		_ = stdinPipe.Close()
-		return nil, err
-	}
 	stderr := &lockedCapBuffer{max: 64 * 1024}
-	cmd.Stderr = stderr
-	if err := cmd.Start(); err != nil {
-		_ = stdinPipe.Close()
-		_ = stdoutPipe.Close()
+	proc, err := startManagedPipeProcess(solverBin, flags, "", stderr)
+	if err != nil {
 		return nil, err
 	}
-	cleanupJob := attachSolverJob(cmd)
 	return &incrementalSession{
-		cmd:        cmd,
-		stdinPipe:  stdinPipe,
-		stdin:      bufio.NewWriter(stdinPipe),
-		stdoutPipe: stdoutPipe,
-		stdout:     bufio.NewReader(stdoutPipe),
+		proc:       proc,
+		stdinPipe:  proc.Stdin,
+		stdin:      bufio.NewWriter(proc.Stdin),
+		stdoutPipe: proc.Stdout,
+		stdout:     bufio.NewReader(proc.Stdout),
 		stderr:     stderr,
 		header:     header,
-		cleanupJob: cleanupJob,
 	}, nil
 }
 
@@ -242,9 +211,8 @@ func (s *incrementalSession) closeStdout() {
 
 func (s *incrementalSession) wait() {
 	s.waitOnce.Do(func() {
-		_ = s.cmd.Wait()
-		if s.cleanupJob != nil {
-			s.cleanupJob()
+		if s.proc != nil && s.proc.Wait != nil {
+			_ = s.proc.Wait()
 		}
 	})
 }
@@ -266,7 +234,9 @@ func (s *incrementalSession) waitBounded(timeout time.Duration) {
 }
 
 func (s *incrementalSession) killAndWait() {
-	killProcessTree(s.cmd)
+	if s.proc != nil && s.proc.Kill != nil {
+		s.proc.Kill()
+	}
 	s.closeStdin()
 	s.closeStdout()
 	s.waitBounded(solverJoinTimeout)
@@ -287,7 +257,9 @@ func (s *incrementalSession) closeGraceful() {
 	case <-done:
 		s.closeStdout()
 	case <-timer.C:
-		killProcessTree(s.cmd)
+		if s.proc != nil && s.proc.Kill != nil {
+			s.proc.Kill()
+		}
 		s.closeStdout()
 		joinTimer := time.NewTimer(solverJoinTimeout)
 		defer joinTimer.Stop()
@@ -376,7 +348,9 @@ func (s *incrementalSession) queryVC(qctx context.Context, vc VC, paramSMT []str
 	case r := <-ch:
 		return r
 	case <-qctx.Done():
-		killProcessTree(s.cmd)
+		if s.proc != nil && s.proc.Kill != nil {
+			s.proc.Kill()
+		}
 		s.closeStdin()
 		timer := time.NewTimer(150 * time.Millisecond)
 		select {
@@ -475,7 +449,9 @@ func (s *incrementalSession) queryModelStep(qctx context.Context, extraAssert, g
 	case r := <-ch:
 		return r
 	case <-qctx.Done():
-		killProcessTree(s.cmd)
+		if s.proc != nil && s.proc.Kill != nil {
+			s.proc.Kill()
+		}
 		s.closeStdin()
 		timer := time.NewTimer(150 * time.Millisecond)
 		select {
@@ -708,24 +684,9 @@ func containsSMTError(s string) bool {
 func runOneShotQuery(ctx context.Context, solverBin string, args []string, query string) (string, string, error) {
 	qctx, cancel := context.WithTimeout(ctx, defaultVCTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(qctx, solverBin, args...)
-	cmd.Stdin = strings.NewReader(query)
-	cmd.WaitDelay = time.Second
-	setSolverProcAttr(cmd)
-	cmd.Cancel = func() error {
-		killProcessTree(cmd)
-		return nil
-	}
 	stdout := &lockedCapBuffer{max: 4 * 1024 * 1024}
 	stderr := &lockedCapBuffer{max: 256 * 1024}
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
-	err := cmd.Start()
-	if err == nil {
-		cleanupJob := attachSolverJob(cmd)
-		err = cmd.Wait()
-		cleanupJob()
-	}
+	err := runManagedProcess(qctx, solverBin, args, "", strings.NewReader(query), stdout, stderr)
 	if err == nil && stdout.Truncated() {
 		err = errors.New("solver output exceeded capture limit")
 	}
