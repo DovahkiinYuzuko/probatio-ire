@@ -70,6 +70,10 @@ func (v *verifier) verifyMain(cp *checkedPkg) {
 	seenFuncs := make(map[string]bool)
 	seenFacadeRun := false
 	seenRegisterWasm := false
+	var certifiedArithFuncs map[string]bool
+	if v.arithCertPath != "" {
+		certifiedArithFuncs = v.verifyArithCert(cp, v.manifestPath, v.arithCertPath, v.leanKernelPath)
+	}
 
 	expectedCoreFile := "main.go"
 	if mode == "lib" {
@@ -189,7 +193,11 @@ func (v *verifier) verifyMain(cp *checkedPkg) {
 				seenFuncs[ireName] = true
 				v.verifyIREFunc(cp, d, fspec, rtImport, sealedImport, capsImport, externBySymbol, funcsByName)
 				v.checkNoGlobalConstMutation(cp, d.Body, fspec, globalConsts)
-				v.auditRawInt64Arith(cp, d.Body, fspec, rtImport, sealedImport, typeBounds, globalBounds)
+				if certifiedArithFuncs != nil && certifiedArithFuncs[ireName] {
+					v.auditUnsupportedSyntax(cp, d.Body)
+				} else {
+					v.auditRawInt64Arith(cp, d.Body, fspec, rtImport, sealedImport, typeBounds, globalBounds)
+				}
 			}
 		}
 	}

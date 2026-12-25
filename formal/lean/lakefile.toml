@@ -6,4 +6,9 @@ name = "Probatio"
 
 [[lean_lib]]
 name = "ProbatioCore"
-roots = ["Probatio.PreludeCore", "Probatio.CoreBVSoundness"]
+roots = ["Probatio.PreludeCore", "Probatio.CoreBVSoundness", "Probatio.IntervalSoundness", "Probatio.DBMSoundness"]
+
+[[lean_exe]]
+name = "probatio-lean-kernel"
+root = "ProbatioLeanKernel"
+supportInterpreter = false

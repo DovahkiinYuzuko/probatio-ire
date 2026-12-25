@@ -32,6 +32,7 @@
 !formal/lean/lakefile.toml
 !formal/lean/lake-manifest.json
 !formal/lean/Probatio.lean
+!formal/lean/ProbatioLeanKernel.lean
 !formal/lean/Probatio/
 !formal/lean/Probatio/**/
 !formal/lean/Probatio/**/*.lean

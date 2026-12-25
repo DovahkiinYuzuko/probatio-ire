@@ -1,6 +1,8 @@
 package driver
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"io/fs"
@@ -97,6 +99,7 @@ type CompileOptions struct {
 	ModulePath       string
 	JSNamespace      string
 	SkipWasmExec     bool
+	ArithCertOut     string
 }
 
 // CheckBaselineManifest verifies cp against baselinePath using the monotonic non-relaxation lock.
@@ -231,6 +234,68 @@ func emitCheckedModuleWithOptions(cp *checker.CheckedProgram, opts CompileOption
 	return files, nil
 }
 
+func writeArithCertIfRequested(cp *checker.CheckedProgram, prebuiltM *manifest.Manifest, files map[string][]byte, outPath string) []diag.Diagnostic {
+	if strings.TrimSpace(outPath) == "" {
+		return nil
+	}
+	if prebuiltM == nil {
+		prebuiltM = manifest.Build(cp)
+	}
+	mSHA, err := manifest.DigestJSON(prebuiltM)
+	if err != nil {
+		return []diag.Diagnostic{{
+			Code:     "PIRE502",
+			Rule:     "arith_cert",
+			Category: diag.CatCodeFix,
+			Message:  "failed to compute manifest digest for arith-cert: " + err.Error(),
+		}}
+	}
+	cert := checker.BuildArithCert(cp, mSHA)
+	cert.GoSources = make(map[string]string)
+	for rel, content := range files {
+		if !strings.Contains(rel, "/") && strings.HasSuffix(rel, ".go") {
+			sum := sha256.Sum256(content)
+			cert.GoSources[rel] = hex.EncodeToString(sum[:])
+		}
+	}
+	data, err := checker.FormatArithCertJSON(cert)
+	if err != nil {
+		return []diag.Diagnostic{{
+			Code:     "PIRE502",
+			Rule:     "arith_cert",
+			Category: diag.CatCodeFix,
+			Message:  "failed to format arith-cert JSON: " + err.Error(),
+		}}
+	}
+	if err := os.MkdirAll(filepath.Dir(outPath), 0755); err != nil {
+		return []diag.Diagnostic{{
+			Code:     "PIRE502",
+			Rule:     "io_error",
+			Category: diag.CatCodeFix,
+			Message:  "failed to create arith-cert directory: " + err.Error(),
+		}}
+	}
+	tmpPath := outPath + ".tmp"
+	if err := os.WriteFile(tmpPath, data, 0644); err != nil {
+		return []diag.Diagnostic{{
+			Code:     "PIRE502",
+			Rule:     "io_error",
+			Category: diag.CatCodeFix,
+			Message:  "failed to write temp arith-cert: " + err.Error(),
+		}}
+	}
+	if err := os.Rename(tmpPath, outPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return []diag.Diagnostic{{
+			Code:     "PIRE502",
+			Rule:     "io_error",
+			Category: diag.CatCodeFix,
+			Message:  "failed to finalize arith-cert: " + err.Error(),
+		}}
+	}
+	return nil
+}
+
 func prepareModuleWithOptions(target string, opts CompileOptions, requireMain bool) (map[string][]byte, []diag.Diagnostic) {
 	cp, prebuiltM, _, ds := prepareCheckedProgram(target, opts, requireMain)
 	if len(ds) > 0 {
@@ -293,9 +358,13 @@ func EmitGoDirWithProofLockPolicy(target, outDir, proofLock string, policy smt.P
 
 // EmitGoDirWithOptions writes the complete isolated Go module to outDir using CompileOptions.
 func EmitGoDirWithOptions(target, outDir string, opts CompileOptions) []diag.Diagnostic {
-	files, ds := EmitModuleWithOptions(target, opts)
+	cp, prebuiltM, _, ds := prepareCheckedProgram(target, opts, false)
 	if len(ds) > 0 {
 		return ds
+	}
+	files, eds := emitCheckedModuleWithOptions(cp, opts, prebuiltM)
+	if len(eds) > 0 {
+		return eds
 	}
 	if err := os.MkdirAll(outDir, 0755); err != nil {
 		return []diag.Diagnostic{{
@@ -316,6 +385,9 @@ func EmitGoDirWithOptions(target, outDir string, opts CompileOptions) []diag.Dia
 			Category: diag.CatCodeFix,
 			Message:  "failed to write generated Go module: " + err.Error(),
 		}}
+	}
+	if cds := writeArithCertIfRequested(cp, prebuiltM, files, opts.ArithCertOut); len(cds) > 0 {
+		return cds
 	}
 	return nil
 }
