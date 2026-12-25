@@ -352,64 +352,228 @@ func (c *leanTranslateCtx) parseAssert(stmt string) (leanExpr, error) {
 
 var leanDecBVRe = regexp.MustCompile(`^[0-9]+$`)
 
+// leanHelperDirectDeps is the single source of truth for Probatio.Prelude helper dependencies.
+// Transitive helper expansion is derived from this map via markHelper.
+var leanHelperDirectDeps = map[string][]string{
+	"addOk":      {"inI64", "sext64"},
+	"subOk":      {"inI64", "sext64"},
+	"mulOk":      {"inI64", "sext64"},
+	"modOk":      {"divOk"},
+	"inI64":      {"minI64_128", "maxI64_128"},
+	"negOk":      nil,
+	"divOk":      nil,
+	"sext64":     nil,
+	"minI64_128": nil,
+	"maxI64_128": nil,
+	"smtSdiv":    nil,
+	"smtSrem":    nil,
+}
+
+func (c *leanTranslateCtx) markHelper(name string) {
+	if name == "" || c.usedHelpers[name] {
+		return
+	}
+	c.usedHelpers[name] = true
+	for _, dep := range leanHelperDirectDeps[name] {
+		c.markHelper(dep)
+	}
+}
+
+type leanUnaryOpSpec struct {
+	argSort   bvSort
+	anyBV     bool
+	retSort   bvSort // bvSortInvalid means preserve arg sort
+	helper    string
+	template  string
+	errTarget string
+}
+
+type leanBinaryOpSpec struct {
+	argSort   bvSort
+	anyBV     bool
+	matchSame bool
+	retSort   bvSort // bvSortInvalid means preserve arg sort
+	helper    string
+	template  string // formatted with (a, b) or (b, a) when swapArgs is true
+	swapArgs  bool
+	errTarget string
+}
+
+var leanUnaryOps = map[string]leanUnaryOpSpec{
+	"sext64": {argSort: bvSort64, retSort: bvSort128, helper: "sext64", template: "(sext64 %s)", errTarget: "BitVec 64"},
+	"in_i64": {argSort: bvSort128, retSort: bvSortBool, helper: "inI64", template: "(inI64 %s)", errTarget: "BitVec 128"},
+	"neg_ok": {argSort: bvSort64, retSort: bvSortBool, helper: "negOk", template: "(negOk %s)", errTarget: "BitVec 64"},
+	"bvneg":  {anyBV: true, retSort: bvSortInvalid, template: "(- %s)", errTarget: "BitVec"},
+	"not":    {argSort: bvSortBool, retSort: bvSortBool, template: "(!%s)", errTarget: "Bool"},
+}
+
+var leanBinaryOps = map[string]leanBinaryOpSpec{
+	"add_ok": {argSort: bvSort64, retSort: bvSortBool, helper: "addOk", template: "(addOk %s %s)", errTarget: "(BitVec 64, BitVec 64)"},
+	"sub_ok": {argSort: bvSort64, retSort: bvSortBool, helper: "subOk", template: "(subOk %s %s)", errTarget: "(BitVec 64, BitVec 64)"},
+	"mul_ok": {argSort: bvSort64, retSort: bvSortBool, helper: "mulOk", template: "(mulOk %s %s)", errTarget: "(BitVec 64, BitVec 64)"},
+	"div_ok": {argSort: bvSort64, retSort: bvSortBool, helper: "divOk", template: "(divOk %s %s)", errTarget: "(BitVec 64, BitVec 64)"},
+	"mod_ok": {argSort: bvSort64, retSort: bvSortBool, helper: "modOk", template: "(modOk %s %s)", errTarget: "(BitVec 64, BitVec 64)"},
+	"bvadd":  {anyBV: true, matchSame: true, retSort: bvSortInvalid, template: "(%s + %s)", errTarget: "matching BitVec args"},
+	"bvsub":  {anyBV: true, matchSame: true, retSort: bvSortInvalid, template: "(%s - %s)", errTarget: "matching BitVec args"},
+	"bvmul":  {anyBV: true, matchSame: true, retSort: bvSortInvalid, template: "(%s * %s)", errTarget: "matching BitVec args"},
+	"bvsdiv": {argSort: bvSort64, retSort: bvSort64, helper: "smtSdiv", template: "(smtSdiv %s %s)", errTarget: "(BitVec 64, BitVec 64)"},
+	"bvsrem": {argSort: bvSort64, retSort: bvSort64, helper: "smtSrem", template: "(smtSrem %s %s)", errTarget: "(BitVec 64, BitVec 64)"},
+	"bvslt":  {anyBV: true, matchSame: true, retSort: bvSortBool, template: "(BitVec.slt %s %s)", errTarget: "matching BitVec args"},
+	"bvsle":  {anyBV: true, matchSame: true, retSort: bvSortBool, template: "(BitVec.sle %s %s)", errTarget: "matching BitVec args"},
+	"bvsgt":  {anyBV: true, matchSame: true, retSort: bvSortBool, template: "(BitVec.slt %s %s)", swapArgs: true, errTarget: "matching BitVec args"},
+	"bvsge":  {anyBV: true, matchSame: true, retSort: bvSortBool, template: "(BitVec.sle %s %s)", swapArgs: true, errTarget: "matching BitVec args"},
+	"=":      {matchSame: true, retSort: bvSortBool, template: "(%s == %s)", errTarget: "matching supported sorts"},
+}
+
+func isBVSort(s bvSort) bool {
+	return s == bvSort64 || s == bvSort128
+}
+
+func (c *leanTranslateCtx) translateExactArgs(head string, args []string, want int) ([]leanExpr, error) {
+	if len(args) != want {
+		return nil, fmt.Errorf("%s expects %d arg(s), got %d", head, want, len(args))
+	}
+	out := make([]leanExpr, want)
+	for i, raw := range args {
+		ex, err := c.translateExpr(raw)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = ex
+	}
+	return out, nil
+}
+
+func (c *leanTranslateCtx) translateMinBoolArgs(head string, args []string, min int) ([]leanExpr, error) {
+	if len(args) < min {
+		return nil, fmt.Errorf("%s expects at least %d arg(s), got %d", head, min, len(args))
+	}
+	out := make([]leanExpr, len(args))
+	for i, raw := range args {
+		ex, err := c.translateExpr(raw)
+		if err != nil {
+			return nil, err
+		}
+		if ex.sort != bvSortBool {
+			return nil, fmt.Errorf("%s arg %d expects Bool, got %s", head, i, ex.sort.leanType())
+		}
+		out[i] = ex
+	}
+	return out, nil
+}
+
+func (c *leanTranslateCtx) translateAtom(s string) (leanExpr, error) {
+	switch s {
+	case "true":
+		return leanExpr{code: "true", sort: bvSortBool}, nil
+	case "false":
+		return leanExpr{code: "false", sort: bvSortBool}, nil
+	case "min_i64_128":
+		c.markHelper("minI64_128")
+		return leanExpr{code: "minI64_128", sort: bvSort128}, nil
+	case "max_i64_128":
+		c.markHelper("maxI64_128")
+		return leanExpr{code: "maxI64_128", sort: bvSort128}, nil
+	}
+	if strings.HasPrefix(s, "#x") || strings.HasPrefix(s, "#X") {
+		hexBody := s[2:]
+		if len(hexBody) == 16 {
+			if _, err := strconv.ParseUint(hexBody, 16, 64); err != nil {
+				return leanExpr{}, fmt.Errorf("invalid 64-bit hex literal %q: %w", s, err)
+			}
+			return leanExpr{code: fmt.Sprintf("0x%s#64", strings.ToLower(hexBody)), sort: bvSort64}, nil
+		}
+		if len(hexBody) == 32 {
+			for i := 0; i < len(hexBody); i++ {
+				ch := hexBody[i]
+				if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')) {
+					return leanExpr{}, fmt.Errorf("invalid 128-bit hex literal %q", s)
+				}
+			}
+			return leanExpr{code: fmt.Sprintf("0x%s#128", strings.ToLower(hexBody)), sort: bvSort128}, nil
+		}
+		return leanExpr{}, fmt.Errorf("unsupported hex bitvector literal width for %q", s)
+	}
+	if strings.HasPrefix(s, "#b") || strings.HasPrefix(s, "#B") {
+		binBody := s[2:]
+		for i := 0; i < len(binBody); i++ {
+			if binBody[i] != '0' && binBody[i] != '1' {
+				return leanExpr{}, fmt.Errorf("invalid binary bitvector literal %q", s)
+			}
+		}
+		switch len(binBody) {
+		case 64:
+			return leanExpr{code: fmt.Sprintf("0b%s#64", binBody), sort: bvSort64}, nil
+		case 128:
+			return leanExpr{code: fmt.Sprintf("0b%s#128", binBody), sort: bvSort128}, nil
+		default:
+			return leanExpr{}, fmt.Errorf("unsupported binary bitvector literal width %d for %q", len(binBody), s)
+		}
+	}
+	sort, ok := c.sorts[s]
+	if !ok {
+		return leanExpr{}, fmt.Errorf("unknown SMT symbol %q", s)
+	}
+	return leanExpr{code: c.idents.getOrAlloc(s), sort: sort}, nil
+}
+
+func (c *leanTranslateCtx) translateUnarySpec(head string, spec leanUnaryOpSpec, args []string) (leanExpr, error) {
+	xs, err := c.translateExactArgs(head, args, 1)
+	if err != nil {
+		return leanExpr{}, err
+	}
+	a := xs[0]
+	if spec.anyBV {
+		if !isBVSort(a.sort) {
+			return leanExpr{}, fmt.Errorf("%s expects %s, got %s", head, spec.errTarget, a.sort.leanType())
+		}
+	} else if a.sort != spec.argSort {
+		return leanExpr{}, fmt.Errorf("%s expects %s, got %s", head, spec.errTarget, a.sort.leanType())
+	}
+	c.markHelper(spec.helper)
+	ret := spec.retSort
+	if ret == bvSortInvalid {
+		ret = a.sort
+	}
+	return leanExpr{code: fmt.Sprintf(spec.template, a.code), sort: ret}, nil
+}
+
+func (c *leanTranslateCtx) translateBinarySpec(head string, spec leanBinaryOpSpec, args []string) (leanExpr, error) {
+	xs, err := c.translateExactArgs(head, args, 2)
+	if err != nil {
+		return leanExpr{}, err
+	}
+	a, b := xs[0], xs[1]
+	valid := true
+	if spec.anyBV {
+		valid = isBVSort(a.sort) && (!spec.matchSame || a.sort == b.sort)
+	} else if spec.matchSame {
+		valid = a.sort == b.sort && a.sort != bvSortInvalid
+	} else {
+		valid = a.sort == spec.argSort && b.sort == spec.argSort
+	}
+	if !valid {
+		return leanExpr{}, fmt.Errorf("%s expects %s, got (%s, %s)", head, spec.errTarget, a.sort.leanType(), b.sort.leanType())
+	}
+	c.markHelper(spec.helper)
+	ret := spec.retSort
+	if ret == bvSortInvalid {
+		ret = a.sort
+	}
+	lhs, rhs := a.code, b.code
+	if spec.swapArgs {
+		lhs, rhs = rhs, lhs
+	}
+	return leanExpr{code: fmt.Sprintf(spec.template, lhs, rhs), sort: ret}, nil
+}
+
 func (c *leanTranslateCtx) translateExpr(raw string) (leanExpr, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return leanExpr{}, fmt.Errorf("empty SMT expression")
 	}
 	if !strings.HasPrefix(s, "(") {
-		switch s {
-		case "true":
-			return leanExpr{code: "true", sort: bvSortBool}, nil
-		case "false":
-			return leanExpr{code: "false", sort: bvSortBool}, nil
-		case "min_i64_128":
-			c.usedHelpers["minI64_128"] = true
-			return leanExpr{code: "minI64_128", sort: bvSort128}, nil
-		case "max_i64_128":
-			c.usedHelpers["maxI64_128"] = true
-			return leanExpr{code: "maxI64_128", sort: bvSort128}, nil
-		}
-		if strings.HasPrefix(s, "#x") || strings.HasPrefix(s, "#X") {
-			hexBody := s[2:]
-			if len(hexBody) == 16 {
-				if _, err := strconv.ParseUint(hexBody, 16, 64); err != nil {
-					return leanExpr{}, fmt.Errorf("invalid 64-bit hex literal %q: %w", s, err)
-				}
-				return leanExpr{code: fmt.Sprintf("0x%s#64", strings.ToLower(hexBody)), sort: bvSort64}, nil
-			}
-			if len(hexBody) == 32 {
-				for i := 0; i < len(hexBody); i++ {
-					ch := hexBody[i]
-					if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')) {
-						return leanExpr{}, fmt.Errorf("invalid 128-bit hex literal %q", s)
-					}
-				}
-				return leanExpr{code: fmt.Sprintf("0x%s#128", strings.ToLower(hexBody)), sort: bvSort128}, nil
-			}
-			return leanExpr{}, fmt.Errorf("unsupported hex bitvector literal width for %q", s)
-		}
-		if strings.HasPrefix(s, "#b") || strings.HasPrefix(s, "#B") {
-			binBody := s[2:]
-			for i := 0; i < len(binBody); i++ {
-				if binBody[i] != '0' && binBody[i] != '1' {
-					return leanExpr{}, fmt.Errorf("invalid binary bitvector literal %q", s)
-				}
-			}
-			switch len(binBody) {
-			case 64:
-				return leanExpr{code: fmt.Sprintf("0b%s#64", binBody), sort: bvSort64}, nil
-			case 128:
-				return leanExpr{code: fmt.Sprintf("0b%s#128", binBody), sort: bvSort128}, nil
-			default:
-				return leanExpr{}, fmt.Errorf("unsupported binary bitvector literal width %d for %q", len(binBody), s)
-			}
-		}
-		sort, ok := c.sorts[s]
-		if !ok {
-			return leanExpr{}, fmt.Errorf("unknown SMT symbol %q", s)
-		}
-		return leanExpr{code: c.idents.getOrAlloc(s), sort: sort}, nil
+		return c.translateAtom(s)
 	}
 
 	parts, err := splitTopLevelSexpsStrict(s)
@@ -445,281 +609,65 @@ func (c *leanTranslateCtx) translateExpr(raw string) (leanExpr, error) {
 			return leanExpr{}, fmt.Errorf("malformed indexed SMT operator %q: %w", head, opErr)
 		}
 		if len(opParts) == 3 && opParts[0] == "_" && opParts[1] == "sign_extend" && opParts[2] == "64" && len(args) == 1 {
-			x, err := c.translateExpr(args[0])
+			xs, err := c.translateExactArgs(head, args, 1)
 			if err != nil {
 				return leanExpr{}, err
 			}
-			if x.sort != bvSort64 {
-				return leanExpr{}, fmt.Errorf("sign_extend 64 expects BitVec 64, got %s", x.sort.leanType())
+			if xs[0].sort != bvSort64 {
+				return leanExpr{}, fmt.Errorf("sign_extend 64 expects BitVec 64, got %s", xs[0].sort.leanType())
 			}
-			return leanExpr{code: fmt.Sprintf("(%s.signExtend 128)", x.code), sort: bvSort128}, nil
+			return leanExpr{code: fmt.Sprintf("(%s.signExtend 128)", xs[0].code), sort: bvSort128}, nil
 		}
 		return leanExpr{}, fmt.Errorf("unsupported indexed SMT operator %q", head)
 	}
 
-	// Helper functions from Probatio.Prelude
-	switch head {
-	case "sext64":
-		if len(args) != 1 {
-			return leanExpr{}, fmt.Errorf("sext64 expects 1 arg, got %d", len(args))
-		}
-		a, err := c.translateExpr(args[0])
-		if err != nil {
-			return leanExpr{}, err
-		}
-		if a.sort != bvSort64 {
-			return leanExpr{}, fmt.Errorf("sext64 expects BitVec 64, got %s", a.sort.leanType())
-		}
-		c.usedHelpers["sext64"] = true
-		return leanExpr{code: fmt.Sprintf("(sext64 %s)", a.code), sort: bvSort128}, nil
-	case "in_i64":
-		if len(args) != 1 {
-			return leanExpr{}, fmt.Errorf("in_i64 expects 1 arg, got %d", len(args))
-		}
-		a, err := c.translateExpr(args[0])
-		if err != nil {
-			return leanExpr{}, err
-		}
-		if a.sort != bvSort128 {
-			return leanExpr{}, fmt.Errorf("in_i64 expects BitVec 128, got %s", a.sort.leanType())
-		}
-		c.usedHelpers["inI64"] = true
-		c.usedHelpers["minI64_128"] = true
-		c.usedHelpers["maxI64_128"] = true
-		return leanExpr{code: fmt.Sprintf("(inI64 %s)", a.code), sort: bvSortBool}, nil
-	case "add_ok", "sub_ok", "mul_ok", "div_ok", "mod_ok":
-		if len(args) != 2 {
-			return leanExpr{}, fmt.Errorf("%s expects 2 args, got %d", head, len(args))
-		}
-		a, err := c.translateExpr(args[0])
-		if err != nil {
-			return leanExpr{}, err
-		}
-		b, err := c.translateExpr(args[1])
-		if err != nil {
-			return leanExpr{}, err
-		}
-		if a.sort != bvSort64 || b.sort != bvSort64 {
-			return leanExpr{}, fmt.Errorf("%s expects (BitVec 64, BitVec 64), got (%s, %s)", head, a.sort.leanType(), b.sort.leanType())
-		}
-		var fn string
-		switch head {
-		case "add_ok":
-			fn = "addOk"
-			c.usedHelpers["addOk"] = true
-			c.usedHelpers["inI64"] = true
-			c.usedHelpers["sext64"] = true
-			c.usedHelpers["minI64_128"] = true
-			c.usedHelpers["maxI64_128"] = true
-		case "sub_ok":
-			fn = "subOk"
-			c.usedHelpers["subOk"] = true
-			c.usedHelpers["inI64"] = true
-			c.usedHelpers["sext64"] = true
-			c.usedHelpers["minI64_128"] = true
-			c.usedHelpers["maxI64_128"] = true
-		case "mul_ok":
-			fn = "mulOk"
-			c.usedHelpers["mulOk"] = true
-			c.usedHelpers["inI64"] = true
-			c.usedHelpers["sext64"] = true
-			c.usedHelpers["minI64_128"] = true
-			c.usedHelpers["maxI64_128"] = true
-		case "div_ok":
-			fn = "divOk"
-			c.usedHelpers["divOk"] = true
-		case "mod_ok":
-			fn = "modOk"
-			c.usedHelpers["modOk"] = true
-			c.usedHelpers["divOk"] = true
-		}
-		return leanExpr{code: fmt.Sprintf("(%s %s %s)", fn, a.code, b.code), sort: bvSortBool}, nil
-	case "neg_ok":
-		if len(args) != 1 {
-			return leanExpr{}, fmt.Errorf("neg_ok expects 1 arg, got %d", len(args))
-		}
-		a, err := c.translateExpr(args[0])
-		if err != nil {
-			return leanExpr{}, err
-		}
-		if a.sort != bvSort64 {
-			return leanExpr{}, fmt.Errorf("neg_ok expects BitVec 64, got %s", a.sort.leanType())
-		}
-		c.usedHelpers["negOk"] = true
-		return leanExpr{code: fmt.Sprintf("(negOk %s)", a.code), sort: bvSortBool}, nil
+	if spec, ok := leanUnaryOps[head]; ok {
+		return c.translateUnarySpec(head, spec, args)
+	}
+	if spec, ok := leanBinaryOps[head]; ok {
+		return c.translateBinarySpec(head, spec, args)
 	}
 
-	// Core BitVec and Bool operators
 	switch head {
-	case "bvneg":
-		if len(args) != 1 {
-			return leanExpr{}, fmt.Errorf("bvneg expects 1 arg, got %d", len(args))
-		}
-		a, err := c.translateExpr(args[0])
-		if err != nil {
-			return leanExpr{}, err
-		}
-		if a.sort != bvSort64 && a.sort != bvSort128 {
-			return leanExpr{}, fmt.Errorf("bvneg expects BitVec, got %s", a.sort.leanType())
-		}
-		return leanExpr{code: fmt.Sprintf("(- %s)", a.code), sort: a.sort}, nil
-	case "bvadd", "bvsub", "bvmul":
-		if len(args) != 2 {
-			return leanExpr{}, fmt.Errorf("%s expects 2 args, got %d", head, len(args))
-		}
-		a, err := c.translateExpr(args[0])
-		if err != nil {
-			return leanExpr{}, err
-		}
-		b, err := c.translateExpr(args[1])
-		if err != nil {
-			return leanExpr{}, err
-		}
-		if (a.sort != bvSort64 && a.sort != bvSort128) || a.sort != b.sort {
-			return leanExpr{}, fmt.Errorf("%s expects matching BitVec args, got (%s, %s)", head, a.sort.leanType(), b.sort.leanType())
-		}
-		op := map[string]string{"bvadd": "+", "bvsub": "-", "bvmul": "*"}[head]
-		return leanExpr{code: fmt.Sprintf("(%s %s %s)", a.code, op, b.code), sort: a.sort}, nil
-	case "bvsdiv", "bvsrem":
-		if len(args) != 2 {
-			return leanExpr{}, fmt.Errorf("%s expects 2 args, got %d", head, len(args))
-		}
-		a, err := c.translateExpr(args[0])
-		if err != nil {
-			return leanExpr{}, err
-		}
-		b, err := c.translateExpr(args[1])
-		if err != nil {
-			return leanExpr{}, err
-		}
-		if a.sort != bvSort64 || b.sort != bvSort64 {
-			return leanExpr{}, fmt.Errorf("%s expects (BitVec 64, BitVec 64), got (%s, %s)", head, a.sort.leanType(), b.sort.leanType())
-		}
-		if head == "bvsdiv" {
-			c.usedHelpers["smtSdiv"] = true
-			return leanExpr{code: fmt.Sprintf("(smtSdiv %s %s)", a.code, b.code), sort: bvSort64}, nil
-		}
-		c.usedHelpers["smtSrem"] = true
-		return leanExpr{code: fmt.Sprintf("(smtSrem %s %s)", a.code, b.code), sort: bvSort64}, nil
-	case "bvslt", "bvsle", "bvsgt", "bvsge":
-		if len(args) != 2 {
-			return leanExpr{}, fmt.Errorf("%s expects 2 args, got %d", head, len(args))
-		}
-		a, err := c.translateExpr(args[0])
-		if err != nil {
-			return leanExpr{}, err
-		}
-		b, err := c.translateExpr(args[1])
-		if err != nil {
-			return leanExpr{}, err
-		}
-		if (a.sort != bvSort64 && a.sort != bvSort128) || a.sort != b.sort {
-			return leanExpr{}, fmt.Errorf("%s expects matching BitVec args, got (%s, %s)", head, a.sort.leanType(), b.sort.leanType())
-		}
-		switch head {
-		case "bvslt":
-			return leanExpr{code: fmt.Sprintf("(BitVec.slt %s %s)", a.code, b.code), sort: bvSortBool}, nil
-		case "bvsle":
-			return leanExpr{code: fmt.Sprintf("(BitVec.sle %s %s)", a.code, b.code), sort: bvSortBool}, nil
-		case "bvsgt":
-			return leanExpr{code: fmt.Sprintf("(BitVec.slt %s %s)", b.code, a.code), sort: bvSortBool}, nil
-		case "bvsge":
-			return leanExpr{code: fmt.Sprintf("(BitVec.sle %s %s)", b.code, a.code), sort: bvSortBool}, nil
-		}
-	case "=":
-		if len(args) != 2 {
-			return leanExpr{}, fmt.Errorf("= expects 2 args, got %d", len(args))
-		}
-		a, err := c.translateExpr(args[0])
-		if err != nil {
-			return leanExpr{}, err
-		}
-		b, err := c.translateExpr(args[1])
-		if err != nil {
-			return leanExpr{}, err
-		}
-		if a.sort != b.sort || a.sort == bvSortInvalid {
-			return leanExpr{}, fmt.Errorf("= expects matching supported sorts, got (%s, %s)", a.sort.leanType(), b.sort.leanType())
-		}
-		return leanExpr{code: fmt.Sprintf("(%s == %s)", a.code, b.code), sort: bvSortBool}, nil
-	case "not":
-		if len(args) != 1 {
-			return leanExpr{}, fmt.Errorf("not expects 1 arg, got %d", len(args))
-		}
-		a, err := c.translateExpr(args[0])
-		if err != nil {
-			return leanExpr{}, err
-		}
-		if a.sort != bvSortBool {
-			return leanExpr{}, fmt.Errorf("not expects Bool, got %s", a.sort.leanType())
-		}
-		return leanExpr{code: fmt.Sprintf("(!%s)", a.code), sort: bvSortBool}, nil
 	case "and", "or":
-		if len(args) < 1 {
-			return leanExpr{}, fmt.Errorf("%s expects at least 1 arg", head)
+		xs, err := c.translateMinBoolArgs(head, args, 1)
+		if err != nil {
+			return leanExpr{}, err
+		}
+		if len(xs) == 1 {
+			return xs[0], nil
 		}
 		op := "&&"
 		if head == "or" {
 			op = "||"
 		}
-		translated := make([]string, len(args))
-		for i, ar := range args {
-			ex, err := c.translateExpr(ar)
-			if err != nil {
-				return leanExpr{}, err
-			}
-			if ex.sort != bvSortBool {
-				return leanExpr{}, fmt.Errorf("%s arg %d expects Bool, got %s", head, i, ex.sort.leanType())
-			}
-			translated[i] = ex.code
+		codes := make([]string, len(xs))
+		for i, x := range xs {
+			codes[i] = x.code
 		}
-		if len(translated) == 1 {
-			return leanExpr{code: translated[0], sort: bvSortBool}, nil
-		}
-		return leanExpr{code: "(" + strings.Join(translated, " "+op+" ") + ")", sort: bvSortBool}, nil
+		return leanExpr{code: "(" + strings.Join(codes, " "+op+" ") + ")", sort: bvSortBool}, nil
 	case "=>":
-		if len(args) < 2 {
-			return leanExpr{}, fmt.Errorf("=> expects at least 2 args, got %d", len(args))
+		xs, err := c.translateMinBoolArgs(head, args, 2)
+		if err != nil {
+			return leanExpr{}, err
 		}
-		ex := make([]leanExpr, len(args))
-		for i, ar := range args {
-			t, err := c.translateExpr(ar)
-			if err != nil {
-				return leanExpr{}, err
-			}
-			if t.sort != bvSortBool {
-				return leanExpr{}, fmt.Errorf("=> arg %d expects Bool, got %s", i, t.sort.leanType())
-			}
-			ex[i] = t
-		}
-		acc := ex[len(ex)-1].code
-		for i := len(ex) - 2; i >= 0; i-- {
-			acc = fmt.Sprintf("((!%s) || %s)", ex[i].code, acc)
+		acc := xs[len(xs)-1].code
+		for i := len(xs) - 2; i >= 0; i-- {
+			acc = fmt.Sprintf("((!%s) || %s)", xs[i].code, acc)
 		}
 		return leanExpr{code: acc, sort: bvSortBool}, nil
 	case "ite":
-		if len(args) != 3 {
-			return leanExpr{}, fmt.Errorf("ite expects 3 args, got %d", len(args))
-		}
-		cond, err := c.translateExpr(args[0])
+		xs, err := c.translateExactArgs(head, args, 3)
 		if err != nil {
 			return leanExpr{}, err
 		}
-		if cond.sort != bvSortBool {
-			return leanExpr{}, fmt.Errorf("ite condition expects Bool, got %s", cond.sort.leanType())
+		if xs[0].sort != bvSortBool {
+			return leanExpr{}, fmt.Errorf("ite condition expects Bool, got %s", xs[0].sort.leanType())
 		}
-		thenE, err := c.translateExpr(args[1])
-		if err != nil {
-			return leanExpr{}, err
+		if xs[1].sort != xs[2].sort || xs[1].sort == bvSortInvalid {
+			return leanExpr{}, fmt.Errorf("ite branches must share sort, got (%s, %s)", xs[1].sort.leanType(), xs[2].sort.leanType())
 		}
-		elseE, err := c.translateExpr(args[2])
-		if err != nil {
-			return leanExpr{}, err
-		}
-		if thenE.sort != elseE.sort || thenE.sort == bvSortInvalid {
-			return leanExpr{}, fmt.Errorf("ite branches must share sort, got (%s, %s)", thenE.sort.leanType(), elseE.sort.leanType())
-		}
-		return leanExpr{code: fmt.Sprintf("(bif %s then %s else %s)", cond.code, thenE.code, elseE.code), sort: thenE.sort}, nil
+		return leanExpr{code: fmt.Sprintf("(bif %s then %s else %s)", xs[0].code, xs[1].code, xs[2].code), sort: xs[1].sort}, nil
 	}
 	return leanExpr{}, fmt.Errorf("unsupported SMT operator %q for lean-bv-decide", head)
 }

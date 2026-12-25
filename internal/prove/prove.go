@@ -155,12 +155,7 @@ func Run(ctx context.Context, target string, cp *checker.CheckedProgram, opts Op
 		defer pool.Close()
 		ctx = smt.WithSolverPool(ctx, pool)
 	}
-	tagSolver := opts.Solver
-	if smt.IsLeanBVSolver(tagSolver) {
-		// lean-bv-decide targets pure-function QF_BV VCs only; report tag proves as unverified.
-		tagSolver = ""
-	}
-	rep.TagProofs = query.FromContext(ctx).CheckTagProofs(ctx, cp, tagSolver)
+	rep.TagProofs = query.FromContext(ctx).CheckTagProofs(ctx, cp, opts.Solver)
 	for _, tp := range rep.TagProofs {
 		switch tp.Status {
 		case "COUNTEREXAMPLE":
@@ -282,7 +277,11 @@ func buildVerificationScope(rep Report) VerificationScope {
 		"int64 interval arithmetic",
 	}
 	if len(rep.TagProofs) > 0 {
-		checked = append(checked, "tag proves predicates")
+		if smt.IsLeanBVSolver(rep.Solver) {
+			checked = append(checked, "tag proves predicates (pure QF_BV via lean-bv-decide; assumes flow arithmetic *_ok under Ok path; excluded from proof.lock.json)")
+		} else {
+			checked = append(checked, "tag proves predicates")
+		}
 	}
 	if rep.Solver != "" {
 		if smt.IsLeanBVSolver(rep.Solver) {
@@ -297,7 +296,7 @@ func buildVerificationScope(rep Report) VerificationScope {
 	if rep.Solver == "" {
 		notChecked = append(notChecked, "external SMT solver checks (--solver not set)")
 	} else if smt.IsLeanBVSolver(rep.Solver) && len(rep.TagProofs) > 0 {
-		notChecked = append(notChecked, "tag proves predicates with lean-bv-decide (pure-function QF_BV only)")
+		notChecked = append(notChecked, "non-QF_BV tag proves predicates (e.g. string constraints) and trap-freedom of flow arithmetic (assumed via *_ok in tag_proof_smt)")
 	}
 	return VerificationScope{
 		Checked:    checked,

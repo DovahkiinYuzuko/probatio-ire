@@ -420,3 +420,129 @@ func TestFormalLeanContainsNoSorryAdmitOrAxiom(t *testing.T) {
 		t.Fatalf("expected at least one .lean file under %s", pdir)
 	}
 }
+
+func TestLeanBVHelperTransitiveClosureAndMulOkTimeoutAndTagProofs(t *testing.T) {
+	// 1. Transitive helper closure derived from single leanHelperDirectDeps table.
+	ctxHelper := newLeanTranslateCtx()
+	ctxHelper.sorts["a"] = bvSort64
+	ctxHelper.sorts["b"] = bvSort64
+	ex, err := ctxHelper.translateExpr("(and (add_ok a b) (mod_ok a b))")
+	if err != nil {
+		t.Fatalf("translateExpr failed: %v", err)
+	}
+	if ex.sort != bvSortBool {
+		t.Fatalf("expected Bool, got %s", ex.sort.leanType())
+	}
+	for _, want := range []string{"addOk", "inI64", "sext64", "minI64_128", "maxI64_128", "modOk", "divOk"} {
+		if !ctxHelper.usedHelpers[want] {
+			t.Errorf("missing transitively derived helper %q: %v", want, ctxHelper.usedHelpers)
+		}
+	}
+	// Arity and sort errors stay strictly rejected.
+	for _, bad := range []string{"(add_ok a)", "(add_ok a true)", "(neg_ok a a)", "(ite a a a)", "(= a true)", "(and)"} {
+		if _, err := ctxHelper.translateExpr(bad); err == nil {
+			t.Errorf("expected error for malformed expr %q", bad)
+		}
+	}
+
+	if _, err := FindLeanProjectDir(); err != nil {
+		t.Skipf("formal/lean not available: %v", err)
+	}
+
+	// 2. 128-bit mul_ok timing (bounded PROVED) and timeout behavior (UNVERIFIED, no hang).
+	t.Run("mul_ok_timing_and_timeout", func(t *testing.T) {
+		boundedMul := &FuncUnit{
+			Name:      "bounded_mul_ok",
+			Supported: true,
+			Logic:     "QF_BV",
+			Decls: []string{
+				"(declare-const a (_ BitVec 64))",
+				"(declare-const b (_ BitVec 64))",
+			},
+			Assumptions: []string{
+				"(assert (and (bvsge a #x0000000000000000) (bvsle a #x00000000000f4240)))",
+				"(assert (and (bvsge b #x0000000000000000) (bvsle b #x00000000000f4240)))",
+			},
+			VCs: []VC{{ID: "vc_0", Kind: "overflow", Op: "*", Formula: "(mul_ok a b)"}},
+		}
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		res := CheckUnitLeanBV(ctx, boundedMul)
+		t.Logf("bounded 128-bit mul_ok: status=%s elapsed=%s", res.Status, time.Since(start))
+		if res.Status != "PROVED" {
+			t.Fatalf("expected bounded mul_ok PROVED, got %+v", res)
+		}
+
+		// Tight deadline must return UNVERIFIED promptly (never hang or leak).
+		startTO := time.Now()
+		toCtx, toCancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		defer toCancel()
+		toRes := CheckUnitLeanBV(toCtx, boundedMul)
+		elapsedTO := time.Since(startTO)
+		t.Logf("tight timeout mul_ok: status=%s elapsed=%s", toRes.Status, elapsedTO)
+		if toRes.Status != "UNVERIFIED" {
+			t.Fatalf("expected UNVERIFIED under 150ms deadline, got %+v", toRes)
+		}
+		if elapsedTO > 10*time.Second {
+			t.Fatalf("timeout took too long: %s", elapsedTO)
+		}
+	})
+
+	// 3. Pure QF_BV tag proves support, non-QF_BV UNVERIFIED boundary, and add_ok assumption difference.
+	t.Run("tag_proves_qfbv_and_semantics_boundary", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer cancel()
+
+		// 3a. Pure QF_BV tag proves satisfied (note: flow arithmetic add_ok is assumed via assertUnderCurAct).
+		cpOK := checkIREForLean(t, "tag_qfbv_ok.ire", `
+tag SumGt(x: int, y: int) proves (x + y > x)
+flow checkSum(x: int, y: int) -> Result<int, Error>
+  produces SumGt(x, y)
+{
+  if y <= 0 {
+    return Err(error("non-positive"))
+  }
+  return Ok(x + y)
+}
+`)
+		tps := CheckTagProofs(ctx, cpOK, LeanBVSolverName)
+		if len(tps) != 1 || tps[0].Status != "PROVED" || tps[0].Method != "solver" {
+			t.Fatalf("expected pure QF_BV tag proof PROVED via solver (lean-bv-decide), got %+v", tps)
+		}
+
+		// 3b. Pure QF_BV tag proves violated -> COUNTEREXAMPLE.
+		cpBad := checkIREForLean(t, "tag_qfbv_bad.ire", `
+tag Positive(x: int) proves (x > 0)
+flow badTag(x: int) -> Result<Unit, Error>
+  produces Positive(x)
+{
+  if x < -10 {
+    return Err(error("too low"))
+  }
+  return Ok(unit())
+}
+`)
+		tpsBad := CheckTagProofs(ctx, cpBad, LeanBVSolverName)
+		if len(tpsBad) != 1 || tpsBad[0].Status != "COUNTEREXAMPLE" {
+			t.Fatalf("expected pure QF_BV violating tag proof COUNTEREXAMPLE, got %+v", tpsBad)
+		}
+
+		// 3c. Native string tag proves (QF_SLIA / ALL) stays explicitly UNVERIFIED.
+		cpStr := checkIREForLean(t, "tag_str_unver.ire", `
+tag LongEnough(s: string) proves (s != "")
+flow strFlow(s: string) -> Result<Unit, Error>
+  produces LongEnough(s)
+{
+  if len(s) < 2 {
+    return Err(error("too short"))
+  }
+  return Ok(unit())
+}
+`)
+		tpsStr := CheckTagProofs(ctx, cpStr, LeanBVSolverName)
+		if len(tpsStr) != 1 || tpsStr[0].Status != "UNVERIFIED" {
+			t.Fatalf("expected non-QF_BV string tag proof UNVERIFIED, got %+v", tpsStr)
+		}
+	})
+}
