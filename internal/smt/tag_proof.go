@@ -122,7 +122,10 @@ func CheckTagProofs(ctx context.Context, cp *checker.CheckedProgram, solverBin s
 		return out
 	}
 
-	_, _, _ = resolveSolverMetadata(solverBin)
+	isLean := IsLeanBVSolver(solverBin)
+	if !isLean {
+		_, _, _ = resolveSolverMetadata(solverBin)
+	}
 	workers := runtime.GOMAXPROCS(0)
 	if workers < 1 {
 		workers = 1
@@ -130,7 +133,10 @@ func CheckTagProofs(ctx context.Context, cp *checker.CheckedProgram, solverBin s
 	if len(tasks) < workers {
 		workers = len(tasks)
 	}
-	if !HasSolverPool(ctx, solverBin) {
+	if isLean && workers > 4 {
+		workers = 4
+	}
+	if !isLean && !HasSolverPool(ctx, solverBin) {
 		pool := NewSolverPool(solverBin, workers)
 		defer pool.Close()
 		ctx = WithSolverPool(ctx, pool)
@@ -219,6 +225,18 @@ func checkOneFlowTagProof(ctx context.Context, cp *checker.CheckedProgram, fi *c
 		// No Ok exit path exists; vacuously true.
 		res.Status = "PROVED"
 		res.Method = "solver"
+		return res
+	}
+	if IsLeanBVSolver(solverBin) && unit.Logic != "" && unit.Logic != "QF_BV" {
+		if bRes == triFalse && len(unsupNotes) == 0 {
+			res.Status = "COUNTEREXAMPLE"
+			res.Method = "builtin"
+			res.Detail = bDetail
+			res.Counterexample = bCE
+			return res
+		}
+		res.Status = "UNVERIFIED"
+		res.Detail = fmt.Sprintf("lean-bv-decide supports pure QF_BV tag proofs only (got %s)", unit.Logic)
 		return res
 	}
 	fr := CheckUnit(ctx, solverBin, unit)
