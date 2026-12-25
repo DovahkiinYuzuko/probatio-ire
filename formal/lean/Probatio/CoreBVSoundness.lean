@@ -1,4 +1,4 @@
-import Probatio.Prelude
+import Probatio.PreludeCore
 
 namespace Probatio.CoreBV
 

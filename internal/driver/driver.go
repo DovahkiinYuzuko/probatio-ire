@@ -155,7 +155,23 @@ func prepareCheckedProgram(target string, opts CompileOptions, requireMain bool)
 	}
 	var vpl *verifiedProofLock
 	if opts.ProofLock != "" {
-		pl, rawSHA, _, err := smt.ApplyProofLockWithPolicyVerified(cp, opts.ProofLock, opts.ProofLockPolicy)
+		pol := opts.ProofLockPolicy
+		if pol.ExpectedManifestSHA256 == "" {
+			if prebuiltM == nil {
+				prebuiltM = manifest.Build(cp)
+			}
+			mSHA, merr := manifest.DigestJSON(prebuiltM)
+			if merr != nil {
+				return nil, nil, nil, []diag.Diagnostic{{
+					Code:     "E_PROOF_LOCK",
+					Rule:     "proof_lock",
+					Category: diag.CatCodeFix,
+					Message:  fmt.Sprintf("failed to compute manifest_sha256: %v", merr),
+				}}
+			}
+			pol.ExpectedManifestSHA256 = mSHA
+		}
+		pl, rawSHA, _, err := smt.ApplyProofLockWithPolicyVerified(cp, opts.ProofLock, pol)
 		if err != nil {
 			return nil, nil, nil, []diag.Diagnostic{{
 				Code:     "E_PROOF_LOCK",

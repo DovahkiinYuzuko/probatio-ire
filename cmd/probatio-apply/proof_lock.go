@@ -234,6 +234,17 @@ func verifyPlanProofBinding(planLabel string, doc *planDocument, pol *policyDoc,
 	if pubIn != nil && pm.KeyID != pubIn.keyID {
 		return fmt.Errorf("%s: proof_meta.key_id (%q) does not match verified public key (%q)", planLabel, pm.KeyID, pubIn.keyID)
 	}
+	if pl.ManifestSHA256 != "" {
+		if doc.ManifestSHA256 == "" {
+			return fmt.Errorf("%s: proof.lock pins manifest_sha256 (%s), but plan omits manifest_sha256", planLabel, pl.ManifestSHA256)
+		}
+		if doc.ManifestSHA256 != pl.ManifestSHA256 {
+			return fmt.Errorf("%s: proof.lock manifest_sha256 (%s) does not match plan manifest_sha256 (%s)", planLabel, pl.ManifestSHA256, doc.ManifestSHA256)
+		}
+		if pol != nil && pol.ManifestSHA256 != "" && pl.ManifestSHA256 != pol.ManifestSHA256 {
+			return fmt.Errorf("%s: proof.lock manifest_sha256 (%s) does not match policy manifest_sha256 (%s)", planLabel, pl.ManifestSHA256, pol.ManifestSHA256)
+		}
+	}
 	return nil
 }
 

@@ -98,7 +98,6 @@ type policyDoc struct {
 	Schemas                map[string]schemaRule
 	RequireProofVerifier   string
 	RequireProofLockSHA256 string
-	HasRequireProofSigned  bool
 	RequireProofLockSigned bool
 	RequireProofLockKeyID  string
 }

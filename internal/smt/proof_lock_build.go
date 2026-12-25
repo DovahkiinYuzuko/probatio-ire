@@ -193,19 +193,22 @@ func BuildProofLockFromResultsStrict(solver string, units []*FuncUnit, results [
 		if perr != nil {
 			return ProofLock{}, fmt.Errorf("lean-bv-decide proof lock requires formal/lean: %w", perr)
 		}
-		tc, preludeSHA, coreSHA, derr := LeanSupportDigests(pdir)
+		supportInfo, derr := ReadLeanSupportInfo(pdir)
 		if derr != nil {
 			return ProofLock{}, fmt.Errorf("lean-bv-decide proof lock support digests: %w", derr)
 		}
-		if tc != leanToolchain {
-			return ProofLock{}, fmt.Errorf("lean-bv-decide toolchain mismatch: results=%q project=%q", leanToolchain, tc)
+		if supportInfo.Toolchain != leanToolchain {
+			return ProofLock{}, fmt.Errorf("lean-bv-decide toolchain mismatch: results=%q project=%q", leanToolchain, supportInfo.Toolchain)
 		}
 		leanMeta = &LeanProofMeta{
 			Toolchain:           leanToolchain,
 			Tactic:              "bv_decide",
 			Axioms:              axs,
-			PreludeSHA256:       preludeSHA,
-			CoreSoundnessSHA256: coreSHA,
+			PreludeSHA256:       supportInfo.PreludeSHA256,
+			PreludeCoreSHA256:   supportInfo.PreludeCoreSHA256,
+			CoreSoundnessSHA256: supportInfo.CoreSoundnessSHA256,
+			LakefileSHA256:      supportInfo.LakefileSHA256,
+			LakeManifestSHA256:  supportInfo.LakeManifestSHA256,
 			TCBNote:             LeanBVTCBNote,
 		}
 	}

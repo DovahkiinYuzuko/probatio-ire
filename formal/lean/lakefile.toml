@@ -3,3 +3,7 @@ defaultTargets = ["Probatio"]
 
 [[lean_lib]]
 name = "Probatio"
+
+[[lean_lib]]
+name = "ProbatioCore"
+roots = ["Probatio.PreludeCore", "Probatio.CoreBVSoundness"]

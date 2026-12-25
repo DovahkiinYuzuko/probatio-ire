@@ -107,7 +107,7 @@ func TestIssue13_1DirectProofLockVerificationAndAdversarialCases(t *testing.T) {
 	otherPubPath, _ := writePubKeyFixture(t, dir, "other", otherPub)
 
 	lockPath, lockSHA, _, pl := makeSignedProofLockFixture(t, dir, "lean_signed", "safeAdd", rt.LeanBVSolverName, true, priv)
-	otherLockPath, otherLockSHA, _, _ := makeSignedProofLockFixture(t, dir, "lean_other", "otherFunc", rt.LeanBVSolverName, true, priv)
+	_, otherLockSHA, _, _ := makeSignedProofLockFixture(t, dir, "lean_other", "otherFunc", rt.LeanBVSolverName, true, priv)
 	if otherLockSHA == lockSHA {
 		t.Fatalf("fixture bug: otherLockSHA must differ from lockSHA")
 	}
@@ -517,7 +517,198 @@ func TestIssue13_1DirectProofLockVerificationAndAdversarialCases(t *testing.T) {
 			t.Fatalf("expected symlinked proof.lock.json to be rejected")
 		}
 	})
+}
 
-	// Unused fixture reference guard.
-	_ = otherLockPath
+func TestIssue13_4HardeningRegressions(t *testing.T) {
+	// 1. commonProofMeta must return nil when any plan or prior omits proof_meta.
+	pmA := &rt.PlanProofMeta{
+		Verifier:        rt.LeanBVSolverName,
+		Logic:           "QF_BV",
+		ProofLockSHA256: strings.Repeat("a", 64),
+		LeanToolchain:   "leanprover/lean4:v4.37.1",
+		VerifiedVCs:     1,
+		KernelChecked:   true,
+	}
+	if got := commonProofMeta(nil, []*loadedPlan{{doc: &planDocument{ProofMeta: pmA}}, {doc: &planDocument{ProofMeta: nil}}}); got != nil {
+		t.Fatalf("expected nil when second plan lacks proof_meta, got %+v", got)
+	}
+	if got := commonProofMeta(nil, []*loadedPlan{{doc: &planDocument{ProofMeta: nil}}, {doc: &planDocument{ProofMeta: pmA}}}); got != nil {
+		t.Fatalf("expected nil when first plan lacks proof_meta, got %+v", got)
+	}
+	if got := commonProofMeta(&loadedPlan{doc: &planDocument{ProofMeta: nil}}, []*loadedPlan{{doc: &planDocument{ProofMeta: pmA}}}); got != nil {
+		t.Fatalf("expected nil when prior lacks proof_meta, got %+v", got)
+	}
+
+	// 2. manifest_sha256 binding between signed proof.lock.json, plan.json, and policy.json.
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "cfg.json")
+	orig := []byte("{\n  \"a\": 1\n}\n")
+	if err := os.WriteFile(cfgPath, orig, 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfgSHA := sha256HexBytes(orig)
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubPath, kid := writePubKeyFixture(t, dir, "bind_pub", pub)
+	wantManifest := strings.Repeat("e", 64)
+	otherManifest := strings.Repeat("f", 64)
+
+	lock := rt.ProofLock{
+		Version:        1,
+		Logic:          "QF_BV",
+		Solver:         rt.LeanBVSolverName,
+		ManifestSHA256: wantManifest,
+		LeanProof: &rt.LeanProofMeta{
+			Toolchain:           "leanprover/lean4:v4.37.1",
+			Tactic:              "bv_decide",
+			Axioms:              []string{"propext"},
+			PreludeSHA256:       strings.Repeat("1", 64),
+			PreludeCoreSHA256:   strings.Repeat("2", 64),
+			CoreSoundnessSHA256: strings.Repeat("3", 64),
+			LakefileSHA256:      strings.Repeat("4", 64),
+			LakeManifestSHA256:  strings.Repeat("5", 64),
+		},
+		Entries: []rt.ProofLockEntry{{
+			Func: "f", VCID: "vc_1", Kind: "overflow", Op: "+", File: "m.ire", Line: 1, Col: 1,
+			Status: "PROVED", VCSHA256: strings.Repeat("6", 64), LeanVCFileSHA256: strings.Repeat("7", 64),
+		}},
+		KeyID: kid,
+	}
+	lock.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, rt.ProofLockTranscript(lock)))
+	lockPath := filepath.Join(dir, "bind.proof.lock.json")
+	lockRaw := mustWriteJSON(t, lockPath, lock)
+	lockSHA := sha256HexBytes(lockRaw)
+
+	writePlan := func(name, manifestSHA string, axioms []string, keyID string) string {
+		p := map[string]any{
+			"dry_run": true,
+			"count":   1,
+			"files":   []any{map[string]any{"schema": "Cfg", "file": "cfg.json", "sha256": cfgSHA}},
+			"schemas": map[string]any{
+				"Cfg": map[string]any{
+					"file": "cfg.json",
+					"fields": []any{
+						map[string]any{"path": "a", "base": "int"},
+					},
+				},
+			},
+			"reads": []any{},
+			"plan": []any{
+				map[string]any{
+					"flow":   "main",
+					"schema": "Cfg",
+					"file":   "cfg.json",
+					"op":     "set",
+					"key":    "a",
+					"allow":  []any{"a"},
+					"new":    "2",
+				},
+			},
+			"proof_meta": map[string]any{
+				"verifier":          rt.LeanBVSolverName,
+				"logic":             "QF_BV",
+				"proof_lock_sha256": lockSHA,
+				"lean_toolchain":    "leanprover/lean4:v4.37.1",
+				"axioms":            axioms,
+				"verified_vcs":      1,
+				"kernel_checked":    true,
+				"signed":            true,
+				"key_id":            keyID,
+			},
+		}
+		if manifestSHA != "" {
+			p["manifest_sha256"] = manifestSHA
+		}
+		pp := filepath.Join(dir, name+".plan.json")
+		mustWriteJSON(t, pp, p)
+		return pp
+	}
+	polPath := filepath.Join(dir, "bind.policy.json")
+	mustWriteJSON(t, polPath, map[string]any{
+		"policy_version":            2,
+		"manifest_sha256":           wantManifest,
+		"allowed_files":             []any{"cfg.json"},
+		"require_proof_verifier":    rt.LeanBVSolverName,
+		"require_proof_lock_signed": true,
+		"require_proof_lock_key_id": kid,
+		"schemas": map[string]any{
+			"Cfg": map[string]any{
+				"file": "cfg.json",
+				"fields": []any{
+					map[string]any{"path": "a", "base": "int"},
+				},
+			},
+		},
+	})
+	polNoManifestPath := filepath.Join(dir, "bind_nomanifest.policy.json")
+	mustWriteJSON(t, polNoManifestPath, map[string]any{
+		"policy_version":            2,
+		"allowed_files":             []any{"cfg.json"},
+		"require_proof_verifier":    rt.LeanBVSolverName,
+		"require_proof_lock_signed": true,
+		"require_proof_lock_key_id": kid,
+		"schemas": map[string]any{
+			"Cfg": map[string]any{
+				"file": "cfg.json",
+				"fields": []any{
+					map[string]any{"path": "a", "base": "int"},
+				},
+			},
+		},
+	})
+
+	okPlan := writePlan("ok", wantManifest, []string{"propext"}, kid)
+	if _, err := applyPlanWithOptions(okPlan, applyOptions{
+		BaseDir: dir, PolicyPath: polPath, CheckOnly: true, ProofLockPath: lockPath, ProofLockPubPath: pubPath,
+	}); err != nil {
+		t.Fatalf("expected matching manifest_sha256 proof lock to pass: %v", err)
+	}
+	noManifestPlan := writePlan("no_manifest", "", []string{"propext"}, kid)
+	if _, err := applyPlanWithOptions(noManifestPlan, applyOptions{
+		BaseDir: dir, PolicyPath: polNoManifestPath, CheckOnly: true, ProofLockPath: lockPath, ProofLockPubPath: pubPath,
+	}); err == nil || !strings.Contains(err.Error(), "proof.lock pins manifest_sha256") {
+		t.Fatalf("expected proof.lock manifest_sha256 missing rejection, got: %v", err)
+	}
+	badManifestPlan := writePlan("bad_manifest", otherManifest, []string{"propext"}, kid)
+	if _, err := applyPlanWithOptions(badManifestPlan, applyOptions{
+		BaseDir: dir, PolicyPath: polNoManifestPath, CheckOnly: true, ProofLockPath: lockPath, ProofLockPubPath: pubPath,
+	}); err == nil || !strings.Contains(err.Error(), "proof.lock manifest_sha256") {
+		t.Fatalf("expected proof.lock manifest_sha256 mismatch rejection, got: %v", err)
+	}
+	dupAxPlan := writePlan("dup_ax", wantManifest, []string{"propext", "propext"}, kid)
+	if _, err := applyPlanWithOptions(dupAxPlan, applyOptions{
+		BaseDir: dir, PolicyPath: polPath, CheckOnly: true, ProofLockPath: lockPath, ProofLockPubPath: pubPath,
+	}); err == nil || !strings.Contains(err.Error(), "duplicate axiom") {
+		t.Fatalf("expected duplicate proof_meta.axioms rejection, got: %v", err)
+	}
+	badKeyPlan := writePlan("bad_key", wantManifest, []string{"propext"}, "NOT-HEX")
+	if _, err := applyPlanWithOptions(badKeyPlan, applyOptions{
+		BaseDir: dir, PolicyPath: polPath, CheckOnly: true, ProofLockPath: lockPath, ProofLockPubPath: pubPath,
+	}); err == nil || !strings.Contains(err.Error(), "32 lowercase hex") {
+		t.Fatalf("expected non-hex proof_meta.key_id rejection, got: %v", err)
+	}
+
+	// 3. LoadProofLockBytes rejects tampered manifest_sha256, duplicate axioms, and bad key_id.
+	badManifestLock := lock
+	badManifestLock.ManifestSHA256 = "not-sha"
+	badRaw, _ := json.Marshal(badManifestLock)
+	if _, err := rt.LoadProofLockBytes("bad_manifest.json", badRaw); err == nil {
+		t.Fatalf("expected invalid manifest_sha256 to be rejected")
+	}
+	dupAxLock := lock
+	dupLP := *lock.LeanProof
+	dupLP.Axioms = []string{"propext", "propext"}
+	dupAxLock.LeanProof = &dupLP
+	dupRaw, _ := json.Marshal(dupAxLock)
+	if _, err := rt.LoadProofLockBytes("dup_ax.json", dupRaw); err == nil {
+		t.Fatalf("expected duplicate lean_proof.axioms to be rejected")
+	}
+	badKeyLock := lock
+	badKeyLock.KeyID = "UPPERCASE"
+	bkRaw, _ := json.Marshal(badKeyLock)
+	if _, err := rt.LoadProofLockBytes("bad_key.json", bkRaw); err == nil {
+		t.Fatalf("expected non-hex key_id to be rejected")
+	}
 }

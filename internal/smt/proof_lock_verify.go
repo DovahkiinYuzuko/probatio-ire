@@ -115,13 +115,14 @@ func canonicalAllowedSolver(raw string) (string, bool) {
 
 // ProofLockPolicy pins optional solver provenance and signature requirements when verifying a proof lock.
 type ProofLockPolicy struct {
-	AllowedSolvers   []string
-	ExpectedVersion  string
-	ExpectedSeed     string
-	ExpectedFlags    []string
-	RequireMetadata  bool
-	PublicKey        ed25519.PublicKey
-	RequireSignature bool
+	AllowedSolvers         []string
+	ExpectedVersion        string
+	ExpectedSeed           string
+	ExpectedFlags          []string
+	ExpectedManifestSHA256 string
+	RequireMetadata        bool
+	PublicKey              ed25519.PublicKey
+	RequireSignature       bool
 }
 
 func validateProofLockPolicy(lockPath string, pl *ProofLock, policy ProofLockPolicy) (sigVerified bool, err error) {
@@ -134,12 +135,25 @@ func validateProofLockPolicy(lockPath string, pl *ProofLock, policy ProofLockPol
 		}
 		sigVerified = true
 	}
+	if policy.ExpectedManifestSHA256 != "" && pl.ManifestSHA256 != "" && pl.ManifestSHA256 != policy.ExpectedManifestSHA256 {
+		return false, fmt.Errorf("proof lock %q: manifest_sha256 mismatch: lock=%s expected=%s", lockPath, pl.ManifestSHA256, policy.ExpectedManifestSHA256)
+	}
 	if len(policy.AllowedSolvers) > 0 {
 		base := normalizeBinaryBase(pl.Solver)
 		matched := false
 		for _, allowed := range policy.AllowedSolvers {
 			ab := normalizeBinaryBase(allowed)
-			if ab != "" && matchCanonicalSolver(base, ab) {
+			if ab == "" {
+				continue
+			}
+			if ab == LeanBVSolverName {
+				if base == LeanBVSolverName {
+					matched = true
+					break
+				}
+				continue
+			}
+			if matchCanonicalSolver(base, ab) {
 				matched = true
 				break
 			}
@@ -204,18 +218,27 @@ func verifyLeanVCFileDigests(lockPath string, matched []matchedProofVC, pl *Proo
 	if err != nil {
 		return fmt.Errorf("proof lock %q: locate formal/lean for provenance check: %w", lockPath, err)
 	}
-	tc, preludeSHA, coreSHA, err := LeanSupportDigests(pdir)
+	supportInfo, err := ReadLeanSupportInfo(pdir)
 	if err != nil {
 		return fmt.Errorf("proof lock %q: read Lean support digests: %w", lockPath, err)
 	}
-	if pl.LeanProof.Toolchain != tc {
-		return fmt.Errorf("proof lock %q: lean toolchain mismatch: lock=%q project=%q", lockPath, pl.LeanProof.Toolchain, tc)
+	if pl.LeanProof.Toolchain != supportInfo.Toolchain {
+		return fmt.Errorf("proof lock %q: lean toolchain mismatch: lock=%q project=%q", lockPath, pl.LeanProof.Toolchain, supportInfo.Toolchain)
 	}
-	if pl.LeanProof.PreludeSHA256 != preludeSHA {
-		return fmt.Errorf("proof lock %q: prelude_sha256 mismatch: lock=%s project=%s", lockPath, pl.LeanProof.PreludeSHA256, preludeSHA)
+	if pl.LeanProof.PreludeSHA256 != supportInfo.PreludeSHA256 {
+		return fmt.Errorf("proof lock %q: prelude_sha256 mismatch: lock=%s project=%s", lockPath, pl.LeanProof.PreludeSHA256, supportInfo.PreludeSHA256)
 	}
-	if pl.LeanProof.CoreSoundnessSHA256 != coreSHA {
-		return fmt.Errorf("proof lock %q: core_soundness_sha256 mismatch: lock=%s project=%s", lockPath, pl.LeanProof.CoreSoundnessSHA256, coreSHA)
+	if pl.LeanProof.PreludeCoreSHA256 != "" && pl.LeanProof.PreludeCoreSHA256 != supportInfo.PreludeCoreSHA256 {
+		return fmt.Errorf("proof lock %q: prelude_core_sha256 mismatch: lock=%s project=%s", lockPath, pl.LeanProof.PreludeCoreSHA256, supportInfo.PreludeCoreSHA256)
+	}
+	if pl.LeanProof.CoreSoundnessSHA256 != supportInfo.CoreSoundnessSHA256 {
+		return fmt.Errorf("proof lock %q: core_soundness_sha256 mismatch: lock=%s project=%s", lockPath, pl.LeanProof.CoreSoundnessSHA256, supportInfo.CoreSoundnessSHA256)
+	}
+	if pl.LeanProof.LakefileSHA256 != "" && pl.LeanProof.LakefileSHA256 != supportInfo.LakefileSHA256 {
+		return fmt.Errorf("proof lock %q: lakefile_sha256 mismatch: lock=%s project=%s", lockPath, pl.LeanProof.LakefileSHA256, supportInfo.LakefileSHA256)
+	}
+	if pl.LeanProof.LakeManifestSHA256 != "" && pl.LeanProof.LakeManifestSHA256 != supportInfo.LakeManifestSHA256 {
+		return fmt.Errorf("proof lock %q: lake_manifest_sha256 mismatch: lock=%s project=%s", lockPath, pl.LeanProof.LakeManifestSHA256, supportInfo.LakeManifestSHA256)
 	}
 	for _, m := range matched {
 		_, _, wantSHA, err := RenderLeanBVFile(m.unit, []VC{m.vc})
