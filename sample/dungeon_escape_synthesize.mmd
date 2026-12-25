@@ -1,0 +1,14 @@
+flowchart LR
+  S0["{}"]
+  S1["{TorchLit}"]
+  S0 -->|"lightTorch()"| S1
+  S2["{SecretFound, TorchLit}"]
+  S1 -->|"inspectSecretWall()"| S2
+  S3["{BrassKey, SecretFound, TorchLit}"]
+  S2 -->|"pickupBrassKey()"| S3
+  S4["{DoorUnlocked, TorchLit}"]
+  S3 -->|"unlockVaultDoor()"| S4
+  S5["{TorchLit, TreasureTaken}"]
+  S4 -->|"takeTreasure()"| S5
+  S6["{Escaped}"]
+  S5 -->|"escapeDungeon()"| S6

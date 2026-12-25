@@ -1,0 +1,175 @@
+{
+  "target": "examples/pure_ledger",
+  "verdict": "PASS",
+  "scope": {
+    "checked": [
+      "declared tag order, affine consumption, and reachability (model-check)",
+      "int64 interval arithmetic",
+      "SMT pure-function VCs (z3)"
+    ],
+    "not_checked": [
+      "whether each flow can succeed with Ok at runtime (model-check assumes declared produces on Ok)"
+    ]
+  },
+  "model_check": {
+    "states_explored": 1,
+    "max_depth_reached": 0,
+    "bounded": false,
+    "bound_tags_abstracted": false,
+    "reachable_tags": null,
+    "reachable_flows": null,
+    "deadlock_state_count": 0
+  },
+  "interval": {
+    "proved": 5,
+    "runtime_checked": 0,
+    "failed": 0
+  },
+  "arith_ops": [
+    {
+      "func": "calcRemaining",
+      "file": "main.ire",
+      "line": 18,
+      "col": 14,
+      "op": "-",
+      "status": "PROVED",
+      "range": "[-1000000, 9999999]"
+    },
+    {
+      "func": "calcReceived",
+      "file": "main.ire",
+      "line": 22,
+      "col": 14,
+      "op": "+",
+      "status": "PROVED",
+      "range": "[1, 11000000]"
+    },
+    {
+      "func": "calcPerShare",
+      "file": "main.ire",
+      "line": 26,
+      "col": 14,
+      "op": "/",
+      "status": "PROVED",
+      "range": "[0, 1000000]"
+    },
+    {
+      "func": "checkConservation",
+      "file": "main.ire",
+      "line": 30,
+      "col": 19,
+      "op": "+",
+      "status": "PROVED",
+      "range": "[0, 20000000]"
+    },
+    {
+      "func": "checkConservation",
+      "file": "main.ire",
+      "line": 30,
+      "col": 41,
+      "op": "+",
+      "status": "PROVED",
+      "range": "[0, 20000000]"
+    }
+  ],
+  "solver": "z3",
+  "smt": [
+    {
+      "name": "calcRemaining",
+      "status": "PROVED",
+      "supported": true,
+      "vc_count": 1,
+      "results": [
+        {
+          "id": "calcRemaining_vc_1",
+          "kind": "overflow",
+          "op": "-",
+          "file": "main.ire",
+          "line": 18,
+          "status": "PROVED"
+        }
+      ],
+      "solver_version": "Z3 version 5.1.0 - 64 bit",
+      "solver_flags": [
+        "-in",
+        "-smt2"
+      ],
+      "solver_seed": 0
+    },
+    {
+      "name": "calcReceived",
+      "status": "PROVED",
+      "supported": true,
+      "vc_count": 1,
+      "results": [
+        {
+          "id": "calcReceived_vc_1",
+          "kind": "overflow",
+          "op": "+",
+          "file": "main.ire",
+          "line": 22,
+          "status": "PROVED"
+        }
+      ],
+      "solver_version": "Z3 version 5.1.0 - 64 bit",
+      "solver_flags": [
+        "-in",
+        "-smt2"
+      ],
+      "solver_seed": 0
+    },
+    {
+      "name": "calcPerShare",
+      "status": "PROVED",
+      "supported": true,
+      "vc_count": 1,
+      "results": [
+        {
+          "id": "calcPerShare_vc_1",
+          "kind": "div_zero_or_overflow",
+          "op": "/",
+          "file": "main.ire",
+          "line": 26,
+          "status": "PROVED"
+        }
+      ],
+      "solver_version": "Z3 version 5.1.0 - 64 bit",
+      "solver_flags": [
+        "-in",
+        "-smt2"
+      ],
+      "solver_seed": 0
+    },
+    {
+      "name": "checkConservation",
+      "status": "PROVED",
+      "supported": true,
+      "vc_count": 2,
+      "results": [
+        {
+          "id": "checkConservation_vc_1",
+          "kind": "overflow",
+          "op": "+",
+          "file": "main.ire",
+          "line": 30,
+          "status": "PROVED"
+        },
+        {
+          "id": "checkConservation_vc_2",
+          "kind": "overflow",
+          "op": "+",
+          "file": "main.ire",
+          "line": 30,
+          "status": "PROVED"
+        }
+      ],
+      "solver_version": "Z3 version 5.1.0 - 64 bit",
+      "solver_flags": [
+        "-in",
+        "-smt2"
+      ],
+      "solver_seed": 0
+    }
+  ],
+  "findings": []
+}

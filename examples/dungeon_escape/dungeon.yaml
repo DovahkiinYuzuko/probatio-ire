@@ -1,0 +1,10 @@
+# ダンジョン盤面（YAMLコメントや未管理フィールドを保持したまま更新される）
+chamber:
+  door_locked: true   # 鍵を消費すると false になる
+  secret_open: false  # 松明が点いている間だけ発見・開放できる
+  escaped: false
+
+# 盤面の装飾情報（スキーマ外なので変更されない）
+lore:
+  title: "The Sealed Vault"
+  floor: 1

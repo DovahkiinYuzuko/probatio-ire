@@ -1,0 +1,90 @@
+name: Deploy WASM Playground to GitHub Pages
+
+on:
+  push:
+    branches: [banana]
+    paths:
+      - 'examples/pure_ledger/**'
+      - 'examples/dungeon_escape/**'
+      - 'examples/agent_gate/**'
+      - 'playground/**'
+      - 'cmd/**'
+      - 'internal/**'
+      - 'puritycore/**'
+      - 'runtime/**'
+      - 'stdlib/**'
+      - 'go.mod'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build WASM Playground
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: false
+
+      - name: Resolve Go build cache path
+        id: go-cache-path
+        shell: bash
+        run: echo "dir=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Go build cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.go-cache-path.outputs.dir }}
+          key: go-build-pages-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', '**/*.go') }}
+          restore-keys: |
+            go-build-pages-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v6.0.0
+
+      - name: Build probatio-ire and WASM Playground assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          IRE_BIN="${RUNNER_TEMP}/probatio-ire"
+          go build -o "$IRE_BIN" ./cmd/probatio-ire
+
+          SITE_DIR="${RUNNER_TEMP}/_site"
+          mkdir -p "${SITE_DIR}/wasm"
+          cp playground/index.html playground/style.css playground/app.js "${SITE_DIR}/"
+          touch "${SITE_DIR}/.nojekyll"
+
+          PROBATIO_IRE_BIN="$IRE_BIN" sh ./playground/build.sh "${SITE_DIR}/wasm"
+          ls -lh "${SITE_DIR}" "${SITE_DIR}/wasm"
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v5.0.1
+        with:
+          path: ${{ runner.temp }}/_site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5.0.1

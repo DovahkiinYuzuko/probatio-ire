@@ -18,18 +18,30 @@
 !examples/**/
 !examples/**/*.ire
 !examples/**/*.json
+!examples/**/*.toml
+!examples/**/*.yaml
+!examples/**/*.env
 !examples/**/*.md
 # .gitignores/github.gitignore
 # GitHub Actions workflows
 !.github/
 !.github/workflows/
 !.github/workflows/ci.yml
+!.github/workflows/pages.yml
 !.github/workflows/release.yml
 # .gitignores/internal.gitignore
 # Compiler and verifier internal packages
 !internal/
 !internal/**/
 !internal/**/*.go
+# .gitignores/playground.gitignore
+# Static WASM Playground sources (compiled .wasm and wasm_exec.js stay ignored)
+!playground/
+!playground/index.html
+!playground/style.css
+!playground/app.js
+!playground/build.sh
+!playground/build.ps1
 # .gitignores/puritycore.gitignore
 # Purity analysis core package
 !puritycore/
@@ -67,6 +79,11 @@
 !sample/formal_stdlib.go
 !sample/theme_app_plan.json
 !sample/bad_cases_diag.json
+!sample/pure_ledger_prove.json
+!sample/dungeon_escape_synthesize.mmd
+!sample/dungeon_escape_witness.mmd
+!sample/agent_gate_tools_before.json
+!sample/agent_gate_tools_after.json
 # .gitignores/skills.gitignore
 # Published Agent Skill (explicit files only)
 !skills/

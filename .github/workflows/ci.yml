@@ -109,10 +109,24 @@ jobs:
           SMOKE_DIR="${RUNNER_TEMP}/probatio-smoke"
           mkdir -p "$SMOKE_DIR"
 
-          for ex in examples/theme_app examples/release_gate examples/dogfood_baseline examples/formal_stdlib; do
+          for ex in examples/theme_app examples/release_gate examples/dogfood_baseline examples/formal_stdlib examples/pure_ledger examples/dungeon_escape examples/agent_gate; do
             "${BIN_DIR}/probatio-ire" check "$ex"
             "${BIN_DIR}/probatio-ire" prove "$ex"
           done
+
+          "${BIN_DIR}/probatio-ire" emit-go --target lib --package pureledger --module example.com/pureledger --out-dir "${SMOKE_DIR}/pure_lib" examples/pure_ledger
+          "${BIN_DIR}/probatio-ire" manifest --format json examples/pure_ledger > "${SMOKE_DIR}/pure_manifest.json"
+          "${BIN_DIR}/probatio-verify" --json "${SMOKE_DIR}/pure_lib" "${SMOKE_DIR}/pure_manifest.json"
+
+          for wasm_spec in "examples/pure_ledger:pure_ledger:ProbatioLedger" "examples/dungeon_escape:dungeon_escape:ProbatioDungeon" "examples/agent_gate:agent_gate:ProbatioAgentGate"; do
+            IFS=':' read -r ex_dir slug js_ns <<< "$wasm_spec"
+            "${BIN_DIR}/probatio-ire" emit-go --target wasm --js-namespace "$js_ns" --out-dir "${SMOKE_DIR}/${slug}_wasm" "$ex_dir"
+            "${BIN_DIR}/probatio-ire" manifest --format json "$ex_dir" > "${SMOKE_DIR}/${slug}_manifest.json"
+            "${BIN_DIR}/probatio-verify" --json "${SMOKE_DIR}/${slug}_wasm" "${SMOKE_DIR}/${slug}_manifest.json"
+          done
+
+          PROBATIO_IRE_BIN="${BIN_DIR}/probatio-ire" sh ./playground/build.sh "${SMOKE_DIR}/playground_wasm"
+          sh -n playground/build.sh
 
           (cd examples/release_gate && "${BIN_DIR}/probatio-ire" validate .)
           "${BIN_DIR}/probatio-ire" emit-go examples/release_gate --out-dir "${SMOKE_DIR}/rg_mod"
@@ -144,12 +158,40 @@ jobs:
           $apply = Join-Path $binDir 'probatio-apply.exe'
           $verify = Join-Path $binDir 'probatio-verify.exe'
 
-          foreach ($ex in @('examples/theme_app', 'examples/release_gate', 'examples/dogfood_baseline', 'examples/formal_stdlib')) {
+          foreach ($ex in @('examples/theme_app', 'examples/release_gate', 'examples/dogfood_baseline', 'examples/formal_stdlib', 'examples/pure_ledger', 'examples/dungeon_escape', 'examples/agent_gate')) {
             & $ire check $ex
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             & $ire prove $ex
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+
+          $pureLib = Join-Path $smokeDir 'pure_lib'
+          $pureManifest = Join-Path $smokeDir 'pure_manifest.json'
+          & $ire emit-go --target lib --package pureledger --module example.com/pureledger --out-dir $pureLib examples/pure_ledger
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $ire manifest --format json examples/pure_ledger | Out-File -FilePath $pureManifest -Encoding utf8
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $verify --json $pureLib $pureManifest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          foreach ($spec in @(
+            @{ Dir = 'examples/pure_ledger'; Slug = 'pure_ledger'; Ns = 'ProbatioLedger' },
+            @{ Dir = 'examples/dungeon_escape'; Slug = 'dungeon_escape'; Ns = 'ProbatioDungeon' },
+            @{ Dir = 'examples/agent_gate'; Slug = 'agent_gate'; Ns = 'ProbatioAgentGate' }
+          )) {
+            $wDir = Join-Path $smokeDir "$($spec.Slug)_wasm"
+            $mPath = Join-Path $smokeDir "$($spec.Slug)_manifest.json"
+            & $ire emit-go --target wasm --js-namespace $spec.Ns --out-dir $wDir $spec.Dir
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $ire manifest --format json $spec.Dir | Out-File -FilePath $mPath -Encoding utf8
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $verify --json $wDir $mPath
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+          $pgWasmOut = Join-Path $smokeDir 'playground_wasm'
+          pwsh -NoProfile -File .\playground\build.ps1 -OutDir $pgWasmOut -ProbatioIreBin $ire
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           Push-Location examples/release_gate
           try {
@@ -361,12 +403,14 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $tokens = $null
-          $errors = $null
-          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'install.ps1'), [ref]$tokens, [ref]$errors)
-          if ($errors.Count -gt 0) {
-            $errors | ForEach-Object { Write-Error $_.Message }
-            exit 1
+          foreach ($psScript in @('install.ps1', 'playground/build.ps1')) {
+            $tokens = $null
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $psScript), [ref]$tokens, [ref]$errors)
+            if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error "${psScript}: $($_.Message)" }
+              exit 1
+            }
           }
 
           @'
@@ -466,7 +510,7 @@ jobs:
         run: |
           set -euo pipefail
           BIN_DIR="${RUNNER_TEMP}/probatio-bin"
-          for ex in examples/dogfood_baseline examples/formal_stdlib; do
+          for ex in examples/dogfood_baseline examples/formal_stdlib examples/pure_ledger examples/dungeon_escape examples/agent_gate; do
             echo "=== prove --solver z3 ${ex} (expect PASS=0) ==="
             "${BIN_DIR}/probatio-ire" prove --solver z3 "$ex"
           done

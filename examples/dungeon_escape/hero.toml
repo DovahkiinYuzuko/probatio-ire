@@ -1,0 +1,13 @@
+# 冒険者のステータス（手書きコメントや未管理キーは更新後もそのまま残る）
+name = "yuzuko" # このコメントは消えない
+
+[status]
+hp = 100
+room = "entrance"
+torch_lit = false
+has_treasure = false
+
+# スキーマ外のメモ領域（コードから参照も変更もできない）
+[notes]
+memo = "松明をつけて隠し扉を探そう"
+lucky_number = 777
