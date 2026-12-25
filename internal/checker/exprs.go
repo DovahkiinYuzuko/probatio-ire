@@ -344,12 +344,34 @@ func (ec *envChecker) inferExpr(expr ast.Expr, expected *types.Type, sc *scope) 
 			ec.cp.TryKinds[x] = types.KResult
 			// Error path returns immediately, so any proof tags produced by this call become active!
 			if call, ok := x.X.(*ast.CallExpr); ok {
-				for _, tf := range ec.pendingFacts[call] {
-					sc.tags[tf.factKey] = tf.clone()
-					sc.clearTagLoss(tf.factKey, tf.base)
+				pfs := ec.pendingFacts[call]
+				if len(pfs) > 0 {
+					skip := make(map[string]bool, len(pfs))
+					bases := make([]string, 0, len(pfs))
+					for _, tf := range pfs {
+						skip[tf.base] = true
+						bases = append(bases, tf.base)
+					}
+					ec.cascadeInvalidateDependents(sc, unionStrings(nil, bases), func(parent string) string {
+						return fmt.Sprintf("parent tag %q was re-issued", parent)
+					}, skip)
+					for _, tf := range pfs {
+						sc.tags[tf.factKey] = tf.clone()
+						sc.clearTagLoss(tf.factKey, tf.base)
+					}
 				}
 			} else if id, ok := x.X.(*ast.IdentExpr); ok {
 				if s, exists := sc.vars[id.Name]; exists && len(s.okTags) > 0 {
+					skip := make(map[string]bool, len(s.okTags))
+					bases := make([]string, 0, len(s.okTags))
+					for _, tf := range s.okTags {
+						skip[tf.base] = true
+						bases = append(bases, tf.base)
+					}
+					clearPendingOkTags(sc, id.Name, s.valKey)
+					ec.cascadeInvalidateDependents(sc, unionStrings(nil, bases), func(parent string) string {
+						return fmt.Sprintf("parent tag %q was re-issued", parent)
+					}, skip)
 					var transferred []DeferredTagSlot
 					for _, tf := range s.okTags {
 						sc.tags[tf.factKey] = tf.clone()
@@ -361,7 +383,6 @@ func (ec *envChecker) inferExpr(expr ast.Expr, expected *types.Type, sc *scope) 
 					if len(transferred) > 0 {
 						ec.cp.TryTransferredTags[x] = mergeDeferredSlots(ec.cp.TryTransferredTags[x], transferred)
 					}
-					clearPendingOkTags(sc, id.Name, s.valKey)
 				}
 			}
 			return xt.Elem

@@ -55,7 +55,7 @@ These constraints override convenience and speed:
 
 Read only the reference files needed for the current task:
 
-- **Writing or fixing `.ire` syntax, types, schemas, flows, tags, `terminal` declarations, `extern`, or `std/*`**: read [references/language.md](references/language.md).
+- **Writing or fixing `.ire` syntax, types, schemas, flows, tags, `scoped under`, `terminal` declarations, `extern`, or `std/*`**: read [references/language.md](references/language.md).
 - **Running `check`, `validate`, `diagnose`, `prove`, `synthesize`, `audit-gaps`, `emit-smt`, `manifest`, `diff`, `trace-check`, `emit-go`, `build`, `scan-purity`, or `probatio-verify`**: read [references/cli-verify.md](references/cli-verify.md).
 - **Running `plan`, `run`, `agent-tools`, `witness`, or `probatio-apply` (including `--policy`, `--rollback`, `--rebase`, `--replay-bin`)**: read [references/plan-apply.md](references/plan-apply.md).
 

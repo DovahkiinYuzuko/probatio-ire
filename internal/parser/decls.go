@@ -122,24 +122,54 @@ func (p *parser) parseTagDecl() *ast.TagDecl {
 		}
 	}
 	var proves ast.Expr
-	if p.peek().Kind == lexer.IDENT && p.peek().Val == "proves" {
-		p.next()
-		if _, ok := p.expect(lexer.LPAREN); !ok {
+	var scopedUnder []string
+	seenProves := false
+	seenScoped := false
+	for p.peek().Kind == lexer.IDENT && (p.peek().Val == "proves" || p.peek().Val == "scoped") {
+		kwTok := p.next()
+		if kwTok.Val == "proves" {
+			if seenProves {
+				p.errorAt(kwTok.Pos, "duplicate 'proves' clause in tag %q", name.Val)
+				return nil
+			}
+			seenProves = true
+			if _, ok := p.expect(lexer.LPAREN); !ok {
+				return nil
+			}
+			proves = p.parseContractExpr()
+			if proves == nil {
+				return nil
+			}
+			if _, ok := p.expect(lexer.RPAREN); !ok {
+				return nil
+			}
+			continue
+		}
+		if seenScoped {
+			p.errorAt(kwTok.Pos, "duplicate 'scoped under' clause in tag %q", name.Val)
 			return nil
 		}
-		proves = p.parseContractExpr()
-		if proves == nil {
+		seenScoped = true
+		if !p.matchKw("under") {
+			p.errorAt(p.peek().Pos, "expected 'under' after 'scoped' in tag %q", name.Val)
 			return nil
 		}
-		if _, ok := p.expect(lexer.RPAREN); !ok {
-			return nil
+		for {
+			parent, ok := p.expectIdent()
+			if !ok {
+				return nil
+			}
+			scopedUnder = append(scopedUnder, parent.Val)
+			if !p.match(lexer.COMMA) {
+				break
+			}
 		}
 	}
 	single := ""
 	if len(params) == 1 {
 		single = params[0].Name
 	}
-	return &ast.TagDecl{Pos: kw.Pos, Name: name.Val, Param: single, Params: params, Proves: proves}
+	return &ast.TagDecl{Pos: kw.Pos, Name: name.Val, Param: single, Params: params, Proves: proves, ScopedUnder: scopedUnder}
 }
 
 func (p *parser) parseTerminalDecl() *ast.TerminalDecl {

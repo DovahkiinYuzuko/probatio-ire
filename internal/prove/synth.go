@@ -47,6 +47,7 @@ type tagSlot struct {
 type protocolModel struct {
 	tags            []string
 	tagBaseSet      map[string]bool
+	descendants     map[string][]string
 	slots           []tagSlot
 	slotByID        map[string]tagSlot
 	baseSlots       map[string][]string
@@ -61,6 +62,7 @@ func buildProtocolModel(cp *checker.CheckedProgram) *protocolModel {
 	pm := &protocolModel{
 		tags:          append([]string(nil), cp.TagOrder...),
 		tagBaseSet:    make(map[string]bool, len(cp.TagOrder)),
+		descendants:   cp.TagDescendants,
 		slotByID:      make(map[string]tagSlot),
 		baseSlots:     make(map[string][]string),
 		entrySlot:     make(map[string]tagSlot),
@@ -280,21 +282,39 @@ func (pm *protocolModel) applyFlowTransition(held map[string]bool, fi *checker.F
 			}
 		}
 	}
+	clearWithDescendants := func(base string) {
+		clearBase(base)
+		for _, d := range pm.descendants[base] {
+			clearBase(d)
+		}
+	}
 	for _, c := range fi.Consumes {
-		clearBase(checker.TagBaseName(c))
+		clearWithDescendants(checker.TagBaseName(c))
 	}
 	for _, w := range fi.Writes {
+		var hitBases []string
 		for sid := range nextSet {
 			sl := pm.slotFor(sid)
 			if capListOverlaps(w, sl.reads) {
 				delete(nextSet, sid)
 				invalidated = append(invalidated, sl.base)
+				hitBases = append(hitBases, sl.base)
+			}
+		}
+		for _, hb := range hitBases {
+			for _, d := range pm.descendants[hb] {
+				if pm.hasBase(nextSet, d) {
+					clearBase(d)
+					invalidated = append(invalidated, d)
+				}
 			}
 		}
 	}
 	for _, p := range fi.Produces {
+		clearWithDescendants(checker.TagBaseName(p))
+	}
+	for _, p := range fi.Produces {
 		b := checker.TagBaseName(p)
-		clearBase(b)
 		nextSet[pm.slotIDForProducer(fi.Decl.Name, b)] = true
 	}
 	return nextSet, uniqueSorted(invalidated)
@@ -519,12 +539,19 @@ func Synthesize(cp *checker.CheckedProgram, goal string, initTags []string, opts
 		for _, r := range fi.Requires {
 			needBases = append(needBases, checker.TagBaseName(r))
 		}
+		clearBaseMask := func(mask []uint64, base string) {
+			for _, sid := range pm.slotsForBase(base, includeEntry) {
+				codec.setTag(mask, sid)
+			}
+		}
 		for _, c := range fi.Consumes {
 			b := checker.TagBaseName(c)
 			needBases = append(needBases, b)
-			for _, sid := range pm.slotsForBase(b, includeEntry) {
-				codec.setTag(cf.consumeClearMask, sid)
-				codec.setTag(cf.totalClearMask, sid)
+			clearBaseMask(cf.consumeClearMask, b)
+			clearBaseMask(cf.totalClearMask, b)
+			for _, d := range pm.descendants[b] {
+				clearBaseMask(cf.consumeClearMask, d)
+				clearBaseMask(cf.totalClearMask, d)
 			}
 		}
 		for _, nb := range uniqueSorted(needBases) {
@@ -532,16 +559,22 @@ func Synthesize(cp *checker.CheckedProgram, goal string, initTags []string, opts
 		}
 		for _, w := range fi.Writes {
 			for _, sid := range codec.names {
-				if capListOverlaps(w, pm.slotFor(sid).reads) {
+				sl := pm.slotFor(sid)
+				if capListOverlaps(w, sl.reads) {
 					codec.setTag(cf.writeClearMask, sid)
 					codec.setTag(cf.totalClearMask, sid)
+					for _, d := range pm.descendants[sl.base] {
+						clearBaseMask(cf.writeClearMask, d)
+						clearBaseMask(cf.totalClearMask, d)
+					}
 				}
 			}
 		}
 		for _, p := range fi.Produces {
 			b := checker.TagBaseName(p)
-			for _, sid := range pm.slotsForBase(b, includeEntry) {
-				codec.setTag(cf.totalClearMask, sid)
+			clearBaseMask(cf.totalClearMask, b)
+			for _, d := range pm.descendants[b] {
+				clearBaseMask(cf.totalClearMask, d)
 			}
 			codec.setTag(cf.addMask, pm.slotIDForProducer(fi.Decl.Name, b))
 		}

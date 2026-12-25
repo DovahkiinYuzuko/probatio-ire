@@ -264,6 +264,174 @@ func intersectTagFacts(lists [][]tagFact) []tagFact {
 	return out
 }
 
+func (ec *envChecker) buildTagScopeGraph() {
+	for _, entry := range ec.cp.TagOrder {
+		base := TagBaseName(entry)
+		td := ec.cp.TagDecls[base]
+		if td == nil || len(td.ScopedUnder) == 0 {
+			continue
+		}
+		var validParents []string
+		for _, raw := range td.ScopedUnder {
+			pbase := TagBaseName(raw)
+			if !ec.cp.Tags[pbase] {
+				ec.err(td.Pos, "E_UNKNOWN_TAG", "tag", diag.CatCodeFix, base,
+					fmt.Sprintf("Declare `tag %s` at top level", pbase),
+					"unknown parent tag %q in `scoped under` clause of tag %q", raw, base)
+				continue
+			}
+			validParents = append(validParents, pbase)
+		}
+		if len(validParents) > 0 {
+			ec.cp.TagParents[base] = unionStrings(nil, validParents)
+		}
+	}
+	if len(ec.cp.TagParents) == 0 {
+		return
+	}
+
+	// 3-color DFS cycle detection (0=unvisited, 1=visiting, 2=done)
+	color := make(map[string]int, len(ec.cp.Tags))
+	var stack []string
+	var reportedCycle = make(map[string]bool)
+	var visit func(string)
+	visit = func(cur string) {
+		color[cur] = 1
+		stack = append(stack, cur)
+		for _, p := range ec.cp.TagParents[cur] {
+			switch color[p] {
+			case 0:
+				visit(p)
+			case 1:
+				start := 0
+				for i := len(stack) - 1; i >= 0; i-- {
+					if stack[i] == p {
+						start = i
+						break
+					}
+				}
+				cycle := append([]string(nil), stack[start:]...)
+				cycle = append(cycle, p)
+				key := strings.Join(cycle, " -> ")
+				if !reportedCycle[key] {
+					reportedCycle[key] = true
+					td := ec.cp.TagDecls[cur]
+					pos := ast.Pos{}
+					if td != nil {
+						pos = td.Pos
+					}
+					ec.err(pos, "E_TAG_SCOPE_CYCLE", "tag", diag.CatCodeFix, cur,
+						"Remove one `scoped under` edge to make the tag scope hierarchy acyclic (DAG)",
+						"cyclic `scoped under` dependency detected: %s", key)
+				}
+			}
+		}
+		stack = stack[:len(stack)-1]
+		color[cur] = 2
+	}
+	bases := make([]string, 0, len(ec.cp.TagParents))
+	for b := range ec.cp.TagParents {
+		bases = append(bases, b)
+	}
+	sort.Strings(bases)
+	for _, b := range bases {
+		if color[b] == 0 {
+			visit(b)
+		}
+	}
+
+	// Build transitive descendants map (parent -> sorted unique descendants).
+	children := make(map[string][]string)
+	for child, parents := range ec.cp.TagParents {
+		for _, p := range parents {
+			children[p] = unionStrings(children[p], []string{child})
+		}
+	}
+	parentKeys := make([]string, 0, len(children))
+	for p := range children {
+		parentKeys = append(parentKeys, p)
+	}
+	sort.Strings(parentKeys)
+	for _, root := range parentKeys {
+		seen := make(map[string]bool)
+		queue := append([]string(nil), children[root]...)
+		for len(queue) > 0 {
+			cur := queue[0]
+			queue = queue[1:]
+			if cur == root || seen[cur] {
+				continue
+			}
+			seen[cur] = true
+			for _, nxt := range children[cur] {
+				if nxt != root && !seen[nxt] {
+					queue = append(queue, nxt)
+				}
+			}
+		}
+		if len(seen) > 0 {
+			descs := make([]string, 0, len(seen))
+			for d := range seen {
+				descs = append(descs, d)
+			}
+			sort.Strings(descs)
+			ec.cp.TagDescendants[root] = descs
+		}
+	}
+}
+
+func (ec *envChecker) checkTagScopeProduceContracts() {
+	if len(ec.cp.TagParents) == 0 {
+		return
+	}
+	for _, fname := range ec.cp.FuncOrder {
+		fi := ec.cp.Funcs[fname]
+		if fi == nil || !fi.Decl.IsFlow || len(fi.Produces) == 0 {
+			continue
+		}
+		prodBases := make(map[string]bool, len(fi.Produces))
+		for _, p := range fi.Produces {
+			prodBases[TagBaseName(p)] = true
+		}
+		reqBases := make(map[string]bool, len(fi.Requires))
+		for _, r := range fi.Requires {
+			reqBases[TagBaseName(r)] = true
+		}
+		for _, p := range fi.Produces {
+			cbase := TagBaseName(p)
+			parents := ec.cp.TagParents[cbase]
+			if len(parents) == 0 {
+				continue
+			}
+			for _, parent := range parents {
+				if prodBases[parent] {
+					continue
+				}
+				if !reqBases[parent] {
+					ec.err(fi.Decl.Pos, "E_TAG_SCOPE_PARENT_MISSING", "tag", diag.CatContractChange, fi.Decl.Name,
+						fmt.Sprintf("Add `requires %s` (or `produces %s`) to flow %q", parent, parent, fi.Decl.Name),
+						"flow %q produces scoped tag %q without keeping direct parent tag %q live via `requires` or `produces`",
+						fi.Decl.Name, cbase, parent)
+					continue
+				}
+				parentReads := ec.cp.AllProducerReads(parent)
+				if len(parentReads) == 0 || len(fi.Writes) == 0 {
+					continue
+				}
+				for _, w := range fi.Writes {
+					ws, wk := splitCap(w)
+					if capsOverlap(ws, []string{wk}, parentReads) {
+						ec.err(fi.Decl.Pos, "E_TAG_SCOPE_PARENT_MISSING", "tag", diag.CatContractChange, fi.Decl.Name,
+							fmt.Sprintf("Re-issue %s via `produces %s` or remove overlapping `write %s` from flow %q", parent, parent, w, fi.Decl.Name),
+							"flow %q produces scoped tag %q, but `write %s` can invalidate direct parent tag %q without re-producing it",
+							fi.Decl.Name, cbase, w, parent)
+						break
+					}
+				}
+			}
+		}
+	}
+}
+
 func (ec *envChecker) checkTagProvesContracts() {
 	for _, entry := range ec.cp.TagOrder {
 		base := TagBaseName(entry)
@@ -937,6 +1105,110 @@ func (ec *envChecker) invalidateTagsForWrite(sc *scope, writeSchema string, writ
 			if capsOverlap(writeSchema, writeKeys, tf.readDeps) {
 				changed = true
 				sc.invalidated[tf.base] = label
+				if s.id > 0 {
+					winv.Deferred = appendDeferredSlot(winv.Deferred, DeferredTagSlot{SymID: s.id, VarName: name, Base: tf.base})
+				}
+			} else {
+				kept = append(kept, tf)
+			}
+		}
+		if changed {
+			s.okTags = kept
+			sc.vars[name] = s
+		}
+	}
+	if winv.Empty() {
+		return nil
+	}
+	winv.Deferred = mergeDeferredSlots(nil, winv.Deferred)
+	var hitParents []string
+	hitParents = append(hitParents, winv.LiveFull...)
+	for b, deps := range winv.LivePrune {
+		if len(deps) > 0 {
+			hitParents = append(hitParents, b)
+		}
+	}
+	for _, slot := range winv.Deferred {
+		hitParents = append(hitParents, slot.Base)
+	}
+	if len(hitParents) > 0 {
+		casc := ec.cascadeInvalidateDependents(sc, unionStrings(nil, hitParents), func(parent string) string {
+			return fmt.Sprintf("parent tag %q was invalidated by writing %s", parent, label)
+		}, nil)
+		return mergeWriteInvalidation(&winv, casc)
+	}
+	return &winv
+}
+
+// DescendantsOf returns the sorted transitive dependent tag bases scoped under base.
+func (cp *CheckedProgram) DescendantsOf(base string) []string {
+	if cp == nil || base == "" || len(cp.TagDescendants) == 0 {
+		return nil
+	}
+	return cp.TagDescendants[base]
+}
+
+// DescendantsOfAll returns the sorted unique union of transitive dependent tag bases scoped under any tag in bases.
+func (cp *CheckedProgram) DescendantsOfAll(bases []string) []string {
+	if cp == nil || len(bases) == 0 || len(cp.TagDescendants) == 0 {
+		return nil
+	}
+	var out []string
+	for _, b := range bases {
+		if descs := cp.TagDescendants[b]; len(descs) > 0 {
+			out = unionStrings(out, descs)
+		}
+	}
+	return out
+}
+
+func (ec *envChecker) cascadeInvalidateDependents(sc *scope, parentBases []string, reasonFor func(parent string) string, skipBases map[string]bool) *WriteInvalidation {
+	if len(parentBases) == 0 || len(ec.cp.TagDescendants) == 0 {
+		return nil
+	}
+	descToParent := make(map[string]string)
+	for _, p := range parentBases {
+		for _, d := range ec.cp.TagDescendants[p] {
+			if skipBases[d] {
+				continue
+			}
+			if _, exists := descToParent[d]; !exists {
+				descToParent[d] = p
+			}
+		}
+	}
+	if len(descToParent) == 0 {
+		return nil
+	}
+	var winv WriteInvalidation
+	liveHit := make(map[string]bool)
+	for fk, tf := range sc.tags {
+		p, ok := descToParent[tf.base]
+		if !ok {
+			continue
+		}
+		delete(sc.tags, fk)
+		if reasonFor != nil {
+			sc.invalidated[tf.base] = reasonFor(p)
+		}
+		liveHit[tf.base] = true
+	}
+	for b := range liveHit {
+		winv.LiveFull = append(winv.LiveFull, b)
+	}
+	sort.Strings(winv.LiveFull)
+	for name, s := range sc.vars {
+		if len(s.okTags) == 0 {
+			continue
+		}
+		var kept []tagFact
+		changed := false
+		for _, tf := range s.okTags {
+			if p, ok := descToParent[tf.base]; ok {
+				changed = true
+				if reasonFor != nil {
+					sc.invalidated[tf.base] = reasonFor(p)
+				}
 				if s.id > 0 {
 					winv.Deferred = appendDeferredSlot(winv.Deferred, DeferredTagSlot{SymID: s.id, VarName: name, Base: tf.base})
 				}

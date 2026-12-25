@@ -114,14 +114,28 @@ func runIntraproceduralBFS(cp *checker.CheckedProgram, opts Options, rep *Report
 			}
 		}
 
-		// Map each slot ID (e.g. Auth#1) to all slotFactKeys using that provenance slot.
+		// Map each slot ID (e.g. Auth#1) to all slotFactKeys using that provenance slot,
+		// and each base tag name to all live slotFactKeys and pendingKeys carrying that base.
 		slotIDToKeys := make(map[string][]string)
+		baseToSlotFactKeys := make(map[string][]string)
+		baseToFactKeys := make(map[string][]string)
+		baseToPendingKeys := make(map[string][]string)
+		for _, fk := range factKeys {
+			base := checker.TagBaseName(fk)
+			baseToFactKeys[base] = append(baseToFactKeys[base], fk)
+		}
 		for _, sfk := range uniqueSorted(slotFactKeys) {
 			sid := sfk
 			if idx := strings.IndexByte(sfk, '('); idx >= 0 {
 				sid = sfk[:idx]
 			}
 			slotIDToKeys[sid] = append(slotIDToKeys[sid], sfk)
+			base := pm.slotFor(sid).base
+			baseToSlotFactKeys[base] = append(baseToSlotFactKeys[base], sfk)
+		}
+		for sid, pks := range slotIDToPendingKeys {
+			base := pm.slotFor(sid).base
+			baseToPendingKeys[base] = append(baseToPendingKeys[base], pks...)
 		}
 
 		liveCodec := newTagCodec(slotFactKeys)
@@ -181,6 +195,27 @@ func runIntraproceduralBFS(cp *checker.CheckedProgram, opts Options, rep *Report
 		borrowedWords := make([]uint64, factCodec.numWords)
 		consumedWords := make([]uint64, factCodec.numWords)
 		pendingWords := make([]uint64, pendingCodec.numWords)
+		clearDescendants := func(parentBases []string, skip map[string]bool) {
+			if len(pm.descendants) == 0 {
+				return
+			}
+			for _, pb := range parentBases {
+				for _, d := range pm.descendants[pb] {
+					if skip[d] {
+						continue
+					}
+					for _, sfk := range baseToSlotFactKeys[d] {
+						liveCodec.clearTag(liveWords, sfk)
+					}
+					for _, fk := range baseToFactKeys[d] {
+						factCodec.clearTag(borrowedWords, fk)
+					}
+					for _, pk := range baseToPendingKeys[d] {
+						pendingCodec.clearTag(pendingWords, pk)
+					}
+				}
+			}
+		}
 
 		reconstructCFGTrace := func(end cfgState) []string {
 			var rev []string
@@ -272,6 +307,7 @@ func runIntraproceduralBFS(cp *checker.CheckedProgram, opts Options, rep *Report
 				clearFactLive(liveWords, cons.factKey)
 				factCodec.clearTag(borrowedWords, cons.factKey)
 				factCodec.setTag(consumedWords, cons.factKey)
+				clearDescendants([]string{cons.base}, nil)
 			}
 			for _, invSlot := range n.invalidatesSlots {
 				for _, sfk := range slotIDToKeys[invSlot] {
@@ -280,6 +316,7 @@ func runIntraproceduralBFS(cp *checker.CheckedProgram, opts Options, rep *Report
 				for _, pk := range slotIDToPendingKeys[invSlot] {
 					pendingCodec.clearTag(pendingWords, pk)
 				}
+				clearDescendants([]string{pm.slotFor(invSlot).base}, nil)
 			}
 			if n.killVarSym > 0 {
 				for _, fk := range g.varFactKeys[n.killVarSym] {
@@ -300,6 +337,18 @@ func runIntraproceduralBFS(cp *checker.CheckedProgram, opts Options, rep *Report
 				}
 			}
 			if n.transferPendingSym > 0 {
+				var transferBases []string
+				transferSkip := make(map[string]bool)
+				for _, pe := range holderSymToPending[n.transferPendingSym] {
+					if pendingCodec.hasTag(pendingWords, pe.pendingKey) {
+						tb := checker.TagBaseName(pe.factKey)
+						transferBases = append(transferBases, tb)
+						transferSkip[tb] = true
+					}
+				}
+				if len(transferBases) > 0 {
+					clearDescendants(transferBases, transferSkip)
+				}
 				for _, pe := range holderSymToPending[n.transferPendingSym] {
 					if pendingCodec.hasTag(pendingWords, pe.pendingKey) {
 						clearFactLive(liveWords, pe.factKey)
@@ -310,11 +359,20 @@ func runIntraproceduralBFS(cp *checker.CheckedProgram, opts Options, rep *Report
 					}
 				}
 			}
-			for _, pf := range n.produces {
-				clearFactLive(liveWords, pf.fact.factKey)
-				liveCodec.setTag(liveWords, makeSlotFactKey(pf.slotID, pf.fact.argsKey))
-				factCodec.clearTag(borrowedWords, pf.fact.factKey)
-				factCodec.clearTag(consumedWords, pf.fact.factKey)
+			if len(n.produces) > 0 {
+				prodBases := make([]string, 0, len(n.produces))
+				prodSkip := make(map[string]bool, len(n.produces))
+				for _, pf := range n.produces {
+					prodBases = append(prodBases, pf.fact.base)
+					prodSkip[pf.fact.base] = true
+				}
+				clearDescendants(prodBases, prodSkip)
+				for _, pf := range n.produces {
+					clearFactLive(liveWords, pf.fact.factKey)
+					liveCodec.setTag(liveWords, makeSlotFactKey(pf.slotID, pf.fact.argsKey))
+					factCodec.clearTag(borrowedWords, pf.fact.factKey)
+					factCodec.clearTag(consumedWords, pf.fact.factKey)
+				}
 			}
 			for _, pp := range n.pendingProduces {
 				pendingCodec.setTag(pendingWords, makePendingKey(pp.holderSym, pp.pf))

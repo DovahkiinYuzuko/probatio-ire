@@ -981,6 +981,11 @@ func (r *runner) execCall(fr *frame, st *checker.CoreStmt) any {
 
 		applyCallInv(nil)
 		storeLive := func() {
+			batchBases := make([]string, 0, len(prods))
+			for _, p := range prods {
+				batchBases = append(batchBases, tagBaseName(p))
+			}
+			r.clearDescendants(fr, batchBases, batchBases)
 			for i, p := range prods {
 				base := tagBaseName(p)
 				if argNames := checker.TagArgNames(p); len(argNames) > 0 {
@@ -1434,7 +1439,49 @@ func (r *runner) clearDeferredSlots(fr *frame, slots []checker.DeferredTagSlot, 
 	}
 }
 
+func (r *runner) clearDescendants(fr *frame, parentBases, skipBases []string) {
+	descs := r.cp.DescendantsOfAll(parentBases)
+	if len(descs) == 0 {
+		return
+	}
+	skip := make(map[string]bool, len(skipBases))
+	for _, b := range skipBases {
+		skip[b] = true
+	}
+	descSet := make(map[string]bool, len(descs))
+	for _, d := range descs {
+		if skip[d] {
+			continue
+		}
+		descSet[d] = true
+		r.clearLiveTag(fr, d)
+	}
+	if len(descSet) == 0 {
+		return
+	}
+	for dk := range fr.defSet {
+		if !descSet[dk.base] {
+			continue
+		}
+		if r.cp.TagParams[dk.base] != "" {
+			clear(fr.defBound[dk])
+			if fr.depBases[dk.base] {
+				clear(fr.defDeps[dk])
+			}
+		} else {
+			fr.defBare[dk] = tagToken{}
+		}
+	}
+}
+
 func (r *runner) transferDeferredSlots(fr *frame, slots []checker.DeferredTagSlot) {
+	if len(slots) > 0 {
+		batchBases := make([]string, 0, len(slots))
+		for _, slot := range slots {
+			batchBases = append(batchBases, slot.Base)
+		}
+		r.clearDescendants(fr, batchBases, batchBases)
+	}
 	for _, slot := range slots {
 		dk := deferredKey{symID: slot.SymID, base: slot.Base}
 		if !fr.defSet[dk] {

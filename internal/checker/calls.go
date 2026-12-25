@@ -338,7 +338,11 @@ func (ec *envChecker) checkCallExpr(call *ast.CallExpr, expected *types.Type, sc
 					code = "E_TAG_CONSUMED"
 					detail = fmt.Sprintf("calling flow %q %s proof tag %q, which was already consumed by %q and cannot be reused", fi.Decl.Name, clause, ref, consBy)
 				} else if invBy, wasInv := sc.invalidated[base]; wasInv {
-					detail = fmt.Sprintf("calling flow %q %s proof tag %q, which was invalidated by writing %s and must be re-verified", fi.Decl.Name, clause, ref, invBy)
+					if strings.HasPrefix(invBy, "parent tag ") {
+						detail = fmt.Sprintf("calling flow %q %s proof tag %q, which was invalidated because %s", fi.Decl.Name, clause, ref, invBy)
+					} else {
+						detail = fmt.Sprintf("calling flow %q %s proof tag %q, which was invalidated by writing %s and must be re-verified", fi.Decl.Name, clause, ref, invBy)
+					}
 				} else if hasArg && hasAnyFactForBase(sc.tags, base) {
 					detail = fmt.Sprintf("calling flow %q %s proof tag %q, which was verified for a different value on this path", fi.Decl.Name, clause, ref)
 				} else {
@@ -355,13 +359,16 @@ func (ec *envChecker) checkCallExpr(call *ast.CallExpr, expected *types.Type, sc
 				inheritedReads = unionStrings(inheritedReads, rdeps)
 			}
 		}
+		var callInv *WriteInvalidation
 		if len(fi.Consumes) > 0 {
 			type toConsume struct{ fk, base string }
 			var consumedList []toConsume
+			var consumedBases []string
 			for _, cons := range fi.Consumes {
 				fk, base, rdeps, ok := checkPrereq(cons, true)
 				if ok {
 					consumedList = append(consumedList, toConsume{fk: fk, base: base})
+					consumedBases = append(consumedBases, base)
 					if len(rdeps) > 0 {
 						inheritedReads = unionStrings(inheritedReads, rdeps)
 					}
@@ -372,21 +379,29 @@ func (ec *envChecker) checkCallExpr(call *ast.CallExpr, expected *types.Type, sc
 				sc.consumed[tc.fk] = fi.Decl.Name
 				sc.consumedBase[tc.base] = fi.Decl.Name
 			}
+			if len(consumedBases) > 0 {
+				casc := ec.cascadeInvalidateDependents(sc, unionStrings(nil, consumedBases), func(parent string) string {
+					return fmt.Sprintf("parent tag %q was consumed by %q", parent, fi.Decl.Name)
+				}, nil)
+				callInv = mergeWriteInvalidation(callInv, casc)
+			}
 			ec.cp.CallConsumedTags[call] = append([]string(nil), fi.Consumes...)
 		}
 		if len(fi.Writes) > 0 {
-			var allInv *WriteInvalidation
 			for _, w := range fi.Writes {
 				sn, kp := splitCap(w)
-				allInv = mergeWriteInvalidation(allInv, ec.invalidateTagsForWrite(sc, sn, []string{kp}, w, false))
+				callInv = mergeWriteInvalidation(callInv, ec.invalidateTagsForWrite(sc, sn, []string{kp}, w, false))
 			}
-			ec.recordCallInvalidation(call, allInv)
 		}
 		if len(fi.Produces) > 0 {
 			var facts []tagFact
 			combinedReads := unionStrings(fi.Reads, inheritedReads)
+			prodBaseSet := make(map[string]bool, len(fi.Produces))
+			prodBases := make([]string, 0, len(fi.Produces))
 			for _, prod := range fi.Produces {
 				base := TagBaseName(prod)
+				prodBaseSet[base] = true
+				prodBases = append(prodBases, base)
 				argNames := TagArgNames(prod)
 				fk := base
 				if len(argNames) > 0 {
@@ -418,12 +433,17 @@ func (ec *envChecker) checkCallExpr(call *ast.CallExpr, expected *types.Type, sc
 				ec.cp.PendingTags[call] = append([]string(nil), fi.Produces...)
 				ec.pendingFacts[call] = facts
 			} else {
+				casc := ec.cascadeInvalidateDependents(sc, unionStrings(nil, prodBases), func(parent string) string {
+					return fmt.Sprintf("parent tag %q was re-issued by %q", parent, fi.Decl.Name)
+				}, prodBaseSet)
+				callInv = mergeWriteInvalidation(callInv, casc)
 				for _, tf := range facts {
 					sc.tags[tf.factKey] = tf
 					sc.clearTagLoss(tf.factKey, tf.base)
 				}
 			}
 		}
+		ec.recordCallInvalidation(call, callInv)
 	}
 	return fi.Return
 }

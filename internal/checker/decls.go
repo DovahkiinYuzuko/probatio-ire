@@ -300,6 +300,9 @@ func (ec *envChecker) resolveDeclarations(prog *ast.Program) {
 			ei.Return = rt
 		}
 	}
+	// 4b. Validate tag `scoped under` hierarchy and build transitive descendant closure
+	ec.buildTagScopeGraph()
+
 	// 5. Function and flow signatures & capabilities
 	for _, name := range ec.cp.FuncOrder {
 		fi := ec.cp.Funcs[name]
@@ -431,6 +434,7 @@ func (ec *envChecker) resolveDeclarations(prog *ast.Program) {
 			}
 		}
 	}
+	ec.checkTagScopeProduceContracts()
 	for _, f := range prog.Files {
 		for _, td := range f.Terminals {
 			if td == nil {

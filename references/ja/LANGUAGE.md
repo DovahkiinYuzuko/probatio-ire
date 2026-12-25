@@ -120,6 +120,27 @@ flow commitRelease(next: SemVer)
 - **証明の引き継ぎと失効**: `let alias = next` は証明を引き継ぎます。一方、`var` への再代入、異なる値を持つ分岐の合流、ループ内の再代入や書き込み、先行タグの読み取りキーと重なる書き込み・権限付き `flow` 呼び出しが起きると、その証明は無効化されます。
 - **エントリポイントの制約**: `entry flow main()` は呼び出し元を持たず前提を外部から満たせないため、未証明の `requires` を宣言できません。
 
+### 従属タグのスコープ宣言 (`scoped under`)
+
+2 軸以上の状態を持つプロトコルでは、親タグ失効後に残った従属タグが偽陽性の `DEADLOCK_STATE` を生むことがあります。親タグの寿命に紐づくタグには `scoped under` を明示します（既存の `scoped under` を持たないタグの意味論は変わりません）。
+
+```ire
+tag Awake
+tag Sleeping
+tag HasSnack scoped under Awake
+tag SnackWarm scoped under HasSnack
+
+flow wake() produces Awake {}
+flow grabSnack() requires Awake produces HasSnack {}
+flow sleep() consumes Awake produces Sleeping {}
+```
+
+- **連動失効の 3 契機**: 親タグが `consumes` されたとき、親タグの読み取りキーと重なる `write` で失効したとき、親タグが `produces` で再発行されたときに、すべての推移的従属タグを失効させます（同一 flow が `produces` に親子両方を含む場合は再発行後の新しい子が残ります）。`Result` を返す flow による再発行では、`?` または `match` の `Ok` 確定時点で失効し、`Err` 経路では既存タグを維持します。
+- **複数親・多段ネスト・循環禁止**: `scoped under A, B` の複数親や多段ネストを許可します。自己参照を含む循環依存は `E_TAG_SCOPE_CYCLE` で失敗します。
+- **親保有の静的必須**: `Child` を `produces` する flow は、各直接親タグを `requires`（かつ親を失効させる `write` がない状態）または `produces` で保持する必要があります。違反は `E_TAG_SCOPE_PARENT_MISSING` です。
+- **パラメータ付きタグの扱い**: 連動失効はベースタグ単位で行われ、親タグ失効時はパラメータ付き従属タグ `Child(...)` も全件クリアされます。
+- **文脈キーワード**: `scoped` と `under` は `tag` 宣言内でのみキーワードとして解釈されるため、変数名・フィールド名・関数名としても使用できます。`proves (...)` とは任意の順序で併記できます。
+
 ### 正常終了状態の宣言 (`terminal`)
 
 `probatio-ire prove` のグローバル状態探索は、後続遷移可能な `flow` が存在しない到達可能状態を見つけると既定で `DEADLOCK_STATE` として失敗します。意図した正常終了状態がある場合は、トップレベルに `terminal` 宣言を記述して受理対象を明示します。

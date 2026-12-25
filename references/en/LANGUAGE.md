@@ -120,6 +120,27 @@ flow commitRelease(next: SemVer)
 - **Propagation and invalidation**: `let alias = next` preserves proofs. Reassigning a `var`, merging branches with differing values, mutating inside loops, or running writes / write-capable `flow` calls overlapping a tag's read keys invalidates the proof.
 - **Entrypoint rule**: `entry flow main()` has no caller to satisfy preconditions, so it cannot declare unproved `requires`.
 
+### Scoped Dependent Tags (`scoped under`)
+
+In multi-axis protocols, dependent tags left behind after their parent tag expires can cause false-positive `DEADLOCK_STATE` findings. Declare `scoped under` on tags whose lifetime depends on one or more parent tags (existing tags without `scoped under` retain their current semantics).
+
+```ire
+tag Awake
+tag Sleeping
+tag HasSnack scoped under Awake
+tag SnackWarm scoped under HasSnack
+
+flow wake() produces Awake {}
+flow grabSnack() requires Awake produces HasSnack {}
+flow sleep() consumes Awake produces Sleeping {}
+```
+
+- **Three cascade triggers**: All transitive dependent tags expire when a parent tag is consumed (`consumes`), invalidated by an overlapping `write`, or re-issued via `produces`. When a single flow lists both parent and child in `produces`, the newly produced child survives. For `Result`-returning producers, re-issue invalidation happens when `?` or `match Ok(...)` succeeds; the `Err` path preserves existing tags.
+- **Multiple parents, nesting, and cycles**: Multiple parents (`scoped under A, B`) and multi-level nesting are allowed. Any cycle (including self-reference) fails type checking with `E_TAG_SCOPE_CYCLE`.
+- **Parent liveness on produce**: Every flow that `produces` a scoped tag must keep each direct parent live via `requires` (without an overlapping `write`) or `produces`; otherwise checking fails with `E_TAG_SCOPE_PARENT_MISSING`.
+- **Parameterized tags**: Cascade invalidation operates at base-tag granularity, clearing all parameterized `Child(...)` instances when a parent expires.
+- **Contextual keywords**: `scoped` and `under` are recognized only inside `tag` declarations and remain valid as variable, field, or function identifiers. `scoped under` and `proves (...)` may appear in either order.
+
 ### Terminal State Declarations (`terminal`)
 
 During global state exploration, `probatio-ire prove` reports any reachable state with no enabled outgoing `flow` transitions as `DEADLOCK_STATE` by default. When a protocol has intentional terminal states, declare them at top level with `terminal`:
