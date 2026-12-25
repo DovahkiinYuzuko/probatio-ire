@@ -755,6 +755,11 @@ func (em *emitter) emitCoreCall(st *checker.CoreStmt) string {
 		}
 		emitCallInv(nil)
 		assignProds := func() {
+			batchBases := make([]string, 0, len(prods))
+			for _, p := range prods {
+				batchBases = append(batchBases, tagBaseName(p))
+			}
+			em.emitClearDescendants(batchBases, batchBases)
 			for i, p := range prods {
 				base := tagBaseName(p)
 				if argNames := checker.TagArgNames(p); len(argNames) > 0 {

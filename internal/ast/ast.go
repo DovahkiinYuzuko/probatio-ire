@@ -105,11 +105,12 @@ type TagParam struct {
 }
 
 type TagDecl struct {
-	Pos    Pos
-	Name   string
-	Param  string     // populated when len(Params) == 1 for convenience
-	Params []TagParam // optional 0..N binding parameters, e.g. tag RolloutApproved(flag: FlagName, next: Percent)
-	Proves Expr       // optional boolean contract expression: tag Name(...) proves (<expr>)
+	Pos         Pos
+	Name        string
+	Param       string     // populated when len(Params) == 1 for convenience
+	Params      []TagParam // optional 0..N binding parameters, e.g. tag RolloutApproved(flag: FlagName, next: Percent)
+	Proves      Expr       // optional boolean contract expression: tag Name(...) proves (<expr>)
+	ScopedUnder []string   // optional parent tag names: tag Child scoped under ParentA, ParentB
 }
 
 // TerminalDecl declares an opt-in valid terminal proof-tag state (empty Tags denotes {}).

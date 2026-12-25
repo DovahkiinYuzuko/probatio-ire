@@ -190,9 +190,20 @@ func (ec *envChecker) bindPattern(arm *ast.MatchArm, subjT *types.Type, okTags [
 			ec.cp.DeclSymID[arm] = sid
 			asc.vars[pat.Bind] = sym{id: sid, valKey: ec.nextValKey(), typ: et}
 		}
-		for _, tf := range okTags {
-			asc.tags[tf.factKey] = tf.clone()
-			asc.clearTagLoss(tf.factKey, tf.base)
+		if len(okTags) > 0 {
+			skip := make(map[string]bool, len(okTags))
+			bases := make([]string, 0, len(okTags))
+			for _, tf := range okTags {
+				skip[tf.base] = true
+				bases = append(bases, tf.base)
+			}
+			ec.cascadeInvalidateDependents(asc, unionStrings(nil, bases), func(parent string) string {
+				return fmt.Sprintf("parent tag %q was re-issued", parent)
+			}, skip)
+			for _, tf := range okTags {
+				asc.tags[tf.factKey] = tf.clone()
+				asc.clearTagLoss(tf.factKey, tf.base)
+			}
 		}
 	case ast.PatErr:
 		ec.cp.VarTypes[arm] = types.TError

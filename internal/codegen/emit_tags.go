@@ -248,7 +248,52 @@ func (em *emitter) emitClearDeferredSlots(slots []checker.DeferredTagSlot, skip 
 	}
 }
 
+func (em *emitter) emitClearDescendants(parentBases, skipBases []string) {
+	descs := em.cp.DescendantsOfAll(parentBases)
+	if len(descs) == 0 {
+		return
+	}
+	skip := make(map[string]bool, len(skipBases))
+	for _, b := range skipBases {
+		skip[b] = true
+	}
+	descSet := make(map[string]bool, len(descs))
+	for _, d := range descs {
+		if skip[d] {
+			continue
+		}
+		descSet[d] = true
+		em.emitClearLiveTag(d)
+	}
+	if len(descSet) == 0 || len(em.curFnDeferredBySym) == 0 {
+		return
+	}
+	symIDs := make([]int, 0, len(em.curFnDeferredBySym))
+	for sid := range em.curFnDeferredBySym {
+		symIDs = append(symIDs, sid)
+	}
+	sort.Ints(symIDs)
+	var defToClear []checker.DeferredTagSlot
+	for _, sid := range symIDs {
+		for _, slot := range em.curFnDeferredBySym[sid] {
+			if descSet[slot.Base] {
+				defToClear = append(defToClear, slot)
+			}
+		}
+	}
+	if len(defToClear) > 0 {
+		em.emitClearDeferredSlots(defToClear, nil)
+	}
+}
+
 func (em *emitter) emitTransferDeferredSlots(slots []checker.DeferredTagSlot) {
+	if len(slots) > 0 {
+		batchBases := make([]string, 0, len(slots))
+		for _, slot := range slots {
+			batchBases = append(batchBases, slot.Base)
+		}
+		em.emitClearDescendants(batchBases, batchBases)
+	}
 	for _, slot := range slots {
 		k := deferredKey{symID: slot.SymID, base: slot.Base}
 		if !em.curFnDeferredSet[k] {

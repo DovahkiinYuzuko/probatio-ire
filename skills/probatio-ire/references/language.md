@@ -110,6 +110,7 @@ flow commitRelease(next: SemVer)
 - **Propagation & invalidation**:
   - `let alias = next` preserves bound proofs.
   - Reassigning a `var`, diverging branch merges, loop mutations, or writes / write-capable `flow` calls overlapping a tag's read keys invalidate the proof.
+- **Scoped dependent tags (`scoped under`)**: Declare `tag Child scoped under ParentA, ParentB` to cascade-invalidate dependent tags (transitively, at base-tag granularity) whenever a parent is consumed, write-invalidated, or re-issued (on `Ok`/`?` for `Result`-returning flows; same-flow `produces Parent, Child` keeps the new child). Cycles fail with `E_TAG_SCOPE_CYCLE`; producing a scoped tag without keeping direct parents live fails with `E_TAG_SCOPE_PARENT_MISSING`.
 - **Entrypoint rule**: `entry flow main()` cannot declare unproved `requires`.
 - **Terminal state declarations (`terminal`)**: Declare intentional stuck states at top level so `probatio-ire prove` counts them under `terminal_states` instead of failing with `DEADLOCK_STATE`:
   - Empty state `{}`: `terminal;`, `terminal`, `terminal ()`, or `terminal ();`.
@@ -139,7 +140,9 @@ Always inspect `category` (`code_fix`, `contract_change`, `internal_compiler_err
 | `E_ACCEPT_FAIL` / `E_REJECT_FAIL` | `type` constraint disagrees with its own `accept`/`reject` examples | Fix the constraint or self-test (ask user if relaxing contract). |
 | `E_FLOW_ORDER` | Missing `requires` tag before calling a `flow`, or proof invalidated by write/`var` mutation | Call producer `flow` earlier or re-establish proof after mutation; run `synthesize --goal <flow>` to find valid call paths. |
 | `E_TAG_CONSUMED` / `E_TAG_CONSUMED_IN_LOOP` | Affine `consumes` tag used twice or inside a loop | Mint a fresh tag per consumption or move consumption outside the loop. |
+| `E_TAG_SCOPE_CYCLE` | Cyclic `scoped under` tag hierarchy | Remove a `scoped under` edge to restore a DAG. |
+| `E_TAG_SCOPE_PARENT_MISSING` | Flow `produces` a `scoped under` tag without keeping direct parent tags live | Ask the user before adding `requires <Parent>` / `produces <Parent>` or removing the overlapping `write`. |
 | `E_OVERFLOW` / `E_DIV_ZERO` | Interval/difference analysis could not prove `int64` arithmetic or divisor non-zero | Narrow input types (`where min..max`), add explicit guard checks, or use `math/big`. |
 | `E_TAG_PROOF_FAILED` | Counterexample violates `tag ... proves (...)` | Add the missing guard check before returning `Ok(...)` in the producer `flow`. |
 | `E_TAG_PROOF_UNVERIFIED` | Predicate could not be discharged automatically (fails when `--require-proof` is set) | Re-run with `--solver <z3>` or simplify the predicate/guard so intervals can discharge it. |
-| `DEADLOCK_STATE` (`prove`/`diagnose`) | Reachable tag set has no enabled outgoing `flow` and is not declared `terminal` | Classified as `contract_change`. Follow the `hint`: ask the user before declaring `terminal;` / `terminal <Tag...>` for an intentional end state, or add the missing outgoing `flow` transition. |
+| `DEADLOCK_STATE` (`prove`/`diagnose`) | Reachable tag set has no enabled outgoing `flow` and is not declared `terminal` | Classified as `contract_change`. Follow the `hint`: ask the user before declaring `terminal;` / `terminal <Tag...>` for an intentional end state, adding `scoped under <Parent>` for dependent tags on multi-tag states, or adding the missing outgoing `flow` transition. |

@@ -397,7 +397,7 @@ func (ec *envChecker) invalidateLoopWritesWithExpr(blk *ast.BlockStmt, extraExpr
 			walkExpr(x.Fun)
 			if id, ok := x.Fun.(*ast.IdentExpr); ok {
 				if fi, ok := ec.cp.Funcs[id.Name]; ok {
-					if len(fi.Writes) > 0 {
+					if len(fi.Writes) > 0 || len(fi.Consumes) > 0 {
 						var runtimeInv *WriteInvalidation
 						probe := pre.clone()
 						for _, w := range fi.Writes {
@@ -405,45 +405,53 @@ func (ec *envChecker) invalidateLoopWritesWithExpr(blk *ast.BlockStmt, extraExpr
 							ec.invalidateTagsForWrite(sc, sn, []string{kp}, w, true)
 							runtimeInv = mergeWriteInvalidation(runtimeInv, ec.invalidateTagsForWrite(probe, sn, []string{kp}, w, true))
 						}
-						ec.recordCallInvalidation(x, runtimeInv)
-					}
-					if len(fi.Consumes) > 0 {
-						for _, c := range fi.Consumes {
-							base := TagBaseName(c)
-							for fk, tf := range pre.tags {
-								if tf.base == base {
-									delete(sc.tags, fk)
-									sc.consumedInLoop[fk] = fi.Decl.Name
-									sc.consumedInLoop[base] = fi.Decl.Name
-								}
-							}
-							for vname, preSym := range pre.vars {
-								if len(preSym.okTags) == 0 {
-									continue
-								}
-								matched := false
-								for _, tf := range preSym.okTags {
+						if len(fi.Consumes) > 0 {
+							var consBases []string
+							for _, c := range fi.Consumes {
+								base := TagBaseName(c)
+								consBases = append(consBases, base)
+								for fk, tf := range pre.tags {
 									if tf.base == base {
-										matched = true
-										sc.consumedInLoop[tf.factKey] = fi.Decl.Name
+										delete(sc.tags, fk)
+										sc.consumedInLoop[fk] = fi.Decl.Name
 										sc.consumedInLoop[base] = fi.Decl.Name
 									}
 								}
-								if !matched {
-									continue
-								}
-								if curSym, exists := sc.vars[vname]; exists && len(curSym.okTags) > 0 {
-									var kept []tagFact
-									for _, tf := range curSym.okTags {
-										if tf.base != base {
-											kept = append(kept, tf)
+								for vname, preSym := range pre.vars {
+									if len(preSym.okTags) == 0 {
+										continue
+									}
+									matched := false
+									for _, tf := range preSym.okTags {
+										if tf.base == base {
+											matched = true
+											sc.consumedInLoop[tf.factKey] = fi.Decl.Name
+											sc.consumedInLoop[base] = fi.Decl.Name
 										}
 									}
-									curSym.okTags = kept
-									sc.vars[vname] = curSym
+									if !matched {
+										continue
+									}
+									if curSym, exists := sc.vars[vname]; exists && len(curSym.okTags) > 0 {
+										var kept []tagFact
+										for _, tf := range curSym.okTags {
+											if tf.base != base {
+												kept = append(kept, tf)
+											}
+										}
+										curSym.okTags = kept
+										sc.vars[vname] = curSym
+									}
 								}
 							}
+							consBases = unionStrings(nil, consBases)
+							reason := func(parent string) string {
+								return fmt.Sprintf("parent tag %q was consumed by %q", parent, fi.Decl.Name)
+							}
+							ec.cascadeInvalidateDependents(sc, consBases, reason, nil)
+							runtimeInv = mergeWriteInvalidation(runtimeInv, ec.cascadeInvalidateDependents(probe, consBases, reason, nil))
 						}
+						ec.recordCallInvalidation(x, runtimeInv)
 					}
 				}
 			}

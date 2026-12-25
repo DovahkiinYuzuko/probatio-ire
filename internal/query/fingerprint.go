@@ -343,6 +343,9 @@ func DeclFingerprint(cp *checker.CheckedProgram) string {
 		if td := cp.TagDecls[base]; td != nil && td.Proves != nil {
 			writeExpr(h, td.Proves)
 		}
+		if parents := cp.TagParents[base]; len(parents) > 0 {
+			writeField(h, "scoped_under:"+strings.Join(parents, ","))
+		}
 	}
 
 	writeField(h, "terminals")
@@ -472,6 +475,11 @@ func ProgramDeclFingerprint(prog *ast.Program) string {
 					writeTypeRef(h, tp.Type)
 				}
 				writeExpr(h, x.Proves)
+				if len(x.ScopedUnder) > 0 {
+					ps := append([]string(nil), x.ScopedUnder...)
+					sort.Strings(ps)
+					writeField(h, "scoped_under:"+strings.Join(ps, ","))
+				}
 			case *ast.TerminalDecl:
 				writeField(h, "terminal")
 				writeField(h, strings.Join(x.Tags, ","))

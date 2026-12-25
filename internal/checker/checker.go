@@ -136,6 +136,8 @@ type CheckedProgram struct {
 	TagProves        map[string]ast.Expr
 	TagProvesText    map[string]string
 	TagProvesReads   map[string][]string
+	TagParents       map[string][]string // base tag -> sorted direct parent base tags (`scoped under`)
+	TagDescendants   map[string][]string // base tag -> sorted transitive descendant base tags
 	TagOrder         []string
 	Terminals        [][]string
 	Invariants       map[string]*InvariantInfo
@@ -555,6 +557,8 @@ func Check(prog *ast.Program) (*CheckedProgram, []diag.Diagnostic) {
 		TagProves:              make(map[string]ast.Expr),
 		TagProvesText:          make(map[string]string),
 		TagProvesReads:         make(map[string][]string),
+		TagParents:             make(map[string][]string),
+		TagDescendants:         make(map[string][]string),
 		PendingTags:            make(map[*ast.CallExpr][]string),
 		EmitInvalidatedTags:    make(map[*ast.EmitStmt][]string),
 		CallInvalidatedTags:    make(map[*ast.CallExpr][]string),

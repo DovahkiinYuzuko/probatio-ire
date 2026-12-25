@@ -17,7 +17,11 @@ func formatDeadlockHint(baseSig string) string {
 		return "if {} is an intentional terminal state, declare `terminal;` at top level; otherwise add a flow transition out of this state"
 	}
 	declTags := strings.ReplaceAll(baseSig, ",", ", ")
-	return fmt.Sprintf("if {%s} is an intentional terminal state, declare `terminal %s` at top level; otherwise add a flow transition out of this state", baseSig, declTags)
+	hint := fmt.Sprintf("if {%s} is an intentional terminal state, declare `terminal %s` at top level; otherwise add a flow transition out of this state", baseSig, declTags)
+	if strings.Contains(baseSig, ",") {
+		hint += "; if one tag depends on another, declare `scoped under <Parent>` on the dependent tag so it expires with its parent"
+	}
+	return hint
 }
 
 func runGlobalTagBFS(cp *checker.CheckedProgram, opts Options, rep *Report) {
@@ -155,11 +159,17 @@ func runGlobalTagBFSFrom(cp *checker.CheckedProgram, opts Options, initTags []st
 		for _, r := range fi.Requires {
 			needBases = append(needBases, checker.TagBaseName(r))
 		}
+		clearBaseMask := func(mask []uint64, base string) {
+			for _, sid := range pm.slotsForBase(base, includeEntry) {
+				codec.setTag(mask, sid)
+			}
+		}
 		for _, c := range fi.Consumes {
 			b := checker.TagBaseName(c)
 			needBases = append(needBases, b)
-			for _, sid := range pm.slotsForBase(b, includeEntry) {
-				codec.setTag(cf.clearMask, sid)
+			clearBaseMask(cf.clearMask, b)
+			for _, d := range pm.descendants[b] {
+				clearBaseMask(cf.clearMask, d)
 			}
 		}
 		for _, nb := range uniqueSorted(needBases) {
@@ -171,15 +181,20 @@ func runGlobalTagBFSFrom(cp *checker.CheckedProgram, opts Options, initTags []st
 		}
 		for _, w := range fi.Writes {
 			for _, sid := range codec.names {
-				if capListOverlaps(w, pm.slotFor(sid).reads) {
+				sl := pm.slotFor(sid)
+				if capListOverlaps(w, sl.reads) {
 					codec.setTag(cf.clearMask, sid)
+					for _, d := range pm.descendants[sl.base] {
+						clearBaseMask(cf.clearMask, d)
+					}
 				}
 			}
 		}
 		for _, p := range fi.Produces {
 			b := checker.TagBaseName(p)
-			for _, sid := range pm.slotsForBase(b, includeEntry) {
-				codec.setTag(cf.clearMask, sid)
+			clearBaseMask(cf.clearMask, b)
+			for _, d := range pm.descendants[b] {
+				clearBaseMask(cf.clearMask, d)
 			}
 			codec.setTag(cf.addMask, pm.slotIDForProducer(fi.Decl.Name, b))
 		}

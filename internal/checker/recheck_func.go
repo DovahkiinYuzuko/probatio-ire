@@ -41,6 +41,8 @@ func RecheckFunc(base *CheckedProgram, fnName string) (*CheckedProgram, []diag.D
 		TagProves:              base.TagProves,
 		TagProvesText:          base.TagProvesText,
 		TagProvesReads:         base.TagProvesReads,
+		TagParents:             base.TagParents,
+		TagDescendants:         base.TagDescendants,
 		TagOrder:               base.TagOrder,
 		Terminals:              base.Terminals,
 		Invariants:             base.Invariants,
