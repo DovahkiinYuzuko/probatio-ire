@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="ja" data-accent="blue" data-mode="editorial">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Probatio Ire Playground</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+JP:wght@300;400;500;600;700&family=M+PLUS+1+Code:wght@400;500;600&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <a href="#main-content" class="skip-link" data-i18n="skipToMain">メインコンテンツへ移動</a>
+
+  <header class="pg-header" data-surface="canvas">
+    <div class="page-shell pg-header-inner">
+      <div class="pg-brand">
+        <h1 class="pg-title">Probatio Ire</h1>
+        <p class="pg-lead" data-i18n="siteLead">値の範囲・手順の順番・権限の境界を型で守る動作を、ブラウザ上で直接試せます。</p>
+      </div>
+      <div class="pg-header-actions">
+        <button
+          type="button"
+          id="lang-toggle"
+          class="btn pg-lang-btn"
+          aria-label="言語を英語に切り替え"
+        >
+          <svg
+            class="ui-icon"
+            viewBox="0 0 24 24"
+            width="20"
+            height="20"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.75"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m5 8 6 6" />
+            <path d="m4 14 6-6 2-3" />
+            <path d="M2 5h12" />
+            <path d="M7 2h1" />
+            <path d="m22 22-5-10-5 10" />
+            <path d="M14 18h6" />
+          </svg>
+          <span id="lang-toggle-label">English</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="page-shell pg-main" tabindex="-1">
+    <div id="load-alert" class="notice pg-alert" role="alert" hidden>
+      <p class="pg-alert-title" data-i18n="loadErrorTitle">実行モジュールを読み込めませんでした。</p>
+      <p class="pg-alert-body" id="load-alert-detail" data-i18n="loadErrorBody">ローカル環境で開いている場合は、先にビルドスクリプトを実行して HTTP サーバ経由で開いてください。</p>
+      <details class="disclosure pg-alert-details">
+        <summary data-i18n="loadErrorHelpSummary">ローカルでの準備手順</summary>
+        <div class="pg-alert-help">
+          <pre><code>./playground/build.sh
+python3 -m http.server 8000 --directory playground</code></pre>
+        </div>
+      </details>
+    </div>
+
+    <div class="pg-tabs-wrap">
+      <div class="tab-bar pg-tablist" role="tablist" aria-label="サンプル選択" data-i18n-aria-label="tablistLabel">
+        <button
+          type="button"
+          class="tab-btn"
+          role="tab"
+          id="tab-pure"
+          data-tab="pure"
+          aria-selected="true"
+        >
+          <svg class="ui-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="4" y="3" width="16" height="18" rx="2" />
+            <line x1="8" y1="7" x2="16" y2="7" />
+            <line x1="8" y1="12" x2="10" y2="12" />
+            <line x1="14" y1="12" x2="16" y2="12" />
+            <line x1="8" y1="16" x2="10" y2="16" />
+            <line x1="14" y1="16" x2="16" y2="16" />
+          </svg>
+          <span data-i18n="tabPure">1. 純粋計算と値の境界</span>
+        </button>
+        <button
+          type="button"
+          class="tab-btn"
+          role="tab"
+          id="tab-dungeon"
+          data-tab="dungeon"
+          aria-selected="false"
+        >
+          <svg class="ui-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="8" cy="15" r="4" />
+            <path d="m10.85 12.15 8.15-8.15" />
+            <path d="m17 6 2 2" />
+            <path d="m14 9 2 2" />
+          </svg>
+          <span data-i18n="tabDungeon">2. 脱出ゲームの手順と失効</span>
+        </button>
+        <button
+          type="button"
+          class="tab-btn"
+          role="tab"
+          id="tab-agent"
+          data-tab="agent"
+          aria-selected="false"
+        >
+          <svg class="ui-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3 5 6v6c0 5 3.5 8 7 9 3.5-1 7-4 7-9V6l-7-3Z" />
+            <path d="m9 12 2 2 4-4" />
+          </svg>
+          <span data-i18n="tabAgent">3. AI ツールの段階的公開</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Panel 1: Pure Core -->
+    <section
+      id="panel-pure"
+      class="pg-panel"
+      role="tabpanel"
+      aria-labelledby="tab-pure"
+    >
+      <div class="panel pg-panel-box" data-surface="surface">
+        <div class="pg-panel-head">
+          <h2 class="pg-panel-title" data-i18n="pureHeading">ファイルなしの<wbr>純粋計算と<wbr>入口の<wbr>境界チェック</h2>
+          <p class="pg-desc" data-i18n="pureDesc">金額（1..1000000）と分割数（1..100）を入力して 1 口あたりの金額を計算します。分割数に 0 や範囲外の値を入れると、計算が走る前に入口で拒否されます。</p>
+        </div>
+
+        <form id="pure-form" class="pg-form" novalidate>
+          <div class="pg-field-grid">
+            <div class="pg-field">
+              <label for="pure-amount" data-i18n="pureAmountLabel">金額 Amount（1..1000000）</label>
+              <input id="pure-amount" name="amount" type="number" inputmode="numeric" value="15000" aria-describedby="pure-amount-hint" />
+              <span id="pure-amount-hint" class="pg-hint" data-i18n="pureAmountHint">許容範囲: 1..1000000 の整数</span>
+            </div>
+            <div class="pg-field">
+              <label for="pure-parts" data-i18n="purePartsLabel">分割数 Parts（1..100）</label>
+              <input id="pure-parts" name="parts" type="number" inputmode="numeric" value="4" aria-describedby="pure-parts-hint" />
+              <span id="pure-parts-hint" class="pg-hint" data-i18n="purePartsHint">許容範囲: 1..100 の整数（0 は拒否）</span>
+            </div>
+            <div class="pg-field">
+              <label for="pure-balance" data-i18n="pureBalanceLabel">元残高 Balance（0..10000000）</label>
+              <input id="pure-balance" name="balance" type="number" inputmode="numeric" value="50000" aria-describedby="pure-balance-hint" />
+              <span id="pure-balance-hint" class="pg-hint" data-i18n="pureBalanceHint">残高計算 calcRemaining に使用</span>
+            </div>
+          </div>
+
+          <div class="pg-actions">
+            <button type="submit" id="btn-pure-run" class="btn btn-primary" disabled data-i18n="pureRunBtn">計算を実行</button>
+            <button type="button" id="btn-pure-zero" class="btn" disabled data-i18n="pureZeroBtn">分割数 0 で拒否を試す</button>
+            <button type="button" id="btn-pure-over" class="btn" disabled data-i18n="pureOverBtn">金額上限超えを試す</button>
+            <button type="button" id="btn-pure-reset" class="btn" data-i18n="resetBtn">初期値に戻す</button>
+          </div>
+        </form>
+
+        <div class="pg-result-box" data-surface="well">
+          <div class="pg-result-head">
+            <h3 class="heading-light" data-i18n="resultHeading">実行結果</h3>
+            <span id="pure-status" class="pg-status" role="status" aria-live="polite" data-i18n="statusWaiting">準備中</span>
+          </div>
+          <p id="pure-summary" class="pg-summary" data-i18n="pureSummaryInit">「計算を実行」または境界テストボタンを押してください。</p>
+          <div class="scroll-x">
+            <table class="ui-table pg-metrics-table">
+              <caption class="visually-hidden" data-i18n="pureTableCaption">純粋関数の呼び出し結果一覧</caption>
+              <thead>
+                <tr>
+                  <th scope="col" data-i18n="colCall">呼び出し</th>
+                  <th scope="col" data-i18n="colVerdict">判定</th>
+                  <th scope="col" data-i18n="colOutput">戻り値 / 拒否理由</th>
+                </tr>
+              </thead>
+              <tbody id="pure-table-body">
+                <tr>
+                  <td><code>calcPerShare(15000, 4)</code></td>
+                  <td>-</td>
+                  <td data-i18n="notRunYet">未実行</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <details class="disclosure pg-raw-details">
+            <summary data-i18n="rawOutputSummary">詳細な応答データを見る</summary>
+            <pre id="pure-raw" class="pg-pre">{}</pre>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- Panel 2: Dungeon Escape -->
+    <section
+      id="panel-dungeon"
+      class="pg-panel"
+      role="tabpanel"
+      aria-labelledby="tab-dungeon"
+      hidden
+    >
+      <div class="panel pg-panel-box" data-surface="surface">
+        <div class="pg-panel-head">
+          <h2 class="pg-panel-title" data-i18n="dungeonHeading">脱出ゲームの<wbr>手順保証と<wbr>連動失効</h2>
+          <p class="pg-desc" data-i18n="dungeonDesc">松明に火をつけて隠し通路を見つけ、鍵を 1 回限り消費して脱出します。松明が消えると隠し通路の発見状態も自動で失効します。下の 3 ファイルを編集して変更計画の作成を試せます。</p>
+        </div>
+
+        <figure class="pg-diagram-figure" data-surface="well">
+          <svg
+            id="dungeon-svg"
+            class="pg-flow-svg"
+            viewBox="0 0 880 176"
+            role="img"
+            aria-labelledby="dungeon-svg-title"
+          >
+            <title id="dungeon-svg-title" data-svg-i18n="dSvgTitle">脱出ゲームの状態遷移と連動失効の流れ</title>
+            <defs>
+              <marker id="pg-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 1 1 L 9 5 L 1 9 z" fill="#434343" />
+              </marker>
+              <marker id="pg-arrow-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--accent-ui)" />
+              </marker>
+            </defs>
+            <!-- Main path -->
+            <rect x="12" y="24" width="112" height="44" fill="#ececec" stroke="#434343" stroke-width="1.5" />
+            <text x="68" y="50" text-anchor="middle" font-size="13" font-weight="600" fill="#242424" data-svg-i18n="dNode0">開始</text>
+
+            <line x1="124" y1="46" x2="152" y2="46" stroke="#434343" stroke-width="1.5" marker-end="url(#pg-arrow)" />
+
+            <rect x="156" y="24" width="118" height="44" fill="#ececec" stroke="var(--accent-ui)" stroke-width="2" />
+            <text x="215" y="43" text-anchor="middle" font-size="12" font-weight="600" fill="#242424">TorchLit</text>
+            <text x="215" y="59" text-anchor="middle" font-size="12" fill="#434343" data-svg-i18n="dNode1">松明点灯</text>
+
+            <line x1="274" y1="46" x2="302" y2="46" stroke="#434343" stroke-width="1.5" marker-end="url(#pg-arrow)" />
+
+            <rect x="306" y="24" width="126" height="44" fill="#ececec" stroke="var(--accent-ui)" stroke-width="2" />
+            <text x="369" y="43" text-anchor="middle" font-size="12" font-weight="600" fill="#242424">SecretFound</text>
+            <text x="369" y="59" text-anchor="middle" font-size="12" fill="#434343" data-svg-i18n="dNode2">隠し通路発見</text>
+
+            <line x1="432" y1="46" x2="460" y2="46" stroke="#434343" stroke-width="1.5" marker-end="url(#pg-arrow)" />
+
+            <rect x="464" y="24" width="118" height="44" fill="#ececec" stroke="#434343" stroke-width="1.5" />
+            <text x="523" y="43" text-anchor="middle" font-size="12" font-weight="600" fill="#242424">BrassKey</text>
+            <text x="523" y="59" text-anchor="middle" font-size="12" fill="#434343" data-svg-i18n="dNode3">鍵を1回消費</text>
+
+            <line x1="582" y1="46" x2="610" y2="46" stroke="#434343" stroke-width="1.5" marker-end="url(#pg-arrow)" />
+
+            <rect x="614" y="24" width="118" height="44" fill="#ececec" stroke="#434343" stroke-width="1.5" />
+            <text x="673" y="43" text-anchor="middle" font-size="12" font-weight="600" fill="#242424">Treasure</text>
+            <text x="673" y="59" text-anchor="middle" font-size="12" fill="#434343" data-svg-i18n="dNode4">宝を取得</text>
+
+            <line x1="732" y1="46" x2="760" y2="46" stroke="#434343" stroke-width="1.5" marker-end="url(#pg-arrow)" />
+
+            <rect x="764" y="24" width="104" height="44" fill="#434343" stroke="#242424" stroke-width="1.5" />
+            <text x="816" y="43" text-anchor="middle" font-size="12" font-weight="600" fill="#f4f4f4">Escaped</text>
+            <text x="816" y="59" text-anchor="middle" font-size="12" fill="#f4f4f4" data-svg-i18n="dNode5">脱出完了</text>
+
+            <!-- Scoped under dependency note -->
+            <path d="M 369 68 L 369 124 L 215 124 L 215 72" fill="none" stroke="var(--accent-ui)" stroke-width="1.75" stroke-dasharray="5 4" marker-end="url(#pg-arrow-accent)" />
+            <rect x="190" y="132" width="320" height="30" fill="#dbdbdb" stroke="var(--accent-ui)" stroke-width="1.25" />
+            <text x="350" y="152" text-anchor="middle" font-size="12" font-weight="600" fill="var(--accent-ink-aa)" data-svg-i18n="dScopeNote">scoped under TorchLit: 松明消去で自動失効</text>
+          </svg>
+          <figcaption class="pg-caption" data-i18n="dungeonCaption">松明（TorchLit）が消えると従属状態（SecretFound）も同時に失効するため、暗闇で鍵を拾う経路は成立しません。</figcaption>
+        </figure>
+
+        <div class="pg-actions pg-presets">
+          <button type="button" id="btn-dungeon-preset-ok" class="btn" data-i18n="dungeonPresetOk">正常状態（脱出可能）</button>
+          <button type="button" id="btn-dungeon-preset-hp" class="btn" data-i18n="dungeonPresetHp">HP 0（松明点灯で拒否）</button>
+          <button type="button" id="btn-dungeon-preset-key" class="btn" data-i18n="dungeonPresetKey">鍵 0 本（鍵取得で拒否）</button>
+          <button type="button" id="btn-dungeon-run" class="btn btn-primary" disabled data-i18n="dungeonRunBtn">脱出手順を実行</button>
+        </div>
+
+        <div class="pg-editor-grid">
+          <div class="pg-field">
+            <label for="dungeon-hero">hero.toml</label>
+            <textarea id="dungeon-hero" rows="10" spellcheck="false"></textarea>
+          </div>
+          <div class="pg-field">
+            <label for="dungeon-yaml">dungeon.yaml</label>
+            <textarea id="dungeon-yaml" rows="10" spellcheck="false"></textarea>
+          </div>
+          <div class="pg-field">
+            <label for="dungeon-bag">bag.json</label>
+            <textarea id="dungeon-bag" rows="10" spellcheck="false"></textarea>
+          </div>
+        </div>
+
+        <div class="pg-result-box" data-surface="well">
+          <div class="pg-result-head">
+            <h3 class="heading-light" data-i18n="resultHeading">実行結果</h3>
+            <span id="dungeon-status" class="pg-status" role="status" aria-live="polite" data-i18n="statusWaiting">準備中</span>
+          </div>
+          <p id="dungeon-summary" class="pg-summary" data-i18n="dungeonSummaryInit">プリセットを選ぶかファイルを編集して「脱出手順を実行」を押してください。</p>
+          <details class="disclosure pg-raw-details">
+            <summary data-i18n="rawPlanSummary">変更計画 JSON 全文を見る</summary>
+            <pre id="dungeon-raw" class="pg-pre">{}</pre>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- Panel 3: Agent Gate -->
+    <section
+      id="panel-agent"
+      class="pg-panel"
+      role="tabpanel"
+      aria-labelledby="tab-agent"
+      hidden
+    >
+      <div class="panel pg-panel-box" data-surface="surface">
+        <div class="pg-panel-head">
+          <h2 class="pg-panel-title" data-i18n="agentHeading">保有タグに応じた<wbr>AI ツールの<wbr>段階的公開</h2>
+          <p class="pg-desc" data-i18n="agentDesc">ダンジョンの鍵と同じ仕組みで、AI エージェントに見せるツールを段階的に制限します。確認段階を切り替えて公開・遮断の変化を確認し、記事データで公開判定を実行できます。</p>
+        </div>
+
+        <div class="pg-stage-section">
+          <h3 class="heading-light" data-i18n="agentStageHeading">1. 確認段階を<wbr>切り替えて<wbr>公開ツールを<wbr>確認</h3>
+          <div class="pg-stage-buttons" role="group" aria-label="保有タグ段階" data-i18n-aria-label="agentStageGroupLabel">
+            <button type="button" class="btn pg-stage-btn" data-stage="0" aria-pressed="true" data-i18n="stage0">初期（タグなし）</button>
+            <button type="button" class="btn pg-stage-btn" data-stage="1" aria-pressed="false" data-i18n="stage1">下書き確認済み</button>
+            <button type="button" class="btn pg-stage-btn" data-stage="2" aria-pressed="false" data-i18n="stage2">基準通過（100語以上）</button>
+            <button type="button" class="btn pg-stage-btn" data-stage="3" aria-pressed="false" data-i18n="stage3">人間承認済み</button>
+            <button type="button" class="btn pg-stage-btn" data-stage="4" aria-pressed="false" data-i18n="stage4">公開完了（承認消費後）</button>
+          </div>
+
+          <p id="agent-stage-note" class="pg-hint"></p>
+
+          <div class="scroll-x">
+            <table class="ui-table pg-metrics-table">
+              <caption class="visually-hidden" data-i18n="agentTableCaption">現在の保有タグにおける各ツールの公開・遮断状態</caption>
+              <thead>
+                <tr>
+                  <th scope="col" data-i18n="colTool">ツール名</th>
+                  <th scope="col" data-i18n="colAccess">状態</th>
+                  <th scope="col" data-i18n="colReason">権限 / 必要な前提</th>
+                </tr>
+              </thead>
+              <tbody id="agent-tools-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="pg-stage-section">
+          <h3 class="heading-light" data-i18n="agentExecHeading">2. 記事データで<wbr>公開ゲートを<wbr>実行</h3>
+          <div class="pg-actions pg-presets">
+            <button type="button" id="btn-agent-preset-ok" class="btn" data-i18n="agentPresetOk">基準通過（640 語・draft）</button>
+            <button type="button" id="btn-agent-preset-short" class="btn" data-i18n="agentPresetShort">文字数不足（42 語で拒否）</button>
+            <button type="button" id="btn-agent-preset-pub" class="btn" data-i18n="agentPresetPub">公開済み記事（二重公開拒否）</button>
+            <button type="button" id="btn-agent-run" class="btn btn-primary" disabled data-i18n="agentRunBtn">公開ゲートを実行</button>
+          </div>
+
+          <div class="pg-field pg-reviewer-row">
+            <label for="agent-reviewer" data-i18n="agentReviewerLabel">承認者 ID（2..32 文字の小文字英数字）</label>
+            <input id="agent-reviewer" type="text" value="yuzuko" autocomplete="off" />
+          </div>
+
+          <div class="pg-editor-grid pg-editor-grid--two">
+            <div class="pg-field">
+              <label for="agent-article">article.json</label>
+              <textarea id="agent-article" rows="8" spellcheck="false"></textarea>
+            </div>
+            <div class="pg-field">
+              <label for="agent-env">publish.env</label>
+              <textarea id="agent-env" rows="8" spellcheck="false"></textarea>
+            </div>
+          </div>
+
+          <div class="pg-result-box" data-surface="well">
+            <div class="pg-result-head">
+              <h3 class="heading-light" data-i18n="resultHeading">実行結果</h3>
+              <span id="agent-status" class="pg-status" role="status" aria-live="polite" data-i18n="statusWaiting">準備中</span>
+            </div>
+            <p id="agent-summary" class="pg-summary" data-i18n="agentSummaryInit">記事データを選んで「公開ゲートを実行」を押してください。</p>
+            <details class="disclosure pg-raw-details">
+              <summary data-i18n="rawPlanSummary">変更計画 JSON 全文を見る</summary>
+              <pre id="agent-raw" class="pg-pre">{}</pre>
+            </details>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="pg-footer" data-surface="canvas">
+    <div class="page-shell pg-footer-inner">
+      <a href="https://github.com/DovahkiinYuzuko/probatio-ire" class="link-quiet" data-i18n="repoLink">GitHub リポジトリ</a>
+      <span class="pg-footer-sep" aria-hidden="true">/</span>
+      <a href="https://github.com/DovahkiinYuzuko/probatio-ire/blob/banana/LICENSE.MIT" class="link-quiet">MIT License</a>
+    </div>
+  </footer>
+
+  <script src="./wasm/wasm_exec.js" defer></script>
+  <script src="./app.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,109 @@
+{
+  "version": 1,
+  "schema": "https://json-schema.org/draft/2020-12/schema",
+  "held_tags": [],
+  "available_tools": [
+    {
+      "name": "inspectDraft",
+      "description": "Probatio Ire flow inspectDraft (produces DraftInspected; reads Article.id, Article.status) returning Result<ArticleId, Error>.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "x-probatio": {
+        "reads": [
+          "Article.id",
+          "Article.status"
+        ],
+        "produces": [
+          "DraftInspected"
+        ],
+        "return": "Result<ArticleId, Error>"
+      }
+    }
+  ],
+  "blocked_tools": [
+    {
+      "name": "acceptHumanApproval",
+      "reason": "missing required proof tag(s): DraftInspected, PolicyPassed",
+      "missing_tags": [
+        "DraftInspected",
+        "PolicyPassed"
+      ],
+      "shortest_path": [
+        {
+          "flow": "inspectDraft",
+          "produces": [
+            "DraftInspected"
+          ]
+        },
+        {
+          "flow": "checkEditorialPolicy",
+          "produces": [
+            "PolicyPassed"
+          ],
+          "requires": [
+            "DraftInspected"
+          ]
+        }
+      ],
+      "reachable": true
+    },
+    {
+      "name": "checkEditorialPolicy",
+      "reason": "missing required proof tag(s): DraftInspected",
+      "missing_tags": [
+        "DraftInspected"
+      ],
+      "shortest_path": [
+        {
+          "flow": "inspectDraft",
+          "produces": [
+            "DraftInspected"
+          ]
+        }
+      ],
+      "reachable": true
+    },
+    {
+      "name": "publishArticle",
+      "reason": "missing required proof tag(s): DraftInspected, PolicyPassed, HumanApproved",
+      "missing_tags": [
+        "DraftInspected",
+        "PolicyPassed",
+        "HumanApproved"
+      ],
+      "shortest_path": [
+        {
+          "flow": "inspectDraft",
+          "produces": [
+            "DraftInspected"
+          ]
+        },
+        {
+          "flow": "checkEditorialPolicy",
+          "produces": [
+            "PolicyPassed"
+          ],
+          "requires": [
+            "DraftInspected"
+          ]
+        },
+        {
+          "flow": "acceptHumanApproval",
+          "produces": [
+            "HumanApproved"
+          ],
+          "requires": [
+            "DraftInspected",
+            "PolicyPassed"
+          ]
+        }
+      ],
+      "reachable": true
+    }
+  ]
+}

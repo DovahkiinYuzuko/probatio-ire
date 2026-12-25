@@ -1,0 +1,147 @@
+// 絶対に詰まない脱出ゲーム（モデル検査・自動合成・scoped under・3形式レンズ例）
+// - scoped under: 松明(TorchLit)が消えると、従属タグ SecretFound も自動で連動失効する
+// - consumes: 真鍮の鍵(BrassKey)・扉開放(DoorUnlocked)・宝(TreasureTaken)・松明(TorchLit)は
+//             書き込みを伴う flow で1回限り消費される（読み取り専用ゲートと書き込みを分離）
+// - terminal: 正規クリア状態(Escaped)を宣言し、DEADLOCK_STATE=0 を prove で証明する
+
+type Room = "entrance" | "secret_hall" | "vault" | "outside"
+  accept("entrance", "secret_hall", "vault", "outside")
+  reject("boss_room", "")
+
+type Hp = int where 0..100
+  accept(0, 50, 100)
+  reject(-1, 101)
+
+type KeyCount = int where 0..1
+  accept(0, 1)
+  reject(-1, 2)
+
+type Gold = int where 0..1000
+  accept(0, 500, 1000)
+  reject(-1, 1001)
+
+schema Hero @ "hero.toml" {
+  status.hp: Hp
+  status.room: Room
+  status.torch_lit: bool
+  status.has_treasure: bool
+}
+
+schema Dungeon @ "dungeon.yaml" {
+  chamber.door_locked: bool
+  chamber.secret_open: bool
+  chamber.escaped: bool
+}
+
+schema Bag @ "bag.json" {
+  brass_key: KeyCount
+  gold_coins: Gold
+}
+
+tag TorchLit
+tag SecretFound scoped under TorchLit
+tag BrassKey
+tag DoorUnlocked
+tag TreasureTaken
+tag Escaped
+
+// 正規のクリア状態（松明を消して脱出完了した状態）
+terminal Escaped
+
+// 1. 松明に火をつける（読み取り専用ゲート：TorchLit を発行）
+flow lightTorch() -> Result<Unit, Error>
+  read Hero.status.hp
+  produces TorchLit
+{
+  let hp = Hero.status.hp.get()?
+  if hp <= 0 {
+    return Err(error("cannot light torch with 0 hp"))
+  }
+  return Ok(unit())
+}
+
+// 2. 松明を消す（状態空間検証用の遷移：TorchLit 消費で従属タグ SecretFound も自動で連動失効する）
+flow extinguishTorch() -> Result<Unit, Error>
+  consumes TorchLit
+{
+  return Ok(unit())
+}
+
+// 3. 松明の明かりで隠し通路を見つける（親タグ TorchLit が必須・読み取り専用ゲート）
+flow inspectSecretWall() -> Result<Unit, Error>
+  read Dungeon.chamber.door_locked
+  requires TorchLit
+  produces SecretFound
+{
+  let _ = Dungeon.chamber.door_locked.get()?
+  return Ok(unit())
+}
+
+// 4. 隠し通路の奥で真鍮の鍵を拾う（読み取り専用ゲート）
+flow pickupBrassKey() -> Result<Unit, Error>
+  read Bag.brass_key
+  requires SecretFound
+  produces BrassKey
+{
+  let keys = Bag.brass_key.get()?
+  if keys < 1 {
+    return Err(error("no brass key available in bag"))
+  }
+  return Ok(unit())
+}
+
+// 5. 真鍮の鍵を1回限り消費して隠し通路と宝物庫の扉を開ける
+flow unlockVaultDoor() -> Result<Unit, Error>
+  write Dungeon.chamber.secret_open, Dungeon.chamber.door_locked, Bag.brass_key
+  consumes BrassKey
+  produces DoorUnlocked
+{
+  emit Dungeon.chamber.secret_open.set(true)
+  emit Dungeon.chamber.door_locked.set(false)
+  emit Bag.brass_key.set(0)
+  return Ok(unit())
+}
+
+// 6. 扉を開けたあとに宝を取る（DoorUnlocked を1回限り消費）
+flow takeTreasure() -> Result<Unit, Error>
+  write Hero.status.has_treasure, Bag.gold_coins
+  consumes DoorUnlocked
+  produces TreasureTaken
+{
+  emit Hero.status.has_treasure.set(true)
+  emit Bag.gold_coins.set(500)
+  return Ok(unit())
+}
+
+// 7. 松明を消して安全に外へ脱出する（TorchLit 消費で SecretFound も連動失効し Escaped に到達）
+flow escapeDungeon() -> Result<Unit, Error>
+  write Hero.status.room, Hero.status.torch_lit, Dungeon.chamber.escaped
+  consumes TorchLit, TreasureTaken
+  produces Escaped
+{
+  emit Hero.status.torch_lit.set(false)
+  emit Hero.status.room.set("outside")
+  emit Dungeon.chamber.escaped.set(true)
+  return Ok(unit())
+}
+
+entry flow main() -> Result<Unit, Error>
+  read Hero.status.hp, Dungeon.chamber.door_locked, Bag.brass_key
+  write Hero.status.room,
+        Hero.status.torch_lit,
+        Hero.status.has_treasure,
+        Dungeon.chamber.door_locked,
+        Dungeon.chamber.secret_open,
+        Dungeon.chamber.escaped,
+        Bag.brass_key,
+        Bag.gold_coins
+{
+  lightTorch()?
+  inspectSecretWall()?
+  pickupBrassKey()?
+  unlockVaultDoor()?
+  takeTreasure()?
+  escapeDungeon()?
+  print("escaped dungeon with 500 gold")
+  return Ok(unit())
+}

@@ -26,13 +26,21 @@ file references/en/CLI.md
 file references/en/ARCHITECTURE.md
 
 # Examples
+file examples/agent_gate/article.json
+file examples/agent_gate/main.ire
+file examples/agent_gate/publish.env
 file examples/bad_cases/violations.ire
 file examples/dogfood_baseline/baseline_policy.json
 file examples/dogfood_baseline/contract.ire
 file examples/dogfood_baseline/diff_report.json
 file examples/dogfood_baseline/main.ire
 file examples/dogfood_baseline/test_report.json
+file examples/dungeon_escape/bag.json
+file examples/dungeon_escape/dungeon.yaml
+file examples/dungeon_escape/hero.toml
+file examples/dungeon_escape/main.ire
 file examples/formal_stdlib/main.ire
+file examples/pure_ledger/main.ire
 file examples/release_gate/README.md
 file examples/release_gate/commands.ire
 file examples/release_gate/contract.ire
@@ -45,8 +53,13 @@ file examples/theme_app/config.json
 file examples/theme_app/contract.ire
 
 # Sample outputs
+file sample/agent_gate_tools_after.json
+file sample/agent_gate_tools_before.json
 file sample/bad_cases_diag.json
+file sample/dungeon_escape_synthesize.mmd
+file sample/dungeon_escape_witness.mmd
 file sample/formal_stdlib.go
+file sample/pure_ledger_prove.json
 file sample/theme_app_plan.json
 
 # Standard library module declarations (.ire only; compiled binary already embeds them)

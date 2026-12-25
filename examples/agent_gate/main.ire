@@ -1,0 +1,112 @@
+// AIエージェントに「鍵を段階的に渡す」安全実行ゲート（agent-tools + proves + consumes + .env レンズ例）
+// - agent-tools: 保有タグに応じてAIへ公開するツール一覧を動的に絞り込む
+// - proves: 記事文字数 >= 100 の条件を述語タグで静的に保証する
+// - consumes: 人間承認(HumanApproved)は1回限り消費し、二重公開を防止する
+
+type ArticleId = string where pattern("^art-[0-9]{3}$")
+  accept("art-000", "art-104")
+  reject("post-1", "art-12")
+
+type PublishState = "draft" | "published"
+  accept("draft", "published")
+  reject("deleted", "")
+
+type Reviewer = string where nonempty, len(2..32), pattern("^[a-z][a-z0-9._-]{1,31}$")
+  accept("yuzuko", "editor.01")
+  reject("", "A", "bad user")
+
+type WordCount = int where 0..50000
+  accept(0, 100, 640)
+  reject(-1, 50001)
+
+schema PublishEnv @ "publish.env" {
+  PUBLISH_STATE: PublishState
+  LAST_ARTICLE_ID: ArticleId
+  PUBLISHED_BY: Reviewer
+}
+
+schema Article @ "article.json" {
+  id: ArticleId
+  status: PublishState
+  word_count: WordCount
+  approved_by: Reviewer
+}
+
+tag DraftInspected
+tag PolicyPassed proves (Article.word_count >= 100)
+tag HumanApproved
+tag Published
+
+terminal Published
+
+// ステップ1: 下書きを読み取り確認する（読み取り専用）
+flow inspectDraft() -> Result<ArticleId, Error>
+  read Article.id, Article.status
+  produces DraftInspected
+{
+  let st = Article.status.get()?
+  if st != "draft" {
+    return Err(error("article is not in draft state: ${st}"))
+  }
+  return Ok(Article.id.get()?)
+}
+
+// ステップ2: 公開ポリシー（100語以上）を検査する（読み取り専用）
+flow checkEditorialPolicy() -> Result<Unit, Error>
+  read Article.word_count
+  requires DraftInspected
+  produces PolicyPassed
+{
+  let words = Article.word_count.get()?
+  if words < 100 {
+    return Err(error("article too short: ${words} words (minimum 100)"))
+  }
+  return Ok(unit())
+}
+
+// ステップ3: 人間の承認を登録する（実運用では witness verify 通過後に呼ぶ）
+flow acceptHumanApproval(reviewer: Reviewer) -> Result<Reviewer, Error>
+  requires DraftInspected, PolicyPassed
+  produces HumanApproved
+{
+  return Ok(reviewer)
+}
+
+// ステップ4: 公開実行（3つの前提を満たし、HumanApproved を1回限り消費）
+flow publishArticle(artId: ArticleId, reviewer: Reviewer) -> Result<Unit, Error>
+  write PublishEnv.PUBLISH_STATE,
+        PublishEnv.LAST_ARTICLE_ID,
+        PublishEnv.PUBLISHED_BY,
+        Article.status,
+        Article.approved_by
+  consumes DraftInspected, PolicyPassed, HumanApproved
+  produces Published
+{
+  emit PublishEnv.PUBLISH_STATE.set("published")
+  emit PublishEnv.LAST_ARTICLE_ID.set(artId)
+  emit PublishEnv.PUBLISHED_BY.set(reviewer)
+  emit Article.status.set("published")
+  emit Article.approved_by.set(reviewer)
+  return Ok(unit())
+}
+
+entry flow main() -> Result<Unit, Error>
+  read Article.id, Article.status, Article.word_count
+  write PublishEnv.PUBLISH_STATE,
+        PublishEnv.LAST_ARTICLE_ID,
+        PublishEnv.PUBLISHED_BY,
+        Article.status,
+        Article.approved_by
+{
+  let rawReviewer = match envArg(0) {
+    Some(v) => v,
+    None => "yuzuko",
+  }
+  let reviewer = Reviewer.parse(rawReviewer)?
+  let artId = inspectDraft()?
+  checkEditorialPolicy()?
+  let approvedBy = acceptHumanApproval(reviewer)?
+  publishArticle(artId, approvedBy)?
+  print("published ${artId} approved by ${approvedBy}")
+  return Ok(unit())
+}

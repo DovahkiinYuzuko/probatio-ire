@@ -1,0 +1,141 @@
+{
+  "version": 1,
+  "schema": "https://json-schema.org/draft/2020-12/schema",
+  "held_tags": [
+    "DraftInspected",
+    "HumanApproved",
+    "PolicyPassed"
+  ],
+  "available_tools": [
+    {
+      "name": "acceptHumanApproval",
+      "description": "Probatio Ire flow acceptHumanApproval (requires DraftInspected, PolicyPassed; produces HumanApproved) returning Result<Reviewer, Error>.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "reviewer": {
+            "maxLength": 32,
+            "minLength": 2,
+            "pattern": "^[a-z][a-z0-9._-]{1,31}$",
+            "title": "Reviewer",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reviewer"
+        ],
+        "type": "object"
+      },
+      "x-probatio": {
+        "requires": [
+          "DraftInspected",
+          "PolicyPassed"
+        ],
+        "produces": [
+          "HumanApproved"
+        ],
+        "tag_proves": {
+          "PolicyPassed": "Article.word_count >= 100"
+        },
+        "return": "Result<Reviewer, Error>"
+      }
+    },
+    {
+      "name": "checkEditorialPolicy",
+      "description": "Probatio Ire flow checkEditorialPolicy (requires DraftInspected; produces PolicyPassed; reads Article.word_count) returning Result<Unit, Error>.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "x-probatio": {
+        "reads": [
+          "Article.word_count"
+        ],
+        "requires": [
+          "DraftInspected"
+        ],
+        "produces": [
+          "PolicyPassed"
+        ],
+        "tag_proves": {
+          "PolicyPassed": "Article.word_count >= 100"
+        },
+        "return": "Result<Unit, Error>"
+      }
+    },
+    {
+      "name": "inspectDraft",
+      "description": "Probatio Ire flow inspectDraft (produces DraftInspected; reads Article.id, Article.status) returning Result<ArticleId, Error>.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "x-probatio": {
+        "reads": [
+          "Article.id",
+          "Article.status"
+        ],
+        "produces": [
+          "DraftInspected"
+        ],
+        "return": "Result<ArticleId, Error>"
+      }
+    },
+    {
+      "name": "publishArticle",
+      "description": "Probatio Ire flow publishArticle (consumes DraftInspected, HumanApproved, PolicyPassed; produces Published; writes Article.approved_by, Article.status, PublishEnv.LAST_ARTICLE_ID, PublishEnv.PUBLISHED_BY, PublishEnv.PUBLISH_STATE) returning Result<Unit, Error>.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "artId": {
+            "pattern": "^art-[0-9]{3}$",
+            "title": "ArticleId",
+            "type": "string"
+          },
+          "reviewer": {
+            "maxLength": 32,
+            "minLength": 2,
+            "pattern": "^[a-z][a-z0-9._-]{1,31}$",
+            "title": "Reviewer",
+            "type": "string"
+          }
+        },
+        "required": [
+          "artId",
+          "reviewer"
+        ],
+        "type": "object"
+      },
+      "x-probatio": {
+        "writes": [
+          "Article.approved_by",
+          "Article.status",
+          "PublishEnv.LAST_ARTICLE_ID",
+          "PublishEnv.PUBLISHED_BY",
+          "PublishEnv.PUBLISH_STATE"
+        ],
+        "consumes": [
+          "DraftInspected",
+          "HumanApproved",
+          "PolicyPassed"
+        ],
+        "produces": [
+          "Published"
+        ],
+        "tag_proves": {
+          "PolicyPassed": "Article.word_count >= 100"
+        },
+        "return": "Result<Unit, Error>"
+      }
+    }
+  ],
+  "blocked_tools": []
+}

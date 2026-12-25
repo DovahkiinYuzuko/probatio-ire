@@ -1,0 +1,36 @@
+flowchart LR
+  f0["Bag (bag.json @462d8d8d)"]
+  f1["Dungeon (dungeon.yaml @1ff14366)"]
+  f2["Hero (hero.toml @4849d57f)"]
+  w0["w1: TorchLit (consumed)"]
+  r0["Hero.status.hp = 100"]
+  f2 --> r0
+  r0 --> w0
+  w1["w2: SecretFound"]
+  r1["Dungeon.chamber.door_locked = true"]
+  f1 --> r1
+  r1 --> w1
+  w2["w3: BrassKey (consumed)"]
+  r2["Bag.brass_key = 1"]
+  f0 --> r2
+  r2 --> w2
+  w3["w4: DoorUnlocked (consumed)"]
+  w4["w5: TreasureTaken (consumed)"]
+  w5["w6: Escaped"]
+  o0["op[0]: set Dungeon.chamber.secret_open"]
+  w2 --> o0
+  o1["op[1]: set Dungeon.chamber.door_locked"]
+  f1 --> o1
+  o2["op[2]: set Bag.brass_key"]
+  f0 --> o2
+  o3["op[3]: set Hero.status.has_treasure"]
+  w3 --> o3
+  o4["op[4]: set Bag.gold_coins"]
+  f0 --> o4
+  o5["op[5]: set Hero.status.torch_lit"]
+  w0 --> o5
+  w4 --> o5
+  o6["op[6]: set Hero.status.room"]
+  f2 --> o6
+  o7["op[7]: set Dungeon.chamber.escaped"]
+  f1 --> o7
