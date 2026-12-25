@@ -16,6 +16,7 @@ func (em *emitter) emitCapsPkg() ([]byte, error) {
 	var w bufWriter
 	hasSchemas := len(em.cp.SchemaOrder) > 0
 	_, hasMain := em.cp.Funcs["main"]
+	isMemoryTarget := em.emitOpts.Target == TargetLib || em.emitOpts.Target == TargetWASM
 	hasMint := false
 	needSealed := false
 	for _, name := range em.cp.FuncOrder {
@@ -53,7 +54,7 @@ func (em *emitter) emitCapsPkg() ([]byte, error) {
 	if hasMain {
 		w.line(`"bytes"`)
 	}
-	if hasSchemas {
+	if hasSchemas || (hasMain && isMemoryTarget) {
 		w.line(`"errors"`)
 	}
 	if hasMain || hasSchemas {
@@ -321,7 +322,7 @@ func (em *emitter) emitCapsPkg() ([]byte, error) {
 		w.line("")
 	}
 
-	if hasMain {
+	if hasMain && !isMemoryTarget {
 		w.line("// RunMain parses runtime flags, constructs the isolated root capability for main,")
 		w.line("// runs entryFn inside a panic-recovering transaction, and commits or outputs plan/trace.")
 		w.line("func RunMain(argv []string, entryFn func(Cap_main) rt.Result[rt.Unit]) {")
@@ -371,6 +372,84 @@ func (em *emitter) emitCapsPkg() ([]byte, error) {
 		w.line("if err := wtx.WriteTrace(flags.TraceLock); err != nil { rt.ExitWithError(err.Error()) }")
 		w.indent--
 		w.line("}")
+		w.indent--
+		w.line("}")
+	} else if hasMain && isMemoryTarget {
+		w.line("// MemoryRunOptions configures an isolated in-memory execution of flow main.")
+		w.line("type MemoryRunOptions struct {")
+		w.indent++
+		w.line("Args         []string")
+		w.line("Files        map[string][]byte")
+		w.line("TraceEnabled bool")
+		w.indent--
+		w.line("}")
+		w.line("")
+		w.line("// MemoryRunResult holds the plan JSON, optional trace JSON, and captured print output.")
+		w.line("type MemoryRunResult struct {")
+		w.indent++
+		w.line("PlanJSON  []byte")
+		w.line("TraceJSON []byte")
+		w.line("Stdout    string")
+		w.indent--
+		w.line("}")
+		w.line("")
+		w.line("// RunMemory runs entryFn inside an isolated in-memory transaction without touching disk or calling os.Exit.")
+		w.line("func RunMemory(opts MemoryRunOptions, entryFn func(Cap_main) rt.Result[rt.Unit]) (res MemoryRunResult, runErr error) {")
+		w.indent++
+		w.line("wtx, txErr := rt.NewMemoryTx(schemas(), opts.Files, opts.TraceEnabled)")
+		w.line("if txErr != nil { return MemoryRunResult{}, txErr }")
+		m := em.prebuiltManifest
+		if m == nil {
+			m = manifest.Build(em.cp)
+		}
+		if msha, derr := manifest.DigestJSON(m); derr == nil && msha != "" {
+			w.linef("wtx.SetPlanMetadata(%q, opts.Args)", msha)
+		}
+		if len(em.cp.InvariantOrder) > 0 {
+			w.line("wtx.SetInvariants(invariants())")
+		}
+		w.line("var planBuf bytes.Buffer")
+		w.line("var stdoutBuf bytes.Buffer")
+		w.line("wtx.SetDryRunWriter(&planBuf)")
+		w.line("rt.WithExecutionContext(opts.Args, &stdoutBuf, func() {")
+		w.indent++
+		w.line("defer func() {")
+		w.indent++
+		w.line("if r := recover(); r != nil {")
+		w.indent++
+		w.line("wtx.Discard()")
+		w.line(`runErr = fmt.Errorf("panic (staged plan discarded): %v", r)`)
+		w.indent--
+		w.line("}")
+		w.indent--
+		w.line("}()")
+		w.line("out := entryFn(Cap_main{tx: wtx})")
+		w.line("if !out.IsOk {")
+		w.indent++
+		w.line("wtx.Discard()")
+		w.line("runErr = errors.New(out.Err)")
+		w.line("return")
+		w.indent--
+		w.line("}")
+		w.line("if err := wtx.Commit(); err != nil {")
+		w.indent++
+		w.line("runErr = err")
+		w.line("return")
+		w.indent--
+		w.line("}")
+		w.indent--
+		w.line("})")
+		w.line("if runErr != nil { return MemoryRunResult{}, runErr }")
+		w.line("res.PlanJSON = planBuf.Bytes()")
+		w.line("res.Stdout = stdoutBuf.String()")
+		w.line("if opts.TraceEnabled {")
+		w.indent++
+		w.line("var traceBuf bytes.Buffer")
+		w.line("if err := wtx.WriteTraceTo(&traceBuf); err != nil { return MemoryRunResult{}, err }")
+		w.line("res.TraceJSON = traceBuf.Bytes()")
+		w.indent--
+		w.line("}")
+		w.line("return res, nil")
 		w.indent--
 		w.line("}")
 	}

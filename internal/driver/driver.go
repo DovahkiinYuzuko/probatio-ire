@@ -87,11 +87,16 @@ func EmitModuleWithProofLock(target, proofLock string) (map[string][]byte, []dia
 	return EmitModuleWithProofLockPolicy(target, proofLock, smt.ProofLockPolicy{})
 }
 
-// CompileOptions configures optional proof-lock and monotonic baseline-manifest checks.
+// CompileOptions configures optional proof-lock, monotonic baseline-manifest, and emit target checks.
 type CompileOptions struct {
 	ProofLock        string
 	ProofLockPolicy  smt.ProofLockPolicy
 	BaselineManifest string
+	Target           codegen.TargetKind
+	PackageName      string
+	ModulePath       string
+	JSNamespace      string
+	SkipWasmExec     bool
 }
 
 // CheckBaselineManifest verifies cp against baselinePath using the monotonic non-relaxation lock.
@@ -175,7 +180,25 @@ func prepareCheckedProgram(target string, opts CompileOptions, requireMain bool)
 }
 
 func emitCheckedModule(cp *checker.CheckedProgram, prebuiltM *manifest.Manifest) (map[string][]byte, []diag.Diagnostic) {
-	files, err := codegen.EmitModuleWithManifest(cp, generatedModulePath, prebuiltM)
+	return emitCheckedModuleWithOptions(cp, CompileOptions{}, prebuiltM)
+}
+
+func emitCheckedModuleWithOptions(cp *checker.CheckedProgram, opts CompileOptions, prebuiltM *manifest.Manifest) (map[string][]byte, []diag.Diagnostic) {
+	emitOpts := codegen.EmitOptions{
+		ModulePath:  opts.ModulePath,
+		PackageName: opts.PackageName,
+		Target:      opts.Target,
+		JSNamespace: opts.JSNamespace,
+	}
+	if _, verr := codegen.ValidateEmitOptions(emitOpts); verr != nil {
+		return nil, []diag.Diagnostic{{
+			Code:     "PIRE503",
+			Rule:     "emit_options",
+			Category: diag.CatCodeFix,
+			Message:  verr.Error(),
+		}}
+	}
+	files, err := codegen.EmitModuleWithOptions(cp, emitOpts, prebuiltM)
 	if err != nil {
 		return nil, []diag.Diagnostic{{
 			Code:            "PIRE901",
@@ -194,7 +217,7 @@ func prepareModuleWithOptions(target string, opts CompileOptions, requireMain bo
 	if len(ds) > 0 {
 		return nil, ds
 	}
-	return emitCheckedModule(cp, prebuiltM)
+	return emitCheckedModuleWithOptions(cp, opts, prebuiltM)
 }
 
 // EmitModuleWithProofLockPolicy parses, checks, optionally verifies proofLock against
@@ -212,13 +235,21 @@ func EmitModuleWithOptions(target string, opts CompileOptions) (map[string][]byt
 	return prepareModuleWithOptions(target, opts, false)
 }
 
-// EmitGoWithOptions compiles target to formatted main.go source with CompileOptions.
+// EmitGoWithOptions compiles target to formatted root Go source with CompileOptions.
 func EmitGoWithOptions(target string, opts CompileOptions) ([]byte, []diag.Diagnostic) {
 	files, ds := EmitModuleWithOptions(target, opts)
 	if len(ds) > 0 {
 		return nil, ds
 	}
-	return files["main.go"], nil
+	if src, ok := files["main.go"]; ok {
+		return src, nil
+	}
+	if opts.PackageName != "" {
+		if src, ok := files[opts.PackageName+".go"]; ok {
+			return src, nil
+		}
+	}
+	return nil, nil
 }
 
 // EmitGoDir writes the complete isolated Go module (go.mod, main.go, internal/sealed,
@@ -255,7 +286,11 @@ func EmitGoDirWithOptions(target, outDir string, opts CompileOptions) []diag.Dia
 			Message:  "failed to create output directory: " + err.Error(),
 		}}
 	}
-	if err := writeBuildModule(outDir, files); err != nil {
+	modPath := opts.ModulePath
+	if modPath == "" {
+		modPath = generatedModulePath
+	}
+	if err := writeBuildModuleWithPath(outDir, modPath, files); err != nil {
 		return []diag.Diagnostic{{
 			Code:     "PIRE502",
 			Rule:     "io_error",
@@ -288,7 +323,16 @@ func BuildWithProofLockPolicy(target, outBin, proofLock string, policy smt.Proof
 // BuildWithOptions compiles target into outBin with CompileOptions (including baseline manifest check),
 // reusing the content-addressed binary cache when enabled.
 func BuildWithOptions(target, outBin string, opts CompileOptions) []diag.Diagnostic {
-	files, ds := prepareModuleWithOptions(target, opts, true)
+	if opts.Target == codegen.TargetLib {
+		return []diag.Diagnostic{{
+			Code:     "PIRE503",
+			Rule:     "emit_options",
+			Category: diag.CatCodeFix,
+			Message:  "build does not support --target lib; use `probatio-ire emit-go --package <name> --out-dir <dir>` instead",
+		}}
+	}
+	isWasm := opts.Target == codegen.TargetWASM
+	files, ds := prepareModuleWithOptions(target, opts, !isWasm)
 	if len(ds) > 0 {
 		return ds
 	}
@@ -311,6 +355,30 @@ func BuildWithOptions(target, outBin string, opts CompileOptions) []diag.Diagnos
 		}}
 	}
 
+	if isWasm {
+		modPath := opts.ModulePath
+		if modPath == "" {
+			modPath = generatedModulePath
+		}
+		if ds := compileGeneratedWasmModuleTo(files, modPath, absOut); len(ds) > 0 {
+			return ds
+		}
+		if !opts.SkipWasmExec {
+			if err := copyWasmExecJS(filepath.Dir(absOut)); err != nil {
+				return []diag.Diagnostic{{
+					Code:     "PIRE502",
+					Rule:     "io_error",
+					Category: diag.CatCodeFix,
+					Message:  "failed to copy wasm_exec.js: " + err.Error(),
+				}}
+			}
+		}
+		return nil
+	}
+
+	if opts.ModulePath != "" && opts.ModulePath != generatedModulePath {
+		return compileGeneratedModuleToWithPath(files, opts.ModulePath, absOut)
+	}
 	if _, enabled := resolveBinaryCacheDir(); !enabled {
 		return compileGeneratedModuleTo(files, absOut)
 	}
@@ -690,7 +758,15 @@ func validateNode(node *rt.JsonNode, t *types.Type, label string) string {
 }
 
 func writeBuildModule(dir string, files map[string][]byte) error {
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(generatedGoModContent), 0644); err != nil {
+	return writeBuildModuleWithPath(dir, generatedModulePath, files)
+}
+
+func writeBuildModuleWithPath(dir, modulePath string, files map[string][]byte) error {
+	if modulePath == "" {
+		modulePath = generatedModulePath
+	}
+	goMod := fmt.Sprintf("module %s\n\ngo 1.27\n", modulePath)
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod), 0644); err != nil {
 		return err
 	}
 	for rel, content := range files {
@@ -716,4 +792,106 @@ func writeBuildModule(dir string, files map[string][]byte) error {
 		}
 		return os.WriteFile(filepath.Join(dir, p), data, 0644)
 	})
+}
+
+func compileGeneratedModuleToWithPath(files map[string][]byte, modulePath, outBin string) []diag.Diagnostic {
+	return compileGeneratedTargetTo(files, modulePath, outBin, "", "")
+}
+
+func compileGeneratedWasmModuleTo(files map[string][]byte, modulePath, outWasm string) []diag.Diagnostic {
+	return compileGeneratedTargetTo(files, modulePath, outWasm, "js", "wasm")
+}
+
+func compileGeneratedTargetTo(files map[string][]byte, modulePath, outBin, targetGOOS, targetGOARCH string) []diag.Diagnostic {
+	tmpDir, err := os.MkdirTemp("", "probatio-ire-build-*")
+	if err != nil {
+		return []diag.Diagnostic{{
+			Code:            "PIRE902",
+			Rule:            "build_env",
+			Category:        diag.CatInternalCompilerError,
+			Message:         "failed to create temp build directory: " + err.Error(),
+			DoNotWorkaround: true,
+		}}
+	}
+	defer os.RemoveAll(tmpDir)
+
+	if err := writeBuildModuleWithPath(tmpDir, modulePath, files); err != nil {
+		return []diag.Diagnostic{{
+			Code:            "PIRE902",
+			Rule:            "build_env",
+			Category:        diag.CatInternalCompilerError,
+			Message:         "failed to stage generated Go module: " + err.Error(),
+			DoNotWorkaround: true,
+		}}
+	}
+
+	cmd := exec.Command("go", "build", "-o", outBin, ".")
+	cmd.Dir = tmpDir
+	env := buildIsolatedGoEnv()
+	if targetGOOS != "" {
+		env = setOrReplaceEnv(env, "GOOS", targetGOOS)
+	}
+	if targetGOARCH != "" {
+		env = setOrReplaceEnv(env, "GOARCH", targetGOARCH)
+	}
+	cmd.Env = env
+	combined, err := cmd.CombinedOutput()
+	if err != nil {
+		outStr := strings.TrimSpace(string(combined))
+		msg := "generated Go code failed to compile"
+		if outStr != "" {
+			msg += ":\n" + outStr
+		}
+		return []diag.Diagnostic{{
+			Code:            "PIRE900",
+			Rule:            "go_codegen",
+			Category:        diag.CatInternalCompilerError,
+			Message:         msg,
+			Hint:            "Probatio Ire type-checking succeeded but the Go backend rejected emitted code. This is a compiler or extern signature mismatch bug—do not apply workarounds to valid .ire logic.",
+			DoNotWorkaround: true,
+		}}
+	}
+	return nil
+}
+
+func setOrReplaceEnv(env []string, key, val string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(env)+1)
+	replaced := false
+	for _, entry := range env {
+		if strings.HasPrefix(entry, prefix) || strings.EqualFold(entry[:min(len(entry), len(prefix))], prefix) {
+			if !replaced {
+				out = append(out, prefix+val)
+				replaced = true
+			}
+			continue
+		}
+		out = append(out, entry)
+	}
+	if !replaced {
+		out = append(out, prefix+val)
+	}
+	return out
+}
+
+func copyWasmExecJS(dstDir string) error {
+	out, err := exec.Command("go", "env", "GOROOT").Output()
+	if err != nil {
+		return fmt.Errorf("resolve GOROOT: %w", err)
+	}
+	goroot := strings.TrimSpace(string(out))
+	if goroot == "" {
+		return fmt.Errorf("empty GOROOT")
+	}
+	candidates := []string{
+		filepath.Join(goroot, "lib", "wasm", "wasm_exec.js"),
+		filepath.Join(goroot, "misc", "wasm", "wasm_exec.js"),
+	}
+	for _, cand := range candidates {
+		raw, rerr := os.ReadFile(cand)
+		if rerr == nil {
+			return os.WriteFile(filepath.Join(dstDir, "wasm_exec.js"), raw, 0644)
+		}
+	}
+	return fmt.Errorf("wasm_exec.js not found under GOROOT %q (checked lib/wasm and misc/wasm)", goroot)
 }

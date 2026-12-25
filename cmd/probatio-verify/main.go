@@ -148,13 +148,15 @@ var capsAllowedStdlib = map[string]bool{
 }
 
 var forbiddenRTSymbolsInMain = map[string]bool{
-	"Tx":                true,
-	"NewTx":             true,
-	"WriteFileAtomic":   true,
-	"ParseRuntimeFlags": true,
-	"SetProgramArgs":    true,
-	"SchemaSpec":        true,
-	"RuntimeFlags":      true,
+	"Tx":                   true,
+	"NewTx":                true,
+	"NewMemoryTx":          true,
+	"WithExecutionContext": true,
+	"WriteFileAtomic":      true,
+	"ParseRuntimeFlags":    true,
+	"SetProgramArgs":       true,
+	"SchemaSpec":           true,
+	"RuntimeFlags":         true,
 }
 
 var impureRTSymbols = map[string]bool{
@@ -404,6 +406,7 @@ type checkedPkg struct {
 type verifier struct {
 	modDir              string
 	modPath             string
+	wasmTarget          bool
 	manifest            *manifestDoc
 	fset                *token.FileSet
 	pkgs                map[string]*checkedPkg
@@ -536,6 +539,12 @@ func verifyModuleWithConfig(modDir, manifestPath, purityLockPath, waiversPath st
 			v.addFail("MISSING_PACKAGE", reqDir, "required generated package %q is missing", reqDir)
 		}
 	}
+	for _, fp := range pkgFiles["."] {
+		if filepath.Base(fp) == "wasm_bridge.go" {
+			v.wasmTarget = true
+			break
+		}
+	}
 
 	parsed := make(map[string]*checkedPkg)
 	extImportSet := make(map[string]bool)
@@ -650,9 +659,9 @@ func verifyModuleWithConfig(modDir, manifestPath, purityLockPath, waiversPath st
 		}
 	}
 
-	v.imp = newVerifyImporter(v.fset, absMod)
+	v.imp = newVerifyImporterForTarget(v.fset, absMod, v.wasmTarget)
 	if rtCP := parsed["rt"]; rtCP != nil && rtCP.rtCanonical {
-		if rtPkg, stdlibPkgs, ok := getCachedCanonicalRT(verifyEnvCacheKey(), rtCP.importPath, absMod); ok {
+		if rtPkg, stdlibPkgs, ok := getCachedCanonicalRT(verifyEnvCacheKeyForTarget(v.wasmTarget), rtCP.importPath, absMod, v.wasmTarget); ok {
 			v.imp.seedLoaded(stdlibPkgs)
 			rtCP.pkg = rtPkg
 		} else {

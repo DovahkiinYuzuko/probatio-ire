@@ -35,6 +35,8 @@ func (v *verifier) verifyCaps(cp *checkedPkg) {
 	foundInvariants := false
 	var runMainBody *ast.BlockStmt
 	foundRunMain := false
+	var runMemoryBody *ast.BlockStmt
+	foundRunMemory := false
 	coveredSchemas := make(map[string]bool)
 
 	for _, f := range cp.files {
@@ -75,6 +77,16 @@ func (v *verifier) verifyCaps(cp *checkedPkg) {
 								continue
 							}
 							checkNoExportedFields(v, "caps."+ts.Name.Name, st, ts.Pos())
+						} else if ts.Name.Name == "MemoryRunOptions" || ts.Name.Name == "MemoryRunResult" {
+							st, ok := ts.Type.(*ast.StructType)
+							if !ok {
+								v.addFail("INVALID_CAP_TYPE", v.locOf(ts.Pos()), "caps.%s must be a struct", ts.Name.Name)
+								continue
+							}
+							if obj := cp.info.Defs[ts.Name]; obj != nil && typeContainsPrivileged(obj.Type(), sealedImport, cp.importPath) {
+								v.addFail("CAP_ESCALATION", v.locOf(ts.Pos()), "caps.%s must not contain privileged capability or sealed types", ts.Name.Name)
+							}
+							_ = st
 						} else if ts.Name.IsExported() {
 							v.addFail("UNEXPECTED_CAP_TYPE", v.locOf(ts.Pos()), "unexpected exported type caps.%s", ts.Name.Name)
 						}
@@ -91,11 +103,12 @@ func (v *verifier) verifyCaps(cp *checkedPkg) {
 						v.addFail("FORBIDDEN_INIT", v.locOf(d.Pos()), "package caps must not declare init()")
 						continue
 					}
-					if d.Name.IsExported() && d.Name.Name != "RunMain" {
+					if d.Name.IsExported() && d.Name.Name != "RunMain" && d.Name.Name != "RunMemory" {
 						v.addFail("UNEXPECTED_CAP_FUNC", v.locOf(d.Pos()), "unexpected exported function caps.%s", d.Name.Name)
 					}
 					v.checkNoCapsGoto(d.Body, "caps."+d.Name.Name)
-					v.checkNoDisallowedMintOrTx(cp, d.Body, d.Name.Name, d.Name.Name == "RunMain")
+					isLifecycle := d.Name.Name == "RunMain" || d.Name.Name == "RunMemory"
+					v.checkNoDisallowedMintOrTx(cp, d.Body, d.Name.Name, isLifecycle)
 					if d.Name.Name == "schemas" {
 						foundSchemas = true
 						schemasFuncBody = d.Body
@@ -105,6 +118,10 @@ func (v *verifier) verifyCaps(cp *checkedPkg) {
 					} else if d.Name.Name == "RunMain" {
 						foundRunMain = true
 						runMainBody = d.Body
+					} else if d.Name.Name == "RunMemory" {
+						foundRunMemory = true
+						runMemoryBody = d.Body
+						v.verifyRunMemoryNoHostFS(cp, d.Body, rtImport)
 					} else if strings.HasPrefix(d.Name.Name, "validateSchema_") {
 						validateSchemaFuncs[d.Name.Name] = d
 					}
@@ -149,10 +166,37 @@ func (v *verifier) verifyCaps(cp *checkedPkg) {
 			}
 		}
 	}
-	v.verifyInvariantsWiring(cp, rtImport, foundInvariants, invariantsFuncBody, foundRunMain, runMainBody, flows)
+	v.verifyInvariantsWiring(cp, rtImport, foundInvariants, invariantsFuncBody, foundRunMain, runMainBody, foundRunMemory, runMemoryBody, flows)
 }
 
-func (v *verifier) verifyInvariantsWiring(cp *checkedPkg, rtImport string, foundInvariants bool, invariantsFuncBody *ast.BlockStmt, foundRunMain bool, runMainBody *ast.BlockStmt, flows map[string]manifestFunc) {
+func (v *verifier) verifyRunMemoryNoHostFS(cp *checkedPkg, body *ast.BlockStmt, rtImport string) {
+	if body == nil {
+		return
+	}
+	forbiddenInMemory := map[string]bool{
+		"NewTx":             true,
+		"WriteFileAtomic":   true,
+		"WriteTrace":        true,
+		"ExitWithError":     true,
+		"ParseRuntimeFlags": true,
+	}
+	ast.Inspect(body, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		obj := cp.info.Uses[sel.Sel]
+		if obj == nil || obj.Pkg() == nil || obj.Pkg().Path() != rtImport {
+			return true
+		}
+		if forbiddenInMemory[obj.Name()] {
+			v.addFail("UNEXPECTED_TX_CALL", v.locOf(sel.Pos()), "caps.RunMemory must not call host FS/CLI symbol rt.%s", obj.Name())
+		}
+		return true
+	})
+}
+
+func (v *verifier) verifyInvariantsWiring(cp *checkedPkg, rtImport string, foundInvariants bool, invariantsFuncBody *ast.BlockStmt, foundRunMain bool, runMainBody *ast.BlockStmt, foundRunMemory bool, runMemoryBody *ast.BlockStmt, flows map[string]manifestFunc) {
 	if len(v.manifest.Invariants) == 0 {
 		return
 	}
@@ -162,14 +206,18 @@ func (v *verifier) verifyInvariantsWiring(cp *checkedPkg, rtImport string, found
 		v.verifyInvariantsFunc(cp, invariantsFuncBody, rtImport)
 	}
 	_, hasMainFlow := flows["main"]
-	if !foundRunMain && !hasMainFlow {
+	if !foundRunMain && !foundRunMemory && !hasMainFlow {
 		return
 	}
-	if !foundRunMain || runMainBody == nil {
-		v.addFail("INVARIANT_MISMATCH", cp.relDir, "package caps is missing RunMain required to register manifest invariants")
-		return
+	if foundRunMain && runMainBody != nil {
+		v.verifyRunMainSetInvariants(cp, runMainBody, rtImport)
 	}
-	v.verifyRunMainSetInvariants(cp, runMainBody, rtImport)
+	if foundRunMemory && runMemoryBody != nil {
+		v.verifyRunMainSetInvariants(cp, runMemoryBody, rtImport)
+	}
+	if !foundRunMain && !foundRunMemory {
+		v.addFail("INVARIANT_MISMATCH", cp.relDir, "package caps is missing RunMain/RunMemory required to register manifest invariants")
+	}
 }
 
 func (v *verifier) verifyInvariantsFunc(cp *checkedPkg, body *ast.BlockStmt, rtImport string) {
@@ -388,11 +436,13 @@ var capsAllowedRTSymbols = map[string]bool{
 }
 
 var capsRunMainExtraRTFuncs = map[string]bool{
-	"ParseRuntimeFlags": true,
-	"ExitWithError":     true,
-	"SetProgramArgs":    true,
-	"NewTx":             true,
-	"WriteFileAtomic":   true,
+	"ParseRuntimeFlags":    true,
+	"ExitWithError":        true,
+	"SetProgramArgs":       true,
+	"NewTx":                true,
+	"NewMemoryTx":          true,
+	"WithExecutionContext": true,
+	"WriteFileAtomic":      true,
 }
 
 var capsAllowedKeepalives = map[string]map[string]bool{
@@ -653,6 +703,7 @@ func (v *verifier) checkNoDisallowedMintOrTx(cp *checkedPkg, body *ast.BlockStmt
 		"Discard":         true,
 		"Commit":          true,
 		"WriteTrace":      true,
+		"WriteTraceTo":    true,
 	}
 	allowedCap := ""
 	if allowLifecycle {

@@ -68,8 +68,8 @@ func printUsage(w *os.File) {
 
 Usage:
   probatio-ire check [--json] [--require-proof] [--solver <bin>] <path>
-  probatio-ire emit-go [-o <file> | --out-dir <dir>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path>
-  probatio-ire build [-o <bin>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path>
+  probatio-ire emit-go [-o <file> | --out-dir <dir>] [--package <name>] [--module <path>] [--target <cli|lib|wasm>] [--js-namespace <name>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path>
+  probatio-ire build [-o <bin>] [--target <cli|wasm>] [--module <path>] [--js-namespace <name>] [--no-wasm-exec] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path>
   probatio-ire run [--dry-run] [--plan-out <file>] [--backend <auto|eval|go>] [--trace-lock <file>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path> [-- args...]
   probatio-ire plan [-o|--out|--plan-out <file>] [--backend <auto|eval|go>] [--trace-lock <file>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path> [-- args...]
   probatio-ire validate [--data <file>] [--json] <path>

@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -14,11 +15,45 @@ func (v *verifier) verifyMain(cp *checkedPkg) {
 	capsImport := v.modPath + "/internal/sealed/caps"
 	mintImport := v.modPath + "/internal/sealed/internal/mint"
 
+	pkgName := ""
+	if cp.pkg != nil {
+		pkgName = cp.pkg.Name()
+	}
+	hasWasmBridge := false
+	hasFacade := false
+	for _, fp := range cp.filePaths {
+		switch filepath.Base(fp) {
+		case "wasm_bridge.go":
+			hasWasmBridge = true
+		case "facade.go":
+			hasFacade = true
+		}
+	}
+	mode := "cli"
+	if hasWasmBridge {
+		mode = "wasm"
+		if pkgName != "main" {
+			v.addFail("INVALID_PACKAGE", cp.relDir, "WASM target root package must be package main (got %q)", pkgName)
+		}
+		if !hasFacade {
+			v.addFail("MISSING_FACADE", cp.relDir, "WASM target requires facade.go")
+		}
+	} else if pkgName != "main" {
+		mode = "lib"
+		if !hasFacade {
+			v.addFail("MISSING_FACADE", cp.relDir, "library target (package %s) requires facade.go", pkgName)
+		}
+	} else if hasFacade {
+		v.addFail("UNEXPECTED_FILE", "facade.go", "facade.go is only permitted in library or WASM targets")
+	}
+
 	allowedImports := map[string]bool{
-		"os":         true,
 		rtImport:     true,
 		sealedImport: true,
 		capsImport:   true,
+	}
+	if mode == "cli" {
+		allowedImports["os"] = true
 	}
 	externBySymbol := make(map[string][]manifestExtern)
 	for _, ext := range v.manifest.Externs {
@@ -33,20 +68,47 @@ func (v *verifier) verifyMain(cp *checkedPkg) {
 	typeBounds := buildManifestIntTypeBounds(v.manifest)
 	globalConsts, globalBounds := v.evalGlobalConstBounds(cp, sealedImport, typeBounds)
 	seenFuncs := make(map[string]bool)
+	seenFacadeRun := false
+	seenRegisterWasm := false
 
-	for _, f := range cp.files {
+	expectedCoreFile := "main.go"
+	if mode == "lib" {
+		expectedCoreFile = pkgName + ".go"
+	}
+
+	for idx, f := range cp.files {
+		baseName := ""
+		if idx < len(cp.filePaths) {
+			baseName = filepath.Base(cp.filePaths[idx])
+		}
+		if baseName == "facade.go" && (mode == "lib" || mode == "wasm") {
+			if v.verifyFacadeFile(cp, f, funcsByName, rtImport, sealedImport, capsImport, mintImport) {
+				seenFacadeRun = true
+			}
+			continue
+		}
+		if baseName == "wasm_bridge.go" && mode == "wasm" {
+			if v.verifyWasmBridgeFile(cp, f, funcsByName, rtImport, sealedImport, capsImport, mintImport) {
+				seenRegisterWasm = true
+			}
+			continue
+		}
+		if mode != "cli" && baseName != expectedCoreFile {
+			v.addFail("UNEXPECTED_FILE", baseName, "unexpected Go file %q in %s target root package (expected %q)", baseName, mode, expectedCoreFile)
+		}
+
 		for _, imp := range f.Imports {
 			ipath, _ := strconv.Unquote(imp.Path.Value)
 			if ipath == mintImport || strings.HasSuffix(ipath, "/mint") {
-				v.addFail("FORBIDDEN_IMPORT", v.locOf(imp.Pos()), "package main must not import mint package %q", ipath)
+				v.addFail("FORBIDDEN_IMPORT", v.locOf(imp.Pos()), "root package must not import mint package %q", ipath)
 				continue
 			}
 			if ipath != sealedImport && ipath != capsImport && ipath != rtImport && isForbiddenFFIPkg(ipath) {
-				v.addFail("FORBIDDEN_IMPORT", v.locOf(imp.Pos()), "package main must not import %q", ipath)
+				v.addFail("FORBIDDEN_IMPORT", v.locOf(imp.Pos()), "root package must not import %q", ipath)
 				continue
 			}
 			if !allowedImports[ipath] {
-				v.addFail("FORBIDDEN_IMPORT", v.locOf(imp.Pos()), "package main imports undeclared package %q", ipath)
+				v.addFail("FORBIDDEN_IMPORT", v.locOf(imp.Pos()), "root package imports undeclared package %q", ipath)
 			}
 		}
 
@@ -54,7 +116,7 @@ func (v *verifier) verifyMain(cp *checkedPkg) {
 			switch d := decl.(type) {
 			case *ast.GenDecl:
 				if d.Tok == token.TYPE {
-					v.addFail("UNDECLARED_TYPE", v.locOf(d.Pos()), "package main must not declare custom types")
+					v.addFail("UNDECLARED_TYPE", v.locOf(d.Pos()), "root core file must not declare custom types")
 					continue
 				}
 				if d.Tok == token.VAR || d.Tok == token.CONST {
@@ -62,7 +124,7 @@ func (v *verifier) verifyMain(cp *checkedPkg) {
 						vs := spec.(*ast.ValueSpec)
 						for i, name := range vs.Names {
 							if name.Name != "_" && !strings.HasPrefix(name.Name, "wc_") {
-								v.addFail("UNDECLARED_GLOBAL", v.locOf(name.Pos()), "unexpected global binding %q in package main", name.Name)
+								v.addFail("UNDECLARED_GLOBAL", v.locOf(name.Pos()), "unexpected global binding %q in root package", name.Name)
 							}
 							if strings.HasPrefix(name.Name, "wc_") {
 								if i >= len(vs.Values) {
@@ -73,7 +135,7 @@ func (v *verifier) verifyMain(cp *checkedPkg) {
 								}
 							} else if i >= len(vs.Values) {
 								if obj := cp.info.Defs[name]; obj != nil && typeContainsSealedOrCap(obj.Type(), sealedImport, capsImport) {
-									v.addFail("FORGED_SEALED_LITERAL", v.locOf(name.Pos()), "uninitialized global %q of sealed/capability-containing type %s is forbidden in package main", name.Name, obj.Type())
+									v.addFail("FORGED_SEALED_LITERAL", v.locOf(name.Pos()), "uninitialized global %q of sealed/capability-containing type %s is forbidden in root package", name.Name, obj.Type())
 								}
 							}
 						}
@@ -87,19 +149,27 @@ func (v *verifier) verifyMain(cp *checkedPkg) {
 				}
 			case *ast.FuncDecl:
 				if hasGenericTypeParams(d, cp.info) {
-					v.addFail("FORBIDDEN_GENERIC_DECL", v.locOf(d.Pos()), "package main must not declare generic function %q", d.Name.Name)
+					v.addFail("FORBIDDEN_GENERIC_DECL", v.locOf(d.Pos()), "root package must not declare generic function %q", d.Name.Name)
 					continue
 				}
 				if d.Recv != nil {
-					v.addFail("UNDECLARED_FUNCTION", v.locOf(d.Pos()), "package main must not declare methods (%s)", d.Name.Name)
+					v.addFail("UNDECLARED_FUNCTION", v.locOf(d.Pos()), "root package must not declare methods (%s)", d.Name.Name)
 					continue
 				}
 				if d.Name.Name == "init" {
-					v.addFail("FORBIDDEN_INIT", v.locOf(d.Pos()), "package main must not declare init()")
+					v.addFail("FORBIDDEN_INIT", v.locOf(d.Pos()), "root package must not declare init()")
 					continue
 				}
 				if d.Name.Name == "main" {
+					if mode == "lib" {
+						v.addFail("INVALID_ENTRYPOINT", v.locOf(d.Pos()), "library package must not declare func main()")
+						continue
+					}
 					seenFuncs["main_entry"] = true
+					if mode == "wasm" {
+						v.verifyWasmEntrypointMain(cp, d)
+						continue
+					}
 					v.verifyEntrypointMain(cp, d, rtImport, sealedImport, capsImport, externBySymbol, funcsByName)
 					entrySpec := manifestFunc{Name: "main", Kind: "flow"}
 					v.checkNoGlobalConstMutation(cp, d.Body, entrySpec, globalConsts)
@@ -107,7 +177,7 @@ func (v *verifier) verifyMain(cp *checkedPkg) {
 					continue
 				}
 				if !strings.HasPrefix(d.Name.Name, "wf_") {
-					v.addFail("UNDECLARED_FUNCTION", v.locOf(d.Pos()), "unexpected function %q in package main", d.Name.Name)
+					v.addFail("UNDECLARED_FUNCTION", v.locOf(d.Pos()), "unexpected function %q in root core file", d.Name.Name)
 					continue
 				}
 				ireName := strings.TrimPrefix(d.Name.Name, "wf_")
@@ -126,11 +196,29 @@ func (v *verifier) verifyMain(cp *checkedPkg) {
 
 	for _, fn := range v.manifest.Funcs {
 		if !seenFuncs[fn.Name] {
-			v.addFail("MISSING_FUNCTION", cp.relDir, "manifest %s %q (wf_%s) is missing from package main", fn.Kind, fn.Name, fn.Name)
+			v.addFail("MISSING_FUNCTION", cp.relDir, "manifest %s %q (wf_%s) is missing from root package", fn.Kind, fn.Name, fn.Name)
 		}
 	}
-	if _, hasMainFlow := funcsByName["main"]; hasMainFlow && !seenFuncs["main_entry"] {
-		v.addFail("MISSING_FUNCTION", cp.relDir, "Go entrypoint func main() is missing")
+	_, hasMainFlow := funcsByName["main"]
+	switch mode {
+	case "cli":
+		if hasMainFlow && !seenFuncs["main_entry"] {
+			v.addFail("MISSING_FUNCTION", cp.relDir, "Go entrypoint func main() is missing")
+		}
+	case "lib":
+		if hasMainFlow && !seenFacadeRun {
+			v.addFail("MISSING_FUNCTION", cp.relDir, "library facade func Run(RunOptions) (RunResult, error) is missing for main flow")
+		}
+	case "wasm":
+		if !seenFuncs["main_entry"] {
+			v.addFail("MISSING_FUNCTION", cp.relDir, "WASM entrypoint func main() is missing")
+		}
+		if !seenRegisterWasm {
+			v.addFail("MISSING_FUNCTION", cp.relDir, "WASM bridge func registerWasmExports() is missing")
+		}
+		if hasMainFlow && !seenFacadeRun {
+			v.addFail("MISSING_FUNCTION", cp.relDir, "WASM facade func Run(RunOptions) (RunResult, error) is missing for main flow")
+		}
 	}
 }
 

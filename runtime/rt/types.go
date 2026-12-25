@@ -3,6 +3,7 @@ package rt
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"sort"
@@ -298,7 +299,13 @@ func SafeMod(a, b int64) int64 {
 	return a % b
 }
 
+var printWriter io.Writer
+
 func PrintLine(v any) Unit {
+	if printWriter != nil {
+		fmt.Fprintln(printWriter, ToString(v))
+		return Unit{}
+	}
 	fmt.Println(ToString(v))
 	return Unit{}
 }

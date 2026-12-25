@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -85,6 +86,8 @@ type Tx struct {
 	invariants   []InvariantRule
 	dryRun       bool
 	dryRunOut    io.Writer
+	inMemory     bool
+	memFiles     map[string][]byte
 	traceEnabled bool
 	traceEvents  []TraceEvent
 	manifestSHA  string
@@ -95,6 +98,9 @@ type Tx struct {
 }
 
 func NewTx(schemas []*SchemaSpec, dryRun bool, traceEnabled bool) (*Tx, error) {
+	if runtime.GOOS == "js" {
+		return nil, ErrFSUnsupportedInWasm
+	}
 	sm := make(map[string]*SchemaSpec, len(schemas))
 	seenCanon := make(map[string]string, len(schemas))
 	seenInfos := make([]namedFileInfo, 0, len(schemas))
@@ -288,6 +294,9 @@ func (tx *Tx) findSnapByCanon(canon string) (*fileSnap, bool) {
 }
 
 func (tx *Tx) snapshot(sc *SchemaSpec) (*fileSnap, error) {
+	if tx.inMemory {
+		return tx.snapshotMemory(sc)
+	}
 	if s, ok := tx.snapsBySchema[sc.Name]; ok {
 		return s, nil
 	}
