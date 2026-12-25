@@ -60,14 +60,16 @@ type FuncUnit struct {
 
 // VCResult holds the outcome of discharging a single VC with an external solver.
 type VCResult struct {
-	ID             string            `json:"id"`
-	Kind           string            `json:"kind"`
-	Op             string            `json:"op,omitempty"`
-	File           string            `json:"file"`
-	Line           int               `json:"line"`
-	Status         string            `json:"status"` // "PROVED", "COUNTEREXAMPLE", "UNVERIFIED"
-	Counterexample map[string]string `json:"counterexample,omitempty"`
-	Detail         string            `json:"detail,omitempty"`
+	ID               string            `json:"id"`
+	Kind             string            `json:"kind"`
+	Op               string            `json:"op,omitempty"`
+	File             string            `json:"file"`
+	Line             int               `json:"line"`
+	Status           string            `json:"status"` // "PROVED", "COUNTEREXAMPLE", "UNVERIFIED"
+	Counterexample   map[string]string `json:"counterexample,omitempty"`
+	Detail           string            `json:"detail,omitempty"`
+	LeanVCFileSHA256 string            `json:"lean_vc_file_sha256,omitempty"`
+	LeanAxioms       []string          `json:"lean_axioms,omitempty"`
 }
 
 // FuncResult summarizes solver checking for one pure function.
@@ -81,6 +83,8 @@ type FuncResult struct {
 	SolverVersion string     `json:"solver_version,omitempty"`
 	SolverFlags   []string   `json:"solver_flags,omitempty"`
 	SolverSeed    *int       `json:"solver_seed,omitempty"`
+	LeanToolchain string     `json:"lean_toolchain,omitempty"`
+	LeanAxioms    []string   `json:"lean_axioms,omitempty"`
 }
 
 // CombineScripts concatenates multiple units into a single human-readable .smt2 document.

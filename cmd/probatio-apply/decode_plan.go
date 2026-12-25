@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"probatio-ire/runtime/rt"
 )
 
@@ -49,6 +50,8 @@ func decodePlan(root *rt.JsonNode) (*planDocument, error) {
 			hasPlan = true
 		case "witnesses":
 			doc.Witnesses, err = decodePlanWitnesses(f.Node)
+		case "proof_meta":
+			doc.ProofMeta, err = decodePlanProofMeta(f.Node)
 		default:
 			return nil, fmt.Errorf("unknown top-level plan field %q", f.Key)
 		}
@@ -455,6 +458,87 @@ func decodePlanWitnesses(n *rt.JsonNode) ([]rt.PlanWitness, error) {
 		out = append(out, w)
 	}
 	return out, nil
+}
+
+func decodePlanProofMeta(n *rt.JsonNode) (*rt.PlanProofMeta, error) {
+	if n.Kind != rt.JSONObject {
+		return nil, fmt.Errorf("proof_meta must be an object")
+	}
+	pm := &rt.PlanProofMeta{}
+	var hasVerifier, hasLogic, hasSHA, hasVCs, hasKernel bool
+	for _, f := range n.Fields {
+		var err error
+		switch f.Key {
+		case "verifier":
+			pm.Verifier, err = expectString(f.Node, "proof_meta.verifier")
+			if err == nil && pm.Verifier == "" {
+				err = fmt.Errorf("proof_meta.verifier must be non-empty")
+			}
+			hasVerifier = true
+		case "logic":
+			pm.Logic, err = expectString(f.Node, "proof_meta.logic")
+			if err == nil && pm.Logic == "" {
+				err = fmt.Errorf("proof_meta.logic must be non-empty")
+			}
+			hasLogic = true
+		case "proof_lock_sha256":
+			pm.ProofLockSHA256, err = expectString(f.Node, "proof_meta.proof_lock_sha256")
+			if err == nil && !isSHA256Hex(pm.ProofLockSHA256) {
+				err = fmt.Errorf("proof_meta.proof_lock_sha256 must be 64 lowercase hex chars")
+			}
+			hasSHA = true
+		case "lean_toolchain":
+			pm.LeanToolchain, err = expectString(f.Node, "proof_meta.lean_toolchain")
+			if err == nil && pm.LeanToolchain == "" {
+				err = fmt.Errorf("proof_meta.lean_toolchain must be non-empty when present")
+			}
+		case "axioms":
+			pm.Axioms, err = decodeStrings(f.Node, "proof_meta.axioms")
+			if err == nil {
+				for _, ax := range pm.Axioms {
+					if aerr := rt.ValidateProofAxiomCategory(ax, true); aerr != nil {
+						err = fmt.Errorf("proof_meta.axioms: %w", aerr)
+						break
+					}
+				}
+			}
+		case "verified_vcs":
+			v, e := expectInt(f.Node, "proof_meta.verified_vcs")
+			if e == nil && (v < 0 || v > int64(math.MaxInt)) {
+				e = fmt.Errorf("proof_meta.verified_vcs must be between 0 and %d", math.MaxInt)
+			}
+			err = e
+			pm.VerifiedVCs = int(v)
+			hasVCs = true
+		case "kernel_checked":
+			pm.KernelChecked, err = expectBool(f.Node, "proof_meta.kernel_checked")
+			hasKernel = true
+		case "signed":
+			pm.Signed, err = expectBool(f.Node, "proof_meta.signed")
+		case "key_id":
+			pm.KeyID, err = expectString(f.Node, "proof_meta.key_id")
+			if err == nil && pm.KeyID == "" {
+				err = fmt.Errorf("proof_meta.key_id must be non-empty when present")
+			}
+		default:
+			return nil, fmt.Errorf("unknown proof_meta field %q", f.Key)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !hasVerifier || !hasLogic || !hasSHA || !hasVCs || !hasKernel {
+		return nil, fmt.Errorf("proof_meta missing required field (need verifier, logic, proof_lock_sha256, verified_vcs, kernel_checked)")
+	}
+	if pm.Verifier == rt.LeanBVSolverName {
+		if pm.LeanToolchain == "" {
+			return nil, fmt.Errorf("proof_meta.lean_toolchain is required when verifier is %s", rt.LeanBVSolverName)
+		}
+		if pm.Logic != "QF_BV" {
+			return nil, fmt.Errorf("proof_meta.logic must be QF_BV when verifier is %s (got %q)", rt.LeanBVSolverName, pm.Logic)
+		}
+	}
+	return pm, nil
 }
 
 func decodeStringMap(n *rt.JsonNode, ctx string) (map[string]string, error) {

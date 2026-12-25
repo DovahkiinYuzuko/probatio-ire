@@ -55,7 +55,12 @@ func cmdCheck(args []string) int {
 		emitDiagnostics(ds, asJSON)
 		return 1
 	}
-	tagProofs := eng.CheckTagProofs(context.Background(), cp, solverBin)
+	tagSolver := solverBin
+	if smt.IsLeanBVSolver(tagSolver) {
+		// lean-bv-decide targets pure-function QF_BV VCs only; report tag proves as unverified.
+		tagSolver = ""
+	}
+	tagProofs := eng.CheckTagProofs(context.Background(), cp, tagSolver)
 	var proofDiags []diag.Diagnostic
 	var unverified []smt.TagProofResult
 	for _, tp := range tagProofs {

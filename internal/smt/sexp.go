@@ -188,20 +188,43 @@ func unescapeSMTString(raw string) (string, bool) {
 }
 
 func splitTopLevelSexps(listExpr string) []string {
+	elems, _ := splitTopLevelSexpsStrict(listExpr)
+	return elems
+}
+
+func splitTopLevelSexpsStrict(listExpr string) ([]string, error) {
 	s := strings.TrimSpace(listExpr)
 	if len(s) < 2 || s[0] != '(' || s[len(s)-1] != ')' {
-		return nil
+		return nil, io.ErrUnexpectedEOF
 	}
-	r := bufio.NewReader(strings.NewReader(s[1 : len(s)-1]))
+	// Verify the entire input is exactly one balanced list expression (no truncated inner
+	// sexps whose closing ')' is stolen by the outer slice, and no trailing tokens).
+	outer := bufio.NewReader(strings.NewReader(s))
+	whole, err := readSexp(outer)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := readSexp(outer); !errors.Is(err, io.EOF) {
+		return nil, errors.New("unexpected trailing token after list expression")
+	}
+	if len(whole) < 2 || whole[0] != '(' || whole[len(whole)-1] != ')' {
+		return nil, io.ErrUnexpectedEOF
+	}
+	r := bufio.NewReader(strings.NewReader(whole[1 : len(whole)-1]))
 	var elems []string
 	for {
 		el, err := readSexp(r)
 		if err != nil {
-			break
+			if errors.Is(err, io.EOF) {
+				// Confirm only trailing whitespace/comments remain.
+				if _, peekErr := r.Peek(1); errors.Is(peekErr, io.EOF) {
+					return elems, nil
+				}
+			}
+			return nil, err
 		}
 		elems = append(elems, el)
 	}
-	return elems
 }
 
 var valPairHexRe = regexp.MustCompile(`\(([A-Za-z0-9_]+)\s+#x([0-9a-fA-F]+)\)`)

@@ -1,0 +1,5 @@
+name = "probatio_formal"
+defaultTargets = ["Probatio"]
+
+[[lean_lib]]
+name = "Probatio"

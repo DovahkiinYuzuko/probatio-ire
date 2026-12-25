@@ -26,6 +26,7 @@ type planDocument struct {
 	HasReads       bool
 	Plan           []planOp
 	Witnesses      []rt.PlanWitness
+	ProofMeta      *rt.PlanProofMeta
 }
 
 type planFile struct {
@@ -92,9 +93,11 @@ type policyDoc struct {
 	RequiredTags          []string
 	FlowRequiredTags      map[string][]string
 	FlowConsumedTags      map[string][]string
-	Invariants            []rt.InvariantRule
-	HasSchemas            bool
-	Schemas               map[string]schemaRule
+	Invariants             []rt.InvariantRule
+	HasSchemas             bool
+	Schemas                map[string]schemaRule
+	RequireProofVerifier   string
+	RequireProofLockSHA256 string
 }
 
 type applyOptions struct {
@@ -126,6 +129,10 @@ type applyResult struct {
 	WitnessesUnsupported int      `json:"witnesses_unsupported,omitempty"`
 	InvariantsChecked    int      `json:"invariants_checked,omitempty"`
 	WitnessMermaidFile   string   `json:"witness_mermaid_file,omitempty"`
+	ProofVerifier        string   `json:"proof_verifier,omitempty"`
+	ProofLockSHA256      string   `json:"proof_lock_sha256,omitempty"`
+	ProofVCs             int      `json:"proof_vcs,omitempty"`
+	ProofKernelChecked   bool     `json:"proof_kernel_checked,omitempty"`
 	Error                string   `json:"error,omitempty"`
 }
 

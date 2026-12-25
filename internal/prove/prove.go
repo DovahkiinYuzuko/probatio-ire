@@ -150,12 +150,17 @@ func Run(ctx context.Context, target string, cp *checker.CheckedProgram, opts Op
 	runIntraproceduralBFS(cp, opts, &rep)
 
 	// 3b. Predicate-carrying proof tags (`tag Name(...) proves (<expr>)`)
-	if opts.Solver != "" && !smt.HasSolverPool(ctx, opts.Solver) {
+	if opts.Solver != "" && !smt.IsLeanBVSolver(opts.Solver) && !smt.HasSolverPool(ctx, opts.Solver) {
 		pool := smt.NewSolverPool(opts.Solver, 0)
 		defer pool.Close()
 		ctx = smt.WithSolverPool(ctx, pool)
 	}
-	rep.TagProofs = query.FromContext(ctx).CheckTagProofs(ctx, cp, opts.Solver)
+	tagSolver := opts.Solver
+	if smt.IsLeanBVSolver(tagSolver) {
+		// lean-bv-decide targets pure-function QF_BV VCs only; report tag proves as unverified.
+		tagSolver = ""
+	}
+	rep.TagProofs = query.FromContext(ctx).CheckTagProofs(ctx, cp, tagSolver)
 	for _, tp := range rep.TagProofs {
 		switch tp.Status {
 		case "COUNTEREXAMPLE":
@@ -280,13 +285,19 @@ func buildVerificationScope(rep Report) VerificationScope {
 		checked = append(checked, "tag proves predicates")
 	}
 	if rep.Solver != "" {
-		checked = append(checked, fmt.Sprintf("SMT pure-function VCs (%s)", rep.Solver))
+		if smt.IsLeanBVSolver(rep.Solver) {
+			checked = append(checked, fmt.Sprintf("QF_BV pure-function VCs (%s; no external SMT solver trust; Lean compiler/runtime in TCB via _native.bv_decide when used)", rep.Solver))
+		} else {
+			checked = append(checked, fmt.Sprintf("SMT pure-function VCs (%s)", rep.Solver))
+		}
 	}
 	notChecked := []string{
 		"whether each flow can succeed with Ok at runtime (model-check assumes declared produces on Ok)",
 	}
 	if rep.Solver == "" {
 		notChecked = append(notChecked, "external SMT solver checks (--solver not set)")
+	} else if smt.IsLeanBVSolver(rep.Solver) && len(rep.TagProofs) > 0 {
+		notChecked = append(notChecked, "tag proves predicates with lean-bv-decide (pure-function QF_BV only)")
 	}
 	return VerificationScope{
 		Checked:    checked,
@@ -409,6 +420,26 @@ func FormatText(rep Report) string {
 			}
 		}
 		fmt.Fprintf(&b, "  smt (%s): proved=%d counterexample=%d unverified=%d\n", rep.Solver, proved, ce, unv)
+		if smt.IsLeanBVSolver(rep.Solver) {
+			axSet := make(map[string]bool)
+			toolchain := ""
+			for _, r := range rep.SMT {
+				if r.LeanToolchain != "" && toolchain == "" {
+					toolchain = r.LeanToolchain
+				}
+				for _, ax := range r.LeanAxioms {
+					axSet[ax] = true
+				}
+			}
+			var axs []string
+			for k := range axSet {
+				axs = append(axs, k)
+			}
+			sort.Strings(axs)
+			if toolchain != "" || len(axs) > 0 {
+				fmt.Fprintf(&b, "  lean-bv-decide: toolchain=%s axioms=[%s]\n", toolchain, strings.Join(axs, ", "))
+			}
+		}
 	}
 	if rep.GoalPlan != nil {
 		gp := rep.GoalPlan

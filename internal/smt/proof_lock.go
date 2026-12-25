@@ -15,9 +15,20 @@ import (
 	"strings"
 )
 
+// LeanProofMeta records Lean 4 `bv_decide` verification provenance and axiom classes.
+type LeanProofMeta struct {
+	Toolchain           string   `json:"toolchain"`
+	Tactic              string   `json:"tactic"`
+	Axioms              []string `json:"axioms"`
+	PreludeSHA256       string   `json:"prelude_sha256,omitempty"`
+	CoreSoundnessSHA256 string   `json:"core_soundness_sha256,omitempty"`
+	TCBNote             string   `json:"tcb_note,omitempty"`
+}
+
 // ProofLock records SHA-256 digests of SMT-LIB2 QF_BV verification conditions
-// discharged by an external solver so `emit-go` and `build` can safely omit
-// redundant runtime arithmetic overflow/division traps only when VCs match verbatim.
+// discharged by an external solver or Lean 4 `bv_decide` so `emit-go` and `build`
+// can safely omit redundant runtime arithmetic overflow/division traps only when
+// VCs match verbatim.
 type ProofLock struct {
 	Version       int              `json:"version"`
 	Logic         string           `json:"logic"`
@@ -25,6 +36,7 @@ type ProofLock struct {
 	SolverVersion string           `json:"solver_version,omitempty"`
 	SolverFlags   []string         `json:"solver_flags,omitempty"`
 	SolverSeed    *int             `json:"solver_seed,omitempty"`
+	LeanProof     *LeanProofMeta   `json:"lean_proof,omitempty"`
 	Entries       []ProofLockEntry `json:"entries"`
 	KeyID         string           `json:"key_id,omitempty"`
 	Signature     string           `json:"signature,omitempty"`
@@ -57,6 +69,21 @@ func proofLockTranscript(pl ProofLock) []byte {
 	} else {
 		write("solver_seed", "<none>")
 	}
+	if pl.LeanProof != nil {
+		write("lean_toolchain", pl.LeanProof.Toolchain)
+		write("lean_tactic", pl.LeanProof.Tactic)
+		axs := append([]string(nil), pl.LeanProof.Axioms...)
+		sort.Strings(axs)
+		write("lean_axioms_len", strconv.Itoa(len(axs)))
+		for _, ax := range axs {
+			write("lean_axiom", ax)
+		}
+		if pl.LeanProof.PreludeSHA256 != "" {
+			write("lean_prelude_sha256", pl.LeanProof.PreludeSHA256)
+		}
+		write("lean_core_soundness_sha256", pl.LeanProof.CoreSoundnessSHA256)
+		write("lean_tcb_note", pl.LeanProof.TCBNote)
+	}
 	entries := append([]ProofLockEntry(nil), pl.Entries...)
 	sort.Slice(entries, func(i, j int) bool {
 		return lessProofLockEntry(entries[i], entries[j])
@@ -72,6 +99,9 @@ func proofLockTranscript(pl ProofLock) []byte {
 		write("col", strconv.Itoa(e.Col))
 		write("status", e.Status)
 		write("vc_sha256", e.VCSHA256)
+		if e.LeanVCFileSHA256 != "" {
+			write("lean_vc_file_sha256", e.LeanVCFileSHA256)
+		}
 	}
 	return buf.Bytes()
 }
@@ -121,15 +151,16 @@ func VerifyProofLockSignature(pl *ProofLock, pub ed25519.PublicKey) error {
 
 // ProofLockEntry pins one solver-proved SMT verification condition.
 type ProofLockEntry struct {
-	Func     string `json:"func"`
-	VCID     string `json:"vc_id"`
-	Kind     string `json:"kind"`
-	Op       string `json:"op"`
-	File     string `json:"file"`
-	Line     int    `json:"line"`
-	Col      int    `json:"col"`
-	Status   string `json:"status"`
-	VCSHA256 string `json:"vc_sha256"`
+	Func             string `json:"func"`
+	VCID             string `json:"vc_id"`
+	Kind             string `json:"kind"`
+	Op               string `json:"op"`
+	File             string `json:"file"`
+	Line             int    `json:"line"`
+	Col              int    `json:"col"`
+	Status           string `json:"status"`
+	VCSHA256         string `json:"vc_sha256"`
+	LeanVCFileSHA256 string `json:"lean_vc_file_sha256,omitempty"`
 }
 
 // FormatProofLockJSON encodes a ProofLock deterministically as formatted JSON.
@@ -155,6 +186,12 @@ func LoadProofLock(path string) (*ProofLock, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read proof lock %q: %w", path, err)
 	}
+	return LoadProofLockBytes(path, raw)
+}
+
+// LoadProofLockBytes strictly parses and validates raw proof.lock.json bytes
+// without re-reading the filesystem (avoiding TOCTOU when callers also hash raw).
+func LoadProofLockBytes(path string, raw []byte) (*ProofLock, error) {
 	root, err := rt.ParseStrictJSON(raw)
 	if err != nil {
 		return nil, fmt.Errorf("parse proof lock %q: %w", path, err)
@@ -169,6 +206,7 @@ func LoadProofLock(path string) (*ProofLock, error) {
 		"solver_version": true,
 		"solver_flags":   true,
 		"solver_seed":    true,
+		"lean_proof":     true,
 		"entries":        true,
 		"key_id":         true,
 		"signature":      true,
@@ -239,6 +277,20 @@ func LoadProofLock(path string) (*ProofLock, error) {
 		s := int(n)
 		solverSeed = &s
 	}
+	var leanProof *LeanProofMeta
+	if idx, has := root.Index["lean_proof"]; has {
+		lp, err := parseLeanProofMeta(path, root.Fields[idx].Node)
+		if err != nil {
+			return nil, err
+		}
+		leanProof = lp
+	}
+	if IsLeanBVSolver(solver) && leanProof == nil {
+		return nil, fmt.Errorf("proof lock %q: solver %q requires lean_proof metadata", path, solver)
+	}
+	if !IsLeanBVSolver(solver) && leanProof != nil {
+		return nil, fmt.Errorf("proof lock %q: lean_proof metadata is only valid for %s", path, LeanBVSolverName)
+	}
 	var keyID, signature string
 	_, hasKeyID := root.Index["key_id"]
 	_, hasSig := root.Index["signature"]
@@ -270,6 +322,7 @@ func LoadProofLock(path string) (*ProofLock, error) {
 	allowedEntry := map[string]bool{
 		"func": true, "vc_id": true, "kind": true, "op": true,
 		"file": true, "line": true, "col": true, "status": true, "vc_sha256": true,
+		"lean_vc_file_sha256": true,
 	}
 	seenID := make(map[string]bool, len(enNode.Elems))
 	entries := make([]ProofLockEntry, 0, len(enNode.Elems))
@@ -325,21 +378,38 @@ func LoadProofLock(path string) (*ProofLock, error) {
 		if !isLowerSHA256Hex(digest) {
 			return nil, fmt.Errorf("proof lock %q: %s.vc_sha256 is not a valid 64-char lowercase hex SHA-256", path, ctx)
 		}
+		var leanVCFileSHA string
+		if _, has := el.Index["lean_vc_file_sha256"]; has {
+			leanVCFileSHA, err = plExpectString(el, "lean_vc_file_sha256", ctx)
+			if err != nil {
+				return nil, err
+			}
+			if !isLowerSHA256Hex(leanVCFileSHA) {
+				return nil, fmt.Errorf("proof lock %q: %s.lean_vc_file_sha256 is not a valid 64-char lowercase hex SHA-256", path, ctx)
+			}
+		}
+		if IsLeanBVSolver(solver) && leanVCFileSHA == "" {
+			return nil, fmt.Errorf("proof lock %q: %s missing required lean_vc_file_sha256 for %s", path, ctx, solver)
+		}
+		if !IsLeanBVSolver(solver) && leanVCFileSHA != "" {
+			return nil, fmt.Errorf("proof lock %q: %s lean_vc_file_sha256 is only valid for %s", path, ctx, LeanBVSolverName)
+		}
 		dupKey := fn + "\x00" + vcID
 		if seenID[dupKey] {
 			return nil, fmt.Errorf("proof lock %q: duplicate entry for %s/%s", path, fn, vcID)
 		}
 		seenID[dupKey] = true
 		entries = append(entries, ProofLockEntry{
-			Func:     fn,
-			VCID:     vcID,
-			Kind:     kind,
-			Op:       op,
-			File:     file,
-			Line:     int(line),
-			Col:      int(col),
-			Status:   status,
-			VCSHA256: digest,
+			Func:             fn,
+			VCID:             vcID,
+			Kind:             kind,
+			Op:               op,
+			File:             file,
+			Line:             int(line),
+			Col:              int(col),
+			Status:           status,
+			VCSHA256:         digest,
+			LeanVCFileSHA256: leanVCFileSHA,
 		})
 	}
 	return &ProofLock{
@@ -349,9 +419,84 @@ func LoadProofLock(path string) (*ProofLock, error) {
 		SolverVersion: solverVer,
 		SolverFlags:   solverFlags,
 		SolverSeed:    solverSeed,
+		LeanProof:     leanProof,
 		Entries:       entries,
 		KeyID:         keyID,
 		Signature:     signature,
+	}, nil
+}
+
+func parseLeanProofMeta(path string, n *rt.JsonNode) (*LeanProofMeta, error) {
+	if n.Kind != rt.JSONObject {
+		return nil, fmt.Errorf("proof lock %q: root.lean_proof: expected object", path)
+	}
+	allowed := map[string]bool{
+		"toolchain":             true,
+		"tactic":                true,
+		"axioms":                true,
+		"prelude_sha256":        true,
+		"core_soundness_sha256": true,
+		"tcb_note":              true,
+	}
+	for _, f := range n.Fields {
+		if !allowed[f.Key] {
+			return nil, fmt.Errorf("proof lock %q: root.lean_proof: unknown field %q", path, f.Key)
+		}
+	}
+	tc, err := plExpectString(n, "toolchain", "root.lean_proof")
+	if err != nil || strings.TrimSpace(tc) == "" {
+		return nil, fmt.Errorf("proof lock %q: root.lean_proof.toolchain must be a non-empty string", path)
+	}
+	tactic, err := plExpectString(n, "tactic", "root.lean_proof")
+	if err != nil || tactic != "bv_decide" {
+		return nil, fmt.Errorf("proof lock %q: root.lean_proof.tactic must be \"bv_decide\"", path)
+	}
+	axIdx, ok := n.Index["axioms"]
+	if !ok {
+		return nil, fmt.Errorf("proof lock %q: root.lean_proof missing required field \"axioms\"", path)
+	}
+	axNode := n.Fields[axIdx].Node
+	if axNode.Kind != rt.JSONArray {
+		return nil, fmt.Errorf("proof lock %q: root.lean_proof.axioms: expected array", path)
+	}
+	axs := make([]string, 0, len(axNode.Elems))
+	for i, el := range axNode.Elems {
+		if el.Kind != rt.JSONString {
+			return nil, fmt.Errorf("proof lock %q: root.lean_proof.axioms[%d]: expected string", path, i)
+		}
+		axs = append(axs, el.Str)
+	}
+	if err := ValidateLeanAxiomCategoryList(axs, true); err != nil {
+		return nil, fmt.Errorf("proof lock %q: root.lean_proof.axioms: %w", path, err)
+	}
+	preludeSHA, err := plExpectString(n, "prelude_sha256", "root.lean_proof")
+	if err != nil {
+		return nil, err
+	}
+	if !isLowerSHA256Hex(preludeSHA) {
+		return nil, fmt.Errorf("proof lock %q: root.lean_proof.prelude_sha256 must be 64 lowercase hex chars", path)
+	}
+	coreSHA, err := plExpectString(n, "core_soundness_sha256", "root.lean_proof")
+	if err != nil {
+		return nil, err
+	}
+	if !isLowerSHA256Hex(coreSHA) {
+		return nil, fmt.Errorf("proof lock %q: root.lean_proof.core_soundness_sha256 must be 64 lowercase hex chars", path)
+	}
+	var tcbNote string
+	if _, has := n.Index["tcb_note"]; has {
+		tcbNote, err = plExpectString(n, "tcb_note", "root.lean_proof")
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &LeanProofMeta{
+		Toolchain:           tc,
+		Tactic:              tactic,
+		Axioms:              axs,
+		PreludeSHA256:       preludeSHA,
+		CoreSoundnessSHA256: coreSHA,
+		TCBNote:             tcbNote,
 	}, nil
 }
 

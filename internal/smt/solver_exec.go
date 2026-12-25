@@ -514,6 +514,9 @@ func (s *incrementalSession) queryModelStep(qctx context.Context, extraAssert, g
 // Known incremental solvers reuse a single persistent process across VCs in u and
 // cleanly kill and restart on timeout, crash, or protocol error.
 func CheckUnit(ctx context.Context, solverBin string, u *FuncUnit) FuncResult {
+	if IsLeanBVSolver(solverBin) {
+		return CheckUnitLeanBV(ctx, u)
+	}
 	ver, flags, seed := resolveSolverMetadata(solverBin)
 	res := FuncResult{
 		Name:          u.Name,
@@ -547,7 +550,10 @@ func CheckUnits(ctx context.Context, solverBin string, units []*FuncUnit) []Func
 	if len(units) == 0 {
 		return []FuncResult{}
 	}
-	_, _, _ = resolveSolverMetadata(solverBin)
+	isLean := IsLeanBVSolver(solverBin)
+	if !isLean {
+		_, _, _ = resolveSolverMetadata(solverBin)
+	}
 	results := make([]FuncResult, len(units))
 	workers := runtime.GOMAXPROCS(0)
 	if workers < 1 {
@@ -556,7 +562,11 @@ func CheckUnits(ctx context.Context, solverBin string, units []*FuncUnit) []Func
 	if len(units) < workers {
 		workers = len(units)
 	}
-	if len(units) > 1 && !HasSolverPool(ctx, solverBin) {
+	if isLean && workers > 4 {
+		// Cap concurrent Lean/CaDiCaL compilations to keep memory bounded.
+		workers = 4
+	}
+	if !isLean && len(units) > 1 && !HasSolverPool(ctx, solverBin) {
 		pool := NewSolverPool(solverBin, workers)
 		defer pool.Close()
 		ctx = WithSolverPool(ctx, pool)

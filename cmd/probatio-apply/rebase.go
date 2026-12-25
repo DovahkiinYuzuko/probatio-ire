@@ -170,6 +170,32 @@ func extractPlanReadRefs(doc *planDocument, fileBySchema map[string]string) ([]r
 	return out, nil
 }
 
+func validatePlanProofMetaAgainstPolicy(planLabel string, doc *planDocument, pol *policyDoc) error {
+	if pol == nil {
+		return nil
+	}
+	if pol.RequireProofVerifier != "" {
+		if doc.ProofMeta == nil {
+			return fmt.Errorf("%s: policy requires proof_meta verifier %q, but plan omits proof_meta", planLabel, pol.RequireProofVerifier)
+		}
+		if doc.ProofMeta.Verifier != pol.RequireProofVerifier {
+			return fmt.Errorf("%s: policy proof verifier mismatch: plan=%q policy=%q", planLabel, doc.ProofMeta.Verifier, pol.RequireProofVerifier)
+		}
+	}
+	if pol.RequireProofLockSHA256 != "" {
+		if doc.ProofMeta == nil {
+			return fmt.Errorf("%s: policy requires proof_lock_sha256 (%s), but plan omits proof_meta", planLabel, pol.RequireProofLockSHA256)
+		}
+		if doc.ProofMeta.ProofLockSHA256 != pol.RequireProofLockSHA256 {
+			return fmt.Errorf("%s: policy proof_lock_sha256 mismatch: plan=%s policy=%s", planLabel, doc.ProofMeta.ProofLockSHA256, pol.RequireProofLockSHA256)
+		}
+	}
+	if (pol.RequireProofVerifier != "" || pol.RequireProofLockSHA256 != "") && doc.ProofMeta != nil && doc.ProofMeta.Verifier == rt.LeanBVSolverName && !doc.ProofMeta.KernelChecked {
+		return fmt.Errorf("%s: policy requires kernel_checked=true for %s proof_meta", planLabel, rt.LeanBVSolverName)
+	}
+	return nil
+}
+
 func validatePlanMetadataAgainstPolicy(planLabel string, doc *planDocument, pol *policyDoc, allowEmptySchemaOps bool) (map[string]planFile, error) {
 	if pol != nil && pol.ManifestSHA256 != "" {
 		if doc.ManifestSHA256 == "" {
@@ -178,6 +204,9 @@ func validatePlanMetadataAgainstPolicy(planLabel string, doc *planDocument, pol 
 		if doc.ManifestSHA256 != pol.ManifestSHA256 {
 			return nil, fmt.Errorf("%s: policy manifest_sha256 mismatch: plan=%s policy=%s", planLabel, doc.ManifestSHA256, pol.ManifestSHA256)
 		}
+	}
+	if err := validatePlanProofMetaAgainstPolicy(planLabel, doc, pol); err != nil {
+		return nil, err
 	}
 	filesBySchema := make(map[string]planFile, len(doc.Files))
 	for _, pf := range doc.Files {
@@ -1456,15 +1485,60 @@ func applyRebasePlansWithOptions(planPaths []string, opts applyOptions) (applyRe
 		revOps = append(revOps, priorRollbackOps...)
 
 		rbManifestSHA := commonManifestSHA(priorLoaded, plans)
-		if err := writeRollbackPlanWithBaseInRoot(rollbackTarget, rbManifestSHA, postFiles, baseFiles, postSchemas, revOps); err != nil {
+		rbProofMeta := commonProofMeta(priorLoaded, plans)
+		if err := writeRollbackPlanWithBaseAndProofInRoot(rollbackTarget, rbManifestSHA, postFiles, baseFiles, postSchemas, revOps, rbProofMeta); err != nil {
 			res.OK = false
 			return res, fmt.Errorf("applied target files, but failed writing unified rollback plan %s: %w", opts.RollbackOut, err)
 		}
 		res.RollbackFile = opts.RollbackOut
 	}
+	if pm := commonProofMeta(priorLoaded, plans); pm != nil {
+		res.ProofVerifier = pm.Verifier
+		res.ProofLockSHA256 = pm.ProofLockSHA256
+		res.ProofVCs = pm.VerifiedVCs
+		res.ProofKernelChecked = pm.KernelChecked
+	}
 
 	res.OK = true
 	return res, nil
+}
+
+func commonProofMeta(prior *loadedPlan, plans []*loadedPlan) *rt.PlanProofMeta {
+	var want *rt.PlanProofMeta
+	same := func(a, b *rt.PlanProofMeta) bool {
+		return a.Verifier == b.Verifier &&
+			a.Logic == b.Logic &&
+			a.ProofLockSHA256 == b.ProofLockSHA256 &&
+			a.LeanToolchain == b.LeanToolchain &&
+			a.VerifiedVCs == b.VerifiedVCs &&
+			a.KernelChecked == b.KernelChecked &&
+			a.Signed == b.Signed &&
+			a.KeyID == b.KeyID &&
+			sortedStringsEqual(a.Axioms, b.Axioms)
+	}
+	check := func(pm *rt.PlanProofMeta) bool {
+		if pm == nil {
+			return true
+		}
+		if want == nil {
+			cp := *pm
+			if len(pm.Axioms) > 0 {
+				cp.Axioms = append([]string(nil), pm.Axioms...)
+			}
+			want = &cp
+			return true
+		}
+		return same(want, pm)
+	}
+	if prior != nil && !check(prior.doc.ProofMeta) {
+		return nil
+	}
+	for _, lp := range plans {
+		if !check(lp.doc.ProofMeta) {
+			return nil
+		}
+	}
+	return want
 }
 
 func commonManifestSHA(prior *loadedPlan, plans []*loadedPlan) string {

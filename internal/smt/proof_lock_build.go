@@ -68,13 +68,23 @@ func BuildProofLockFromResults(solver string, units []*FuncUnit, results []FuncR
 // strictly PROVED verification condition from already-executed solver results, returning
 // an error if non-empty SolverVersion, SolverFlags, or SolverSeed values disagree.
 func BuildProofLockFromResultsStrict(solver string, units []*FuncUnit, results []FuncResult) (ProofLock, error) {
-	resByFn := make(map[string]map[string]string, len(results))
+	isLean := IsLeanBVSolver(solver)
+	resByFn := make(map[string]map[string]VCResult, len(results))
+	leanAxSet := make(map[string]bool)
+	var leanToolchain string
 	for _, fr := range results {
-		vm := make(map[string]string, len(fr.Results))
+		vm := make(map[string]VCResult, len(fr.Results))
 		for _, vr := range fr.Results {
-			vm[vr.ID] = vr.Status
+			vm[vr.ID] = vr
 		}
 		resByFn[fr.Name] = vm
+		if isLean && fr.LeanToolchain != "" {
+			if leanToolchain == "" {
+				leanToolchain = fr.LeanToolchain
+			} else if leanToolchain != fr.LeanToolchain {
+				return ProofLock{}, fmt.Errorf("conflicting lean toolchains across unit results: %q vs %q", leanToolchain, fr.LeanToolchain)
+			}
+		}
 	}
 	entries := []ProofLockEntry{}
 	for _, u := range units {
@@ -86,19 +96,34 @@ func BuildProofLockFromResultsStrict(solver string, units []*FuncUnit, results [
 			continue
 		}
 		for _, vc := range u.VCs {
-			if vm[vc.ID] != "PROVED" {
+			vr, ok := vm[vc.ID]
+			if !ok || vr.Status != "PROVED" {
 				continue
 			}
+			var leanVCFileSHA string
+			if isLean {
+				if !isLowerSHA256Hex(vr.LeanVCFileSHA256) {
+					return ProofLock{}, fmt.Errorf("lean-bv-decide result %s/%s missing valid lean_vc_file_sha256", u.Name, vc.ID)
+				}
+				if err := ValidateLeanAxiomCategoryList(vr.LeanAxioms, true); err != nil {
+					return ProofLock{}, fmt.Errorf("lean-bv-decide result %s/%s invalid axioms: %w", u.Name, vc.ID, err)
+				}
+				leanVCFileSHA = vr.LeanVCFileSHA256
+				for _, ax := range vr.LeanAxioms {
+					leanAxSet[ax] = true
+				}
+			}
 			entries = append(entries, ProofLockEntry{
-				Func:     u.Name,
-				VCID:     vc.ID,
-				Kind:     vc.Kind,
-				Op:       vc.Op,
-				File:     vc.File,
-				Line:     vc.Line,
-				Col:      vc.Col,
-				Status:   "PROVED",
-				VCSHA256: VCExprHash(u.Name, u, vc),
+				Func:             u.Name,
+				VCID:             vc.ID,
+				Kind:             vc.Kind,
+				Op:               vc.Op,
+				File:             vc.File,
+				Line:             vc.Line,
+				Col:              vc.Col,
+				Status:           "PROVED",
+				VCSHA256:         VCExprHash(u.Name, u, vc),
+				LeanVCFileSHA256: leanVCFileSHA,
 			})
 		}
 	}
@@ -131,7 +156,7 @@ func BuildProofLockFromResultsStrict(solver string, units []*FuncUnit, results [
 			}
 		}
 	}
-	if solver != "" && (solverVer == "" || len(solverFlags) == 0 || solverSeed == nil) {
+	if !isLean && solver != "" && (solverVer == "" || len(solverFlags) == 0 || solverSeed == nil) {
 		ver, flags, seed := resolveSolverMetadata(solver)
 		if solverVer == "" {
 			solverVer = ver
@@ -143,13 +168,45 @@ func BuildProofLockFromResultsStrict(solver string, units []*FuncUnit, results [
 			solverSeed = seed
 		}
 	}
-	if trimmed := strings.TrimSpace(solver); trimmed != "" {
+	if isLean {
+		solver = LeanBVSolverName
+	} else if trimmed := strings.TrimSpace(solver); trimmed != "" {
 		solver = path.Base(strings.ReplaceAll(trimmed, "\\", "/"))
 	} else {
 		solver = ""
 	}
 	if len(entries) == 0 {
 		return ProofLock{}, fmt.Errorf("cannot build empty proof lock: no PROVED verification conditions")
+	}
+	var leanMeta *LeanProofMeta
+	if isLean {
+		if strings.TrimSpace(leanToolchain) == "" {
+			return ProofLock{}, fmt.Errorf("lean-bv-decide proof lock requires toolchain metadata")
+		}
+		axs := make([]string, 0, len(leanAxSet))
+		for k := range leanAxSet {
+			axs = append(axs, k)
+		}
+		sort.Strings(axs)
+		pdir, perr := FindLeanProjectDir()
+		if perr != nil {
+			return ProofLock{}, fmt.Errorf("lean-bv-decide proof lock requires formal/lean: %w", perr)
+		}
+		tc, preludeSHA, coreSHA, derr := LeanSupportDigests(pdir)
+		if derr != nil {
+			return ProofLock{}, fmt.Errorf("lean-bv-decide proof lock support digests: %w", derr)
+		}
+		if tc != leanToolchain {
+			return ProofLock{}, fmt.Errorf("lean-bv-decide toolchain mismatch: results=%q project=%q", leanToolchain, tc)
+		}
+		leanMeta = &LeanProofMeta{
+			Toolchain:           leanToolchain,
+			Tactic:              "bv_decide",
+			Axioms:              axs,
+			PreludeSHA256:       preludeSHA,
+			CoreSoundnessSHA256: coreSHA,
+			TCBNote:             LeanBVTCBNote,
+		}
 	}
 	return ProofLock{
 		Version:       1,
@@ -158,6 +215,7 @@ func BuildProofLockFromResultsStrict(solver string, units []*FuncUnit, results [
 		SolverVersion: solverVer,
 		SolverFlags:   solverFlags,
 		SolverSeed:    solverSeed,
+		LeanProof:     leanMeta,
 		Entries:       entries,
 	}, nil
 }

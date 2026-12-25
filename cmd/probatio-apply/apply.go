@@ -110,6 +110,15 @@ func applyPlanWithOptions(planPath string, opts applyOptions) (applyResult, erro
 			return res, fmt.Errorf("policy manifest_sha256 mismatch: plan=%s policy=%s", doc.ManifestSHA256, pol.ManifestSHA256)
 		}
 	}
+	if err := validatePlanProofMetaAgainstPolicy(planPath, doc, pol); err != nil {
+		return res, err
+	}
+	if doc.ProofMeta != nil {
+		res.ProofVerifier = doc.ProofMeta.Verifier
+		res.ProofLockSHA256 = doc.ProofMeta.ProofLockSHA256
+		res.ProofVCs = doc.ProofMeta.VerifiedVCs
+		res.ProofKernelChecked = doc.ProofMeta.KernelChecked
+	}
 	wantReplaySHA := opts.ReplaySHA256
 	if pol != nil && pol.BinarySHA256 != "" {
 		if opts.ReplayBin == "" {
@@ -781,7 +790,7 @@ func applyPlanWithOptions(planPath string, opts applyOptions) (applyResult, erro
 		for i := range inverseForward {
 			revOps[i] = inverseForward[len(inverseForward)-1-i]
 		}
-		if err := writeRollbackPlanWithBaseInRoot(rollbackTarget, doc.ManifestSHA256, postFiles, preFiles, postSchemas, revOps); err != nil {
+		if err := writeRollbackPlanWithBaseAndProofInRoot(rollbackTarget, doc.ManifestSHA256, postFiles, preFiles, postSchemas, revOps, doc.ProofMeta); err != nil {
 			res.OK = false
 			return res, fmt.Errorf("applied target files, but failed writing rollback plan %s: %w", opts.RollbackOut, err)
 		}
@@ -997,6 +1006,10 @@ func encodeRollbackPlan(manifestSHA string, files []rt.PlanFileSpec, schemas map
 }
 
 func encodeRollbackPlanWithBase(manifestSHA string, files, baseFiles []rt.PlanFileSpec, schemas map[string]rt.SchemaRule, ops []rt.PlanOp) ([]byte, error) {
+	return encodeRollbackPlanWithBaseAndProof(manifestSHA, files, baseFiles, schemas, ops, nil)
+}
+
+func encodeRollbackPlanWithBaseAndProof(manifestSHA string, files, baseFiles []rt.PlanFileSpec, schemas map[string]rt.SchemaRule, ops []rt.PlanOp, proofMeta *rt.PlanProofMeta) ([]byte, error) {
 	if files == nil {
 		files = []rt.PlanFileSpec{}
 	}
@@ -1015,6 +1028,7 @@ func encodeRollbackPlanWithBase(manifestSHA string, files, baseFiles []rt.PlanFi
 		Schemas:        schemas,
 		Reads:          []rt.PlanRead{},
 		Plan:           ops,
+		ProofMeta:      proofMeta,
 	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -1031,7 +1045,11 @@ func writeRollbackPlanInRoot(target *preparedOutput, manifestSHA string, files [
 }
 
 func writeRollbackPlanWithBaseInRoot(target *preparedOutput, manifestSHA string, files, baseFiles []rt.PlanFileSpec, schemas map[string]rt.SchemaRule, ops []rt.PlanOp) error {
-	data, err := encodeRollbackPlanWithBase(manifestSHA, files, baseFiles, schemas, ops)
+	return writeRollbackPlanWithBaseAndProofInRoot(target, manifestSHA, files, baseFiles, schemas, ops, nil)
+}
+
+func writeRollbackPlanWithBaseAndProofInRoot(target *preparedOutput, manifestSHA string, files, baseFiles []rt.PlanFileSpec, schemas map[string]rt.SchemaRule, ops []rt.PlanOp, proofMeta *rt.PlanProofMeta) error {
+	data, err := encodeRollbackPlanWithBaseAndProof(manifestSHA, files, baseFiles, schemas, ops, proofMeta)
 	if err != nil {
 		return err
 	}

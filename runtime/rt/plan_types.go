@@ -94,6 +94,40 @@ type PlanRead struct {
 	Missing bool   `json:"missing,omitempty"`
 }
 
+// LeanBVSolverName is the canonical verifier identifier for Lean 4 `bv_decide`.
+const LeanBVSolverName = "lean-bv-decide"
+
+// ValidateProofAxiomCategory checks one normalized axiom category stored in
+// proof.lock.json or plan.json proof_meta.
+func ValidateProofAxiomCategory(cat string, allowNativeBVDecide bool) error {
+	switch cat {
+	case "propext", "Classical.choice", "Quot.sound":
+		return nil
+	case "_native.bv_decide":
+		if !allowNativeBVDecide {
+			return fmt.Errorf("disallowed axiom category %q", cat)
+		}
+		return nil
+	case "sorryAx", "Lean.ofReduceBool", "Lean.trustCompiler":
+		return fmt.Errorf("forbidden axiom category %q", cat)
+	default:
+		return fmt.Errorf("unknown or disallowed axiom category %q", cat)
+	}
+}
+
+// PlanProofMeta attaches proof.lock.json verification provenance to a dry-run plan.
+type PlanProofMeta struct {
+	Verifier        string   `json:"verifier"`
+	Logic           string   `json:"logic"`
+	ProofLockSHA256 string   `json:"proof_lock_sha256"`
+	LeanToolchain   string   `json:"lean_toolchain,omitempty"`
+	Axioms          []string `json:"axioms,omitempty"`
+	VerifiedVCs     int      `json:"verified_vcs"`
+	KernelChecked   bool     `json:"kernel_checked"`
+	Signed          bool     `json:"signed,omitempty"`
+	KeyID           string   `json:"key_id,omitempty"`
+}
+
 // PlanDoc is the serialized root schema of a Probatio Ire dry-run plan.
 type PlanDoc struct {
 	DryRun         bool                  `json:"dry_run"`
@@ -106,6 +140,7 @@ type PlanDoc struct {
 	Reads          []PlanRead            `json:"reads"`
 	Plan           []PlanOp              `json:"plan"`
 	Witnesses      []PlanWitness         `json:"witnesses,omitempty"`
+	ProofMeta      *PlanProofMeta        `json:"proof_meta,omitempty"`
 }
 
 // SchemaSpec registers one schema file and its strict compiled validator.
