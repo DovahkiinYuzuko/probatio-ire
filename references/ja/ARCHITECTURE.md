@@ -80,6 +80,7 @@ flowchart TD
 ## 数値安全・証明ロック・契約改ざん防止
 
 - **区間解析と差分制約**: 任意精度 `math/big.Int` 閉区間解析と 2 変数差分制約（$x - y \le c$）で符号付き `int64` オーバーフローとゼロ除算の安全性を検査します。未証明の算術には `rt.SafeAdd` / `SafeSub` / `SafeMul` / `SafeNeg` / `SafeDiv` / `SafeMod` が残ります。
+- **Lean 4 形式証明基盤と Proof-Carrying Arithmetic（任意・ソースビルド前提）**: [`formal/lean/`](../../formal/lean) に数値区間・DBM・`QF_BV` の健全性定理を収めた `ProbatioCore`（標準 3 公理 `propext` / `Classical.choice` / `Quot.sound` のみ）と独立カーネル `probatio-lean-kernel` を備えています。Go 実装とは差分ランダムテスト（DRT）で突き合わせ、`emit-go --arith-cert-out` で出力した算術証明書を `probatio-verify --arith-cert --lean-kernel` から独立検算できます。`prove --solver lean_bv` による `QF_BV` の `bv_decide` 検算にも対応します。
 - **Ed25519 署名付き `proof.lock.json`**: `prove --solver <bin> --proof-lock-out proof.lock.json` に `--proof-lock-sign-key <priv.json>` を併用すると、意味ハッシュ付きの証明ロックに Ed25519 署名を付与できます（`internal/smt/proof_lock.go`）。`emit-go` / `build` / `run` / `plan` 側で `--proof-lock` と `--proof-lock-pub <pub.json>` を渡すと、署名と意味ハッシュの一致を確認したうえで検証済みチェックを安全に省略できます。
 - **AI 仕様改ざん防止と統合診断**: 契約の抜け穴や儀式化タグを検査する契約ミューテーション検査（`internal/prove/audit_mutation.go`）と、旧マニフェスト／旧ポリシーに対する単調非緩和ロック（`manifest.CheckMonotonicLock` / `diff --fail-on-relax` / `probatio-apply --baseline-policy`）を備えます。`diagnose`（`internal/diagnose`）は `check`・`prove`・`audit-gaps`・`manifest diff` を 1 パスに統合し、修正ヒント種別を返します。
 
@@ -106,6 +107,7 @@ flowchart TD
 | コンパイラ・解析コア | `internal/prove`, `internal/smt`, `internal/witness` | BFS モデル検査・合成・ギャップ/ミューテーション監査、`QF_BV`・`SolverPool`・`proof.lock.json`、分離チケット |
 | コンパイラ・解析コア | `internal/purity`, `puritycore` | 純粋性スキャナの薄いラッパー層と独立共有 TCB エンジン |
 | ランタイム・標準ライブラリ | `runtime`, `runtime/rt`, `stdlib` | 埋め込み対象ランタイム（厳格 JSON パーサ、4 形式レンズ、トランザクション、`rebase`、witness 評価）と `std/*` 8 モジュール |
+| 形式証明基盤（任意） | `formal/lean/` | Lean 4 形式証明 `ProbatioCore`（数値区間・DBM・`QF_BV`）と独立算術証明書チェッカー `probatio-lean-kernel` |
 | サンプル・補助ツール | `examples/`, `sample/`, `tools/oracle`, `tools/pyz3shim` | 同梱サンプル 5 種と出力スナップショット、Python 独立 Z3 オラクル検証スイート、開発・CI 向け Z3 互換ラッパー |
 | ドキュメント | `references/ja/`, `references/en/`, `docs/` | 配布同梱の利用者向けリファレンス（日英）と、リポジトリ開発者向けガイド（`DEVELOPMENT*.md`） |
 

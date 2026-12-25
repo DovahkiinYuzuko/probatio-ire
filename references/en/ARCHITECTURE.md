@@ -80,6 +80,7 @@ The two standalone binaries import zero `probatio-ire/internal/*` packages:
 ## Arithmetic Safety, Proof Locks, and Anti-Tampering
 
 - **Interval analysis and difference constraints**: Arbitrary-precision `math/big.Int` interval analysis combined with two-variable difference constraints ($x - y \le c$) proves signed `int64` overflow and division-by-zero safety. Unproved operations retain `rt.SafeAdd` / `SafeSub` / `SafeMul` / `SafeNeg` / `SafeDiv` / `SafeMod`.
+- **Lean 4 formal proof foundation and Proof-Carrying Arithmetic (optional, source build)**: [`formal/lean/`](../../formal/lean) provides the pure-kernel soundness target `ProbatioCore` (confined to the standard 3 axioms `propext`, `Classical.choice`, and `Quot.sound`) for interval arithmetic, DBM, and `QF_BV`, plus the standalone `probatio-lean-kernel` verifier. Go implementations are cross-checked against Lean via differential random testing (DRT), arithmetic certificates emitted by `emit-go --arith-cert-out` can be independently checked via `probatio-verify --arith-cert --lean-kernel`, and `prove --solver lean_bv` cross-checks `QF_BV` obligations via `bv_decide`.
 - **Ed25519-signed `proof.lock.json`**: Passing `--proof-lock-sign-key <priv.json>` alongside `prove --solver <bin> --proof-lock-out proof.lock.json` signs semantic-hash proof locks with Ed25519 (`internal/smt/proof_lock.go`). Passing `--proof-lock` and `--proof-lock-pub <pub.json>` to `emit-go`, `build`, `run`, or `plan` verifies both signature and semantic hashes before eliding proved checks.
 - **Contract anti-tampering and integrated diagnostics**: Combines contract mutation auditing for weak or ritualized tags (`internal/prove/audit_mutation.go`) with monotonic non-relaxation locking against baseline manifests/policies (`manifest.CheckMonotonicLock`, `diff --fail-on-relax`, `probatio-apply --baseline-policy`). `diagnose` (`internal/diagnose`) merges `check`, `prove`, `audit-gaps`, and `manifest diff` into one pass with repair hints.
 
@@ -106,6 +107,7 @@ The two standalone binaries import zero `probatio-ire/internal/*` packages:
 | Compiler & Analysis | `internal/prove`, `internal/smt`, `internal/witness` | BFS model checking, synthesis, gap/mutation audits, `QF_BV`, `SolverPool`, `proof.lock.json`, detached tickets |
 | Compiler & Analysis | `internal/purity`, `puritycore` | Thin purity wrapper and shared standalone TCB purity engine |
 | Runtime & Stdlib | `runtime`, `runtime/rt`, `stdlib` | Embedded runtime (strict JSON parser, 4-format lenses, transactions, `rebase`, witness evaluation) and 8 `std/*` modules |
+| Formal Proofs (optional) | `formal/lean/` | Lean 4 `ProbatioCore` soundness proofs (interval, DBM, `QF_BV`) and standalone `probatio-lean-kernel` certificate checker |
 | Examples & Helpers | `examples/`, `sample/`, `tools/oracle`, `tools/pyz3shim` | 5 bundled example suites, output snapshots, independent Python Z3 oracle suite, and dev/CI Z3 wrapper |
 | Documentation | `references/ja/`, `references/en/`, `docs/` | Bundled user/agent references (JA/EN) and repository contributor guides (`DEVELOPMENT*.md`) |
 

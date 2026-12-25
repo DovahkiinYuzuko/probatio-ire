@@ -8,6 +8,7 @@ This guide covers cloning the repository, building all three binaries, running l
 
 - [Prerequisites and Building the Three Binaries](#prerequisites-and-building-the-three-binaries)
 - [Local Tests and Verification](#local-tests-and-verification)
+- [Lean 4 Formal Verification and Standalone Kernel Build & Tests](#lean-4-formal-verification-and-standalone-kernel-build--tests)
 - [End-to-End Production Workflow](#end-to-end-production-workflow)
 - [CI and Release Configuration](#ci-and-release-configuration)
 - [Repository Conventions](#repository-conventions)
@@ -17,6 +18,7 @@ This guide covers cloning the repository, building all three binaries, running l
 
 - **Go 1.27 or later** (zero external Go module dependencies in the root `go.mod`)
 - **Optional: Python 3.11 or later** (for the independent oracle suite in [`tools/oracle/`](../tools/oracle/README.en.md) or the Python-backed Z3 shim in [`tools/pyz3shim/`](../tools/pyz3shim/README.en.md))
+- **Optional: Lean 4 (`leanprover/lean4:v4.37.1`, managed via `elan`)** (for building [`formal/lean/`](../formal/lean), the standalone `probatio-lean-kernel` verifier, `--solver lean_bv`, DRT tests, and `lake check`)
 
 bash:
 
@@ -60,6 +62,52 @@ go run ./cmd/probatio-ire prove examples/release_gate
 ```
 
 For the independent Python (`z3-solver` + `hypothesis` + `pytest`) oracle suite, see [`tools/oracle/README.en.md`](../tools/oracle/README.en.md); for the wrapper shim without a native `z3` binary, see [`tools/pyz3shim/README.en.md`](../tools/pyz3shim/README.en.md). Z3-dependent Go tests skip by default when the `z3` CLI is unavailable; set `PROBATIO_REQUIRE_Z3=1` to fail instead of skipping when `z3` is missing.
+
+## Lean 4 Formal Verification and Standalone Kernel Build & Tests
+
+[`formal/lean/`](../formal/lean) contains the pure-kernel soundness target `ProbatioCore` (`PreludeCore`, `CoreBVSoundness`, `IntervalSoundness`, `DBMSoundness`) for interval arithmetic, DBM, and `QF_BV`, along with the standalone arithmetic-certificate checker `probatio-lean-kernel`. The toolchain is pinned in [`formal/lean/lean-toolchain`](../formal/lean/lean-toolchain) (`leanprover/lean4:v4.37.1`).
+
+bash:
+
+```bash
+# 1. Build Lean libraries and the standalone kernel binary (formal/lean/.lake/build/bin/probatio-lean-kernel)
+(cd formal/lean && lake build Probatio ProbatioCore probatio-lean-kernel)
+
+# 2. Check forbidden syntax (sorry / admit / native_decide / axiom, etc.) and standard 3-axiom confinement
+python3 .github/scripts/verify_lean_guards.py syntax
+python3 .github/scripts/verify_lean_guards.py axioms
+
+# 3. Run isolated lake check (Linux + bubblewrap required; add --paranoid for all 6 independent kernels)
+python3 .github/scripts/verify_lean_guards.py lake-check
+
+# 4. Require Go <-> Lean integration, DRT, and ArithCert E2E tests
+PROBATIO_REQUIRE_LEAN=1 go test -v -count=1 ./internal/smt -run "TestLeanBV|TestParseAndValidateLeanAxioms|TestRenderLeanBVFile|TestFormalLeanContainsNoSorryAdmitOrAxiom"
+PROBATIO_REQUIRE_LEAN=1 go test -v -count=1 ./internal/interval -run "TestIntervalLeanDRT"
+PROBATIO_REQUIRE_LEAN=1 go test -v -count=1 ./internal/checker -run "TestDBMLeanDRT"
+PROBATIO_REQUIRE_LEAN=1 go test -v -count=1 ./cmd/probatio-verify -run "TestArithCertEndToEndAndTampering"
+```
+
+PowerShell:
+
+```powershell
+# 1. Build Lean libraries and the standalone kernel binary
+Push-Location formal/lean
+lake build Probatio ProbatioCore probatio-lean-kernel
+Pop-Location
+
+# 2. Check forbidden syntax and standard 3-axiom confinement (bwrap sandbox for lake check is Linux-only)
+python .github/scripts/verify_lean_guards.py syntax
+python .github/scripts/verify_lean_guards.py axioms
+
+# 3. Require Go <-> Lean integration, DRT, and ArithCert E2E tests
+$env:PROBATIO_REQUIRE_LEAN = "1"
+go test -v -count=1 ./internal/smt -run "TestLeanBV|TestParseAndValidateLeanAxioms|TestRenderLeanBVFile|TestFormalLeanContainsNoSorryAdmitOrAxiom"
+go test -v -count=1 ./internal/interval -run "TestIntervalLeanDRT"
+go test -v -count=1 ./internal/checker -run "TestDBMLeanDRT"
+go test -v -count=1 ./cmd/probatio-verify -run "TestArithCertEndToEndAndTampering"
+```
+
+Lean-dependent Go tests skip by default when Lean is unavailable; set `PROBATIO_REQUIRE_LEAN=1` to fail instead of skipping.
 
 ## End-to-End Production Workflow
 
@@ -117,8 +165,9 @@ For trying individual `examples/release_gate` subcommands (`status`, `release`, 
 
 | Workflow | Environments & Triggers | Summary |
 | :--- | :--- | :--- |
-| [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | `push` (`banana`, `issue-*`) / `pull_request` / `workflow_dispatch`<br>`ubuntu-latest`, `windows-latest` | `go-test`: `go vet`, `go test -count=1 ./...`, building all 3 binaries, `check` / `prove` on 4 examples, `release_gate` smoke checks (including `validate .` and `scan-purity --out purity.lock.json`; `probatio-verify` accepts exit codes `0` and `2`), and 10s `FuzzParseStrictJSON` on Unix.<br>`go-test-z3`: `ubuntu-latest` installing the `z3` CLI and running `PROBATIO_REQUIRE_Z3=1 go test -count=1 ./...` plus `probatio-ire prove --solver z3` smoke checks on 4 examples (`dogfood_baseline` and `formal_stdlib` require exit `0`; `theme_app` and `release_gate` accept `0` or `2`).<br>`oracle-verify`: `ubuntu-latest` running `uv sync --frozen --extra verify` and `uv run pytest -v` under `tools/oracle`. |
-| [`.github/workflows/release.yml`](../.github/workflows/release.yml) | `v*` tags / `workflow_dispatch`<br>`ubuntu-latest` | After `verify` passes, follows [`release-manifest.txt`](../release-manifest.txt) to cross-build the 3 binaries with `CGO_ENABLED=0` for 6 targets (`linux`/`darwin`/`windows` × `amd64`/`arm64`) under `bin/`, bundles `LICENSE.MIT`, `README.md`, `README.en.md`, `references/{ja,en}/`, `examples/`, `sample/`, and `stdlib/**/*.ire`, and attaches `install.ps1`, `install.sh`, and `checksums.txt` (`workflow_dispatch` uploads `dev-<sha7>` artifacts only; `v*` tags create a GitHub Release). |
+| [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | `push` (`banana`, `issue-*`) / `pull_request` / `workflow_dispatch`<br>`ubuntu-latest`, `windows-latest` | `go-test`: `go vet`, `go test -count=1 ./...` (Unix installs the `z3` CLI and enforces `PROBATIO_REQUIRE_Z3=1`), building all 3 binaries, cross-platform smoke checks across all 8 examples / Go lib / WASM / Playground / `release_gate` via [`.github/scripts/smoke_examples.py`](../.github/scripts/smoke_examples.py), `release-manifest.txt` and `install.sh` / `install.ps1` mock verification via [`.github/scripts/verify_installer.py`](../.github/scripts/verify_installer.py), plus Unix Z3 prove smoke checks and 10s `FuzzParseStrictJSON`.<br>`oracle-verify`: `ubuntu-latest` running `uv sync --frozen --extra verify` and `uv run pytest -v` under `tools/oracle`.<br>`lean-verify`: `ubuntu-latest` installing pinned Lean 4 (`v4.37.1`) and `bubblewrap`, running forbidden-syntax checks, standard 3-axiom checks, and isolated standard `lake check` on `ProbatioCore` via [`.github/scripts/verify_lean_guards.py`](../.github/scripts/verify_lean_guards.py), plus `PROBATIO_REQUIRE_LEAN=1` Go integration / DRT / ArithCert E2E tests. |
+| [`.github/workflows/lean-paranoid.yml`](../.github/workflows/lean-paranoid.yml) | `push` (`banana`) / weekly schedule (Sunday 18:00 UTC) / `workflow_dispatch`<br>`ubuntu-latest` | `lean-paranoid`: runs multi-kernel `lake check --paranoid` (all 6 independent kernels: `nanoda`, `lean4lean`, `con-ron`, `con-leche`, `Lean paranoid`, `Lean default`) against isolated `ProbatioCore` as a scheduled and main-branch integration gate. |
+| [`.github/workflows/release.yml`](../.github/workflows/release.yml) | `v*` tags / `workflow_dispatch`<br>`ubuntu-latest` | After `verify` passes, follows [`release-manifest.txt`](../release-manifest.txt) to cross-build the 3 binaries with `CGO_ENABLED=0` for 6 targets (`linux`/`darwin`/`windows` × `amd64`/`arm64`) under `bin/`, bundles `LICENSE.MIT`, `README.md`, `README.en.md`, `references/{ja,en}/`, `examples/`, `sample/`, and `stdlib/**/*.ire`, and attaches `install.ps1`, `install.sh`, and `checksums.txt` (`workflow_dispatch` uploads `dev-<sha7>` artifacts only; `v*` tags create a GitHub Release). `formal/lean/` and `probatio-lean-kernel` are excluded from release archives and built from source. |
 
 ## Repository Conventions
 

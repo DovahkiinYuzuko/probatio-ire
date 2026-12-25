@@ -23,6 +23,7 @@
 | **配布バイナリ単体で動作** | `probatio-ire`: `check`（`--solver` 未指定時）, `emit-go`, `plan` / `run --dry-run`（既定 `--backend=auto` かつ対応済み標準 `extern` のみ使用時）, `validate`, `manifest`, `diff`, `trace-check`, `prove`（組み込み検査のみ）, `synthesize`, `emit-smt`, `agent-tools`, `audit-gaps`（`--solver` 未指定時）, `diagnose`（`--solver` 未指定時）, `witness`<br>`probatio-apply`（`--replay-bin` 未指定時） | なし |
 | **Go 1.27 以上が必要** | `probatio-ire`: `build`, `run`（本番書込み実行時、または `--backend=go` / 未対応 `extern` フォールバック時）, `plan`（`--backend=go` または未対応 `extern` フォールバック時）, `scan-purity`<br>`probatio-verify` | 内部で `go build` / `go list` / `go env`（`scan-purity` と `--purity-lock` 時は `$GOROOT/src`）を参照 |
 | **任意で外部 Z3 が必要** | `probatio-ire`: `check --solver <bin>`, `prove --solver <bin>`, `audit-gaps --solver <bin>`, `diagnose --solver <bin>` | 指定した `z3` バイナリ（または [tools/pyz3shim](../../tools/pyz3shim/README.md)） |
+| **任意で Lean 4 (`v4.37.1`)＋ソースビルドが必要** | `probatio-ire`: `prove --solver lean_bv`<br>`probatio-verify`: `--arith-cert <file> [--lean-kernel <file>]` | ピン止め Lean 4 (`formal/lean/lean-toolchain`) と `lake build` で生成した `formal/lean/`・`probatio-lean-kernel`（リリースアーカイブ非同梱） |
 
 ## `probatio-ire` サブコマンド一覧
 
@@ -36,7 +37,7 @@
 | サブコマンド | 書式とフラグ | デフォルト・値域・例外 | 終了コード |
 | :--- | :--- | :--- | :--- |
 | `check` | `check [--json] [--require-proof] [--solver <bin>] <path>` | `--require-proof` 既定 `false`。`UNVERIFIED` は通常警告のみで通過し、`--require-proof` 指定時は失敗。 | `0`=OK<br>`1`=診断・`COUNTEREXAMPLE`・(`--require-proof` 時 `UNVERIFIED`)<br>`2`=usage |
-| `emit-go` | `emit-go [-o\|--out <file> \| --out-dir <dir>] [--package <name>] [--module <path>] [--target <cli\|lib\|wasm>] [--js-namespace <name>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path>` | `--target` 既定 `cli`（`lib`=組み込み Go ライブラリ、`wasm`=WASM ブリッジ）。`--target lib` では `--package <name>`（`main` 以外）が必須。`--module` は生成 `go.mod` のモジュールパス、`--js-namespace` は `wasm` 時の JS グローバル名。出力先未指定時は標準出力へ `main.go`（`--target lib` 時は `<package>.go` 単体；完全なモジュール構成には `--out-dir` を使用）。`-o`/`--out` と `--out-dir` は排他。`--out=` は未対応。 | `0`=成功<br>`1`=公開鍵読込・診断・書込エラー<br>`2`=usage |
+| `emit-go` | `emit-go [-o\|--out <file> \| --out-dir <dir>] [--package <name>] [--module <path>] [--target <cli\|lib\|wasm>] [--js-namespace <name>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--arith-cert-out <file>] [--json] <path>` | `--target` 既定 `cli`（`lib`=組み込み Go ライブラリ、`wasm`=WASM ブリッジ）。`--target lib` では `--package <name>`（`main` 以外）が必須。`--module` は生成 `go.mod` のモジュールパス、`--js-namespace` は `wasm` 時の JS グローバル名。`--arith-cert-out` は数値区間・DBM の算術証明書 JSON を書き出す。出力先未指定時は標準出力へ `main.go`（`--target lib` 時は `<package>.go` 単体；完全なモジュール構成には `--out-dir` を使用）。`-o`/`--out` と `--out-dir` は排他。`--out=` は未対応。 | `0`=成功<br>`1`=公開鍵読込・診断・書込エラー<br>`2`=usage |
 | `build` | `build [-o\|--out <bin>] [--target <cli\|wasm>] [--module <path>] [--js-namespace <name>] [--no-wasm-exec] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path>` | `--target` 既定 `cli`（`wasm` 時は `GOOS=js GOARCH=wasm` で `.wasm` を生成し、`--no-wasm-exec` 未指定時は隣へ `wasm_exec.js` もコピー）。既定出力名は入力ベース名（`.` 等は `probatio-ire-app`、`wasm` 時は `.wasm`、Windows の `cli` 時は `.exe` 自動付与）。`--out=` は未対応。 | `0`=成功<br>`1`=公開鍵読込・ビルド・診断エラー<br>`2`=usage |
 | `run` | `run [--dry-run] [--plan-out <file>] [--backend <auto\|eval\|go>] [--trace-lock <file>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path> [-- args...]` | `--plan-out` 指定時は暗黙に `--dry-run`。`--backend` 既定 `auto`（`--dry-run` / `--plan-out` 時は Core IR 直接実行を優先し、未対応 `extern` がある場合のみ Go ビルドへ自動切替。本番書込み `run` は常に Go ビルド実行で `--backend=eval` は終了コード `2`、`eval` 指定時の未対応 `extern` は終了コード `1`）。`--trace-lock` は `trace-check` の入力となる実行トレース JSON を出力。 | `1`=公開鍵読込・コンパイル・未対応 `extern` エラー<br>`2`=usage・不正 `--backend`<br>実行時はアプリ終了コード |
 | `plan` | `plan [-o\|--out\|--plan-out <file>] [--backend <auto\|eval\|go>] [--trace-lock <file>] [--proof-lock <file>] [--proof-lock-pub <pub.json>] [--baseline-manifest <manifest.json>] [--json] <path> [-- args...]` | `run --dry-run` の短縮形。既定 `--backend=auto` で `go build` なしの Core IR 直接実行を優先（未対応 `extern` 時は Go ビルドへ自動切替）。`-o`/`--out` は `--plan-out` の別名（`-o=`/`--out=` は未対応）。未指定時は標準出力へ Plan JSON。 | `1`=エラー<br>`2`=usage・不正 `--backend`<br>実行時はアプリ終了コード |
@@ -56,7 +57,7 @@
 
 | サブコマンド | 書式とフラグ | デフォルト・値域・例外 | 終了コード |
 | :--- | :--- | :--- | :--- |
-| `prove` | `prove [--json] [--solver <bin>] [--proof-lock-out <file>] [--proof-lock-sign-key <priv.json>] [--goal <flow\|tag>] [--forbid <TagA,TagB>]... [--max-steps <N>] [--max-states <N>] <path>` | 既定 `--max-steps 64`, `--max-states 10000`（ともに `> 0`）。`--forbid` 空文字不可。`--proof-lock-out` は `--solver` 必須、`--proof-lock-sign-key` は `--proof-lock-out` 必須。出力には確認済み範囲（`checked`: 宣言タグ順序・アフィン消費・到達可能性・int64 区間解析・該当時の `tag ... proves` / SMT）と未確認範囲（`not-checked`: 各 `flow` が実行時に `Ok` で成功できるか、`--solver` 未指定時の外部 SMT チェック）を明記（`--json` では `scope.checked` / `scope.not_checked`）。 | `0`=PASS<br>`1`=FAIL・致命エラー<br>`2`=UNVERIFIED・usage |
+| `prove` | `prove [--json] [--solver <bin>] [--proof-lock-out <file>] [--proof-lock-sign-key <priv.json>] [--goal <flow\|tag>] [--forbid <TagA,TagB>]... [--max-steps <N>] [--max-states <N>] <path>` | 既定 `--max-steps 64`, `--max-states 10000`（ともに `> 0`）。`--solver lean_bv` 指定時は Lean 4 (`bv_decide`) で `QF_BV` 証明を検算する（ソースビルド環境・Lean 4 必須）。`--forbid` 空文字不可。`--proof-lock-out` は `--solver` 必須、`--proof-lock-sign-key` は `--proof-lock-out` 必須。出力には確認済み範囲（`checked`: 宣言タグ順序・アフィン消費・到達可能性・int64 区間解析・該当時の `tag ... proves` / SMT）と未確認範囲（`not-checked`: 各 `flow` が実行時に `Ok` で成功できるか、`--solver` 未指定時の外部 SMT チェック）を明記（`--json` では `scope.checked` / `scope.not_checked`）。 | `0`=PASS<br>`1`=FAIL・致命エラー<br>`2`=UNVERIFIED・usage |
 | `synthesize` | `synthesize --goal\|-g <flow\|tag> [--from <t1,t2>]... [--format\|-f text\|json\|ire\|mermaid] [--json] [--max-steps <N>] [--max-states <N>] <path>` | `--goal` 必須。既定 `format=text`, `--max-steps 64`, `--max-states 10000`（ともに `> 0`）。`--json` は `format=json` と同義。`-g=` と `-f=` は未対応。 | `0`=到達<br>`1`=到達不能・エラー<br>`2`=探索上限打ち切り・usage |
 | `emit-smt` | `emit-smt [-o\|--out <file> \| --out-dir <dir>] [--fn <name>] [--json] <path>` | `-o`/`--out` と `--out-dir` は排他。`=` 記法は全面未対応。 | `0`=成功<br>`1`=エラー<br>`2`=usage |
 | `scan-purity` | `scan-purity [-o\|--out <file>] [--pkg <import>]... [--src-dir <dir>] [--goroot <dir>] [--waivers <file>] [--go-version <ver>] [--goos <os>] [--goarch <arch>] [--impact] [--json] [pkg...]` | 未指定時は `std/*` 相当の 8 パッケージ（`bytes`, `math`, `math/big`, `math/bits`, `path`, `strconv`, `strings`, `unicode/utf8`）。`-o`/`--out` 指定時はファイル書出後に即終了し `--impact` を出さない。`--out=` と `--pkg=` のみ `=` 可。 | `0`=成功<br>`1`=スキャン/書出エラー<br>`2`=usage |
@@ -117,7 +118,7 @@ probatio-apply [--policy <policy.json> | --allow-no-policy] [--baseline-policy <
 `probatio-ire/internal/*` を一切 import しない独立バイナリです。
 
 ```text
-probatio-verify [--json] [--purity-lock <file>] [--waivers <file>] [-h|--help] <module-dir> <manifest.json>
+probatio-verify [--json] [--purity-lock <file>] [--waivers <file>] [--arith-cert <file> [--lean-kernel <file>]] [-h|--help] <module-dir> <manifest.json>
 ```
 
 | フラグ・引数 | 制約 | 役割 |
@@ -125,6 +126,8 @@ probatio-verify [--json] [--purity-lock <file>] [--waivers <file>] [-h|--help] <
 | `<module-dir> <manifest.json>` | 位置引数 2 件必須 | `emit-go --out-dir` の生成モジュールと対応するマニフェスト。 |
 | `--purity-lock <file>` | 任意（`=` 可） | `$GOROOT/src`（AST import 閉包）から独立再解析して照合。 |
 | `--waivers <file>` | 任意（`=` 可） | `--purity-lock` 必須（未指定は `WAIVERS_WITHOUT_LOCK` で `FAIL`）。 |
+| `--arith-cert <file>` | 任意（`=` 可） | `emit-go --arith-cert-out` で出力した算術証明書 JSON を独立検算。 |
+| `--lean-kernel <file>` | 任意（`=` 可） | `--arith-cert` 必須。`probatio-lean-kernel` バイナリパスを明示指定（ソースビルド前提）。 |
 | `--json` | 既定 `false` | 監査レポートを構造化 JSON で出力。 |
 
 - **終了コード**: `0`=PASS、`1`=FAIL（`INCONCLUSIVE` より優先）、`2`=INCONCLUSIVE、`3`=USAGE。

@@ -1,13 +1,15 @@
 # Probatio Ire
 
 ![Go 1.27+](https://img.shields.io/badge/Go-1.27%2B-00ADD8?style=flat-square&logo=go&logoColor=white)
+[![CI](https://img.shields.io/github/actions/workflow/status/DovahkiinYuzuko/probatio-ire/ci.yml?branch=banana&label=CI&style=flat-square&logo=githubactions&logoColor=white)](https://github.com/DovahkiinYuzuko/probatio-ire/actions/workflows/ci.yml)
+[![Lean 4 Paranoid](https://img.shields.io/github/actions/workflow/status/DovahkiinYuzuko/probatio-ire/lean-paranoid.yml?branch=banana&label=Lean%204%20Paranoid&style=flat-square&logo=githubactions&logoColor=white)](https://github.com/DovahkiinYuzuko/probatio-ire/actions/workflows/lean-paranoid.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square&logo=opensourceinitiative&logoColor=white)](./LICENSE.MIT)
 
 [日本語](./README.md) | [English](./README.en.md)
 
 A Go / WebAssembly domain-core language and compiler toolchain with zero third-party Go module dependencies (Go standard library only), built around the idea: **what if not only variables, but also functions and file I/O had type definitions?** It takes `.ire` sources and statically checks value constraints, purity, arithmetic safety, I/O capabilities, and tags describing step prerequisites and consumption order at compile time. Passing programs emit embeddable Go libraries, WebAssembly modules for browsers or Node.js, standalone native executables, or change-plan JSON.
 
-It fits domain cores where you want to prevent missed range checks, skipped procedural steps, or capability drift in automation and AI-agent workflows. Safe configuration file updates are one application built on its I/O capability types. Because strict type definitions across variables, functions, and file I/O seemed like a good fit for formal verification as well, interval analysis, state-space model checking, and SMT solver integration are included as secondary capabilities.
+It fits domain cores where you want to prevent missed range checks, skipped procedural steps, or capability drift in automation and AI-agent workflows. Safe configuration file updates are one application built on its I/O capability types. Because strict type definitions across variables, functions, and file I/O seemed like a good fit for formal verification as well, interval analysis, state-space model checking, and SMT solver integration are included as secondary capabilities. An optional Lean 4 formal proof foundation ([`formal/lean/`](./formal/lean)) and standalone kernel checker backing interval arithmetic, DBM, and `QF_BV` checks are also available when building from source.
 
 ## Contents
 
@@ -258,6 +260,7 @@ probatio-ire prove: PASS (examples/battle_core)
 | Go 1.27+ conditionally | `plan` and `run --dry-run` (no Go needed when the built-in interpreter covers the external functions used; needs Go only with `--backend=go` or an unsupported external function) |
 | Go 1.27+ on `PATH` | `build`, plain `run` (without `--dry-run` or `--plan-out`), `scan-purity`, `probatio-verify`, and building or running emitted Go libraries |
 | External solver (e.g., `z3`) | `prove`, `check`, `audit-gaps`, or `diagnose` when `--solver <bin>` is passed |
+| Optional Lean 4 (`v4.37.1`) + source build | `prove --solver lean_bv`, `emit-go --arith-cert-out` with `probatio-verify --arith-cert --lean-kernel` (`formal/lean/` and `probatio-lean-kernel` are not bundled in release archives; clone and run `lake build` — see [`docs/DEVELOPMENT.en.md`](./docs/DEVELOPMENT.en.md) and [`references/en/CLI.md`](./references/en/CLI.md)) |
 
 Emitted Go libraries and WebAssembly modules themselves have zero third-party Go module dependencies (running WebAssembly in a browser or Node.js uses Go's standard `wasm_exec.js` loader).
 

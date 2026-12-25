@@ -8,6 +8,7 @@
 
 - [開発環境の前提と 3 バイナリのビルド](#開発環境の前提と-3-バイナリのビルド)
 - [ローカルテストと追試](#ローカルテストと追試)
+- [Lean 4 形式検証と独立カーネルのビルド・テスト](#lean-4-形式検証と独立カーネルのビルドテスト)
 - [本番想定エンドツーエンド・ワークフロー](#本番想定エンドツーエンドワークフロー)
 - [CI・リリースの構成](#ciリリースの構成)
 - [リポジトリ運用上の注意](#リポジトリ運用上の注意)
@@ -17,6 +18,7 @@
 
 - **Go 1.27 以上**（ルート `go.mod` の外部 Go 依存はゼロ）
 - **任意: Python 3.11 以上**（独立オラクル検証スイート [`tools/oracle/`](../tools/oracle/README.md) またはネイティブ `z3` なしの検証シム [`tools/pyz3shim/`](../tools/pyz3shim/README.md) を利用する場合）
+- **任意: Lean 4（`leanprover/lean4:v4.37.1`、`elan` 管理）**（[`formal/lean/`](../formal/lean) の形式証明・`probatio-lean-kernel` 独立検算器・`--solver lean_bv`・DRT テスト・`lake check` を実行する場合）
 
 bash:
 
@@ -60,6 +62,52 @@ go run ./cmd/probatio-ire prove examples/release_gate
 ```
 
 Python 側（`z3-solver` + `hypothesis` + `pytest`）の独立オラクル検証手順は [`tools/oracle/README.md`](../tools/oracle/README.md) に、ネイティブ `z3` なしの検証ラッパーは [`tools/pyz3shim/README.md`](../tools/pyz3shim/README.md) に記載しています。なお、Z3 依存の Go テストは `z3` CLI が未導入の環境では既定でスキップされますが、`PROBATIO_REQUIRE_Z3=1` を指定すると未導入時にスキップせず失敗します。
+
+## Lean 4 形式検証と独立カーネルのビルド・テスト
+
+[`formal/lean/`](../formal/lean) には、数値区間解析・DBM・`QF_BV` の健全性定理を収めた純粋カーネル対象 `ProbatioCore`（`PreludeCore` / `CoreBVSoundness` / `IntervalSoundness` / `DBMSoundness`）と、独立算術証明書チェッカー `probatio-lean-kernel` が含まれています。ツールチェーンは [`formal/lean/lean-toolchain`](../formal/lean/lean-toolchain)（`leanprover/lean4:v4.37.1`）に固定しています。
+
+bash:
+
+```bash
+# 1. Lean ライブラリと独立カーネルバイナリ（formal/lean/.lake/build/bin/probatio-lean-kernel）をビルド
+(cd formal/lean && lake build Probatio ProbatioCore probatio-lean-kernel)
+
+# 2. 禁止構文（sorry / admit / native_decide / axiom 等）と標準 3 公理のみの依存を検査
+python3 .github/scripts/verify_lean_guards.py syntax
+python3 .github/scripts/verify_lean_guards.py axioms
+
+# 3. 隔離ディレクトリでの lake check（Linux + bubblewrap 必須。6 カーネル全回しは --paranoid を追加）
+python3 .github/scripts/verify_lean_guards.py lake-check
+
+# 4. Go 実装と Lean 証明・独立カーネルの統合 / DRT / ArithCert E2E テストを必須実行
+PROBATIO_REQUIRE_LEAN=1 go test -v -count=1 ./internal/smt -run "TestLeanBV|TestParseAndValidateLeanAxioms|TestRenderLeanBVFile|TestFormalLeanContainsNoSorryAdmitOrAxiom"
+PROBATIO_REQUIRE_LEAN=1 go test -v -count=1 ./internal/interval -run "TestIntervalLeanDRT"
+PROBATIO_REQUIRE_LEAN=1 go test -v -count=1 ./internal/checker -run "TestDBMLeanDRT"
+PROBATIO_REQUIRE_LEAN=1 go test -v -count=1 ./cmd/probatio-verify -run "TestArithCertEndToEndAndTampering"
+```
+
+PowerShell:
+
+```powershell
+# 1. Lean ライブラリと独立カーネルバイナリをビルド
+Push-Location formal/lean
+lake build Probatio ProbatioCore probatio-lean-kernel
+Pop-Location
+
+# 2. 禁止構文と標準 3 公理のみの依存を検査（lake check の bwrap サンドボックスは Linux 向け）
+python .github/scripts/verify_lean_guards.py syntax
+python .github/scripts/verify_lean_guards.py axioms
+
+# 3. Go 実装と Lean の統合 / DRT / ArithCert E2E テストを必須実行
+$env:PROBATIO_REQUIRE_LEAN = "1"
+go test -v -count=1 ./internal/smt -run "TestLeanBV|TestParseAndValidateLeanAxioms|TestRenderLeanBVFile|TestFormalLeanContainsNoSorryAdmitOrAxiom"
+go test -v -count=1 ./internal/interval -run "TestIntervalLeanDRT"
+go test -v -count=1 ./internal/checker -run "TestDBMLeanDRT"
+go test -v -count=1 ./cmd/probatio-verify -run "TestArithCertEndToEndAndTampering"
+```
+
+Lean 依存の Go テストは Lean ツールチェーン未導入環境では既定でスキップされますが、`PROBATIO_REQUIRE_LEAN=1` を指定すると未導入時にスキップせず失敗します。
 
 ## 本番想定エンドツーエンド・ワークフロー
 
@@ -117,8 +165,9 @@ Pop-Location
 
 | ワークフロー | 対象環境・トリガー | 主な内容 |
 | :--- | :--- | :--- |
-| [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | `push` (`banana`, `issue-*`) / `pull_request` / `workflow_dispatch`<br>`ubuntu-latest`, `windows-latest` | `go-test`: `go vet`, `go test -count=1 ./...`, 3 バイナリビルド, 4 サンプルの `check` / `prove`, `release_gate` スモーク（`validate .`・`scan-purity --out purity.lock.json` を含み、`probatio-verify` は終了コード `0` と `2` を許容）, Unix のみ `FuzzParseStrictJSON` 10 秒。<br>`go-test-z3`: `ubuntu-latest` で `z3` CLI を導入し、`PROBATIO_REQUIRE_Z3=1 go test -count=1 ./...` および 4 サンプルの `probatio-ire prove --solver z3` スモーク（`dogfood_baseline`・`formal_stdlib` は `0` 必須、`theme_app`・`release_gate` は `0`/`2` を許容）を実行。<br>`oracle-verify`: `ubuntu-latest` で `tools/oracle` の `uv sync --frozen --extra verify` + `uv run pytest -v`。 |
-| [`.github/workflows/release.yml`](../.github/workflows/release.yml) | `v*` タグ / `workflow_dispatch`<br>`ubuntu-latest` | `verify` 通過後、[`release-manifest.txt`](../release-manifest.txt) の定義に従い `linux` / `darwin` / `windows` × `amd64` / `arm64` の 6 ターゲット向けに 3 バイナリを `CGO_ENABLED=0` でクロスビルド（`bin/` 配下）。`LICENSE.MIT`・`README.md`・`README.en.md`・`references/{ja,en}/`・`examples/`・`sample/`・`stdlib/**/*.ire` を同梱し、`install.ps1`・`install.sh`・`checksums.txt` を添付（`workflow_dispatch` 時は `dev-<sha7>` の artifact アップロードのみ、`v*` タグ時に GitHub Release を作成）。 |
+| [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | `push` (`banana`, `issue-*`) / `pull_request` / `workflow_dispatch`<br>`ubuntu-latest`, `windows-latest` | `go-test`: `go vet`, `go test -count=1 ./...`（Unix は `z3` CLI を導入し `PROBATIO_REQUIRE_Z3=1` で必須実行）, 3 バイナリビルド, [`.github/scripts/smoke_examples.py`](../.github/scripts/smoke_examples.py) による全 8 サンプルの `check` / `prove`・Go lib / WASM / Playground・`release_gate` スモーク, [`.github/scripts/verify_installer.py`](../.github/scripts/verify_installer.py) による `release-manifest.txt` と `install.sh` / `install.ps1` のモック検証, Unix のみ Z3 prove スモークおよび `FuzzParseStrictJSON` 10 秒。<br>`oracle-verify`: `ubuntu-latest` で `tools/oracle` の `uv sync --frozen --extra verify` + `uv run pytest -v`。<br>`lean-verify`: `ubuntu-latest` でピン止め Lean 4 (`v4.37.1`) と `bubblewrap` を導入し、[`.github/scripts/verify_lean_guards.py`](../.github/scripts/verify_lean_guards.py) による禁止構文・標準 3 公理・隔離 `ProbatioCore` への標準 `lake check`、および `PROBATIO_REQUIRE_LEAN=1` での Go 統合 / DRT / ArithCert E2E テストを実行。 |
+| [`.github/workflows/lean-paranoid.yml`](../.github/workflows/lean-paranoid.yml) | `push` (`banana`) / 週次スケジュール（日曜 18:00 UTC） / `workflow_dispatch`<br>`ubuntu-latest` | `lean-paranoid`: 隔離 `ProbatioCore` に対して 6 つの独立カーネル（`nanoda`, `lean4lean`, `con-ron`, `con-leche`, `Lean paranoid`, `Lean default`）を全実行する `lake check --paranoid` を定期・統合ゲートとして実行。 |
+| [`.github/workflows/release.yml`](../.github/workflows/release.yml) | `v*` タグ / `workflow_dispatch`<br>`ubuntu-latest` | `verify` 通過後、[`release-manifest.txt`](../release-manifest.txt) の定義に従い `linux` / `darwin` / `windows` × `amd64` / `arm64` の 6 ターゲット向けに 3 バイナリを `CGO_ENABLED=0` でクロスビルド（`bin/` 配下）。`LICENSE.MIT`・`README.md`・`README.en.md`・`references/{ja,en}/`・`examples/`・`sample/`・`stdlib/**/*.ire` を同梱し、`install.ps1`・`install.sh`・`checksums.txt` を添付（`workflow_dispatch` 時は `dev-<sha7>` の artifact アップロードのみ、`v*` タグ時に GitHub Release を作成）。`formal/lean/` と `probatio-lean-kernel` はリリースアーカイブに含めず、ソースビルド対象としています。 |
 
 ## リポジトリ運用上の注意
 

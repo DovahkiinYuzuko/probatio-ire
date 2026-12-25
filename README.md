@@ -1,13 +1,15 @@
 # Probatio Ire
 
 ![Go 1.27+](https://img.shields.io/badge/Go-1.27%2B-00ADD8?style=flat-square&logo=go&logoColor=white)
+[![CI](https://img.shields.io/github/actions/workflow/status/DovahkiinYuzuko/probatio-ire/ci.yml?branch=banana&label=CI&style=flat-square&logo=githubactions&logoColor=white)](https://github.com/DovahkiinYuzuko/probatio-ire/actions/workflows/ci.yml)
+[![Lean 4 Paranoid](https://img.shields.io/github/actions/workflow/status/DovahkiinYuzuko/probatio-ire/lean-paranoid.yml?branch=banana&label=Lean%204%20Paranoid&style=flat-square&logo=githubactions&logoColor=white)](https://github.com/DovahkiinYuzuko/probatio-ire/actions/workflows/lean-paranoid.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square&logo=opensourceinitiative&logoColor=white)](./LICENSE.MIT)
 
 [日本語](./README.md) | [English](./README.en.md)
 
 変数だけでなく、**関数とファイル I/O にも型定義があったら面白そう**という発想から作った、外部モジュール依存ゼロ（Go 標準ライブラリのみ）の Go / WebAssembly ドメインコア言語・ツールチェーンです。`.ire` ソースを受け取り、値域制約、純粋性、算術安全性、I/O 権限と、手順の前提や消費順を表すタグをコンパイル時に静的検査します。検査を通過すると、組み込み Go ライブラリ、ブラウザや Node.js で動く WebAssembly モジュール、独立実行ファイル、または変更計画 JSON を出力します。
 
-値域チェックや手順の抜け漏れ、AI エージェントや自動化スクリプトによる権限逸脱を防ぎたいドメインロジックの中核に向きます。設定ファイルの安全な更新も、その I/O 権限型を使った応用例の 1 つです。変数・関数・ファイル I/O に厳格な型を持たせる設計は、形式検証とも相性がよさそうだと思い、区間解析や状態空間のモデル検査、SMT ソルバ連携といった機能もサブ要素として組み込んでいます。
+値域チェックや手順の抜け漏れ、AI エージェントや自動化スクリプトによる権限逸脱を防ぎたいドメインロジックの中核に向きます。設定ファイルの安全な更新も、その I/O 権限型を使った応用例の 1 つです。変数・関数・ファイル I/O に厳格な型を持たせる設計は、形式検証とも相性がよさそうだと思い、区間解析や状態空間のモデル検査、SMT ソルバ連携といった機能もサブ要素として組み込んでいます。さらに、数値区間・DBM・`QF_BV` の検証を裏打ちする Lean 4 の形式証明基盤（[`formal/lean/`](./formal/lean)）と独立カーネル検算も、ソースビルド前提の任意機能として備えています。
 
 ## 目次
 
@@ -258,6 +260,7 @@ probatio-ire prove: PASS (examples/battle_core)
 | 条件付きで Go 1.27 以上 | `plan`・`run --dry-run`（既定のインタプリタで回る範囲なら Go 不要。`--backend=go` を付けたときや、未対応の外部関数を使うときだけ必要） |
 | `PATH` 上の Go 1.27 以上 | `build`、`--dry-run`・`--plan-out` を付けない通常の `run`、`scan-purity`、`probatio-verify`、生成した Go ライブラリのビルド・実行 |
 | 外部ソルバ（`z3` など） | `prove`・`check`・`audit-gaps`・`diagnose` に `--solver <bin>` を付けたとき |
+| 任意で Lean 4（`v4.37.1`）＋ソースビルド | `prove --solver lean_bv`、`emit-go --arith-cert-out` と `probatio-verify --arith-cert --lean-kernel`（`formal/lean/` と `probatio-lean-kernel` はリリースアーカイブ非同梱のため、clone 後に `lake build` して利用。手順は [`docs/DEVELOPMENT.md`](./docs/DEVELOPMENT.md)・[`references/ja/CLI.md`](./references/ja/CLI.md)） |
 
 生成される Go ライブラリと WebAssembly モジュール自体は外部 Go モジュールに依存しません（ブラウザや Node.js で WebAssembly を動かすときは Go 標準のローダ `wasm_exec.js` を使います）。
 
