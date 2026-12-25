@@ -62,7 +62,7 @@
 # .gitignores/root.gitignore
 # Root published files
 !.gitattributes
-!go.mod
+!/go.mod
 !README.md
 !README.en.md
 !LICENSE.*
