@@ -2,11 +2,15 @@ package smt
 
 import (
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"os"
 	"path/filepath"
 	"probatio-ire/internal/ast"
 	"probatio-ire/internal/checker"
 	"probatio-ire/internal/types"
+	"probatio-ire/runtime/rt"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,8 +28,15 @@ type semanticVCKey struct {
 	hash string
 }
 
-func matchProofLock(lockPath string, units []*FuncUnit, pl *ProofLock) (map[vcKey]bool, error) {
+type matchedProofVC struct {
+	entry ProofLockEntry
+	unit  *FuncUnit
+	vc    VC
+}
+
+func matchProofLock(lockPath string, units []*FuncUnit, pl *ProofLock) (map[vcKey]bool, []matchedProofVC, error) {
 	type emittedVC struct {
+		unit *FuncUnit
 		vc   VC
 		hash string
 	}
@@ -38,7 +49,7 @@ func matchProofLock(lockPath string, units []*FuncUnit, pl *ProofLock) (map[vcKe
 		for _, vc := range u.VCs {
 			k := vcKey{fn: u.Name, vcID: vc.ID}
 			h := VCExprHash(u.Name, u, vc)
-			emittedByID[k] = emittedVC{vc: vc, hash: h}
+			emittedByID[k] = emittedVC{unit: u, vc: vc, hash: h}
 			sk := semanticVCKey{fn: u.Name, kind: vc.Kind, op: vc.Op, hash: h}
 			emittedBySem[sk] = append(emittedBySem[sk], k)
 		}
@@ -50,12 +61,14 @@ func matchProofLock(lockPath string, units []*FuncUnit, pl *ProofLock) (map[vcKe
 	})
 
 	verified := make(map[vcKey]bool, len(sortedEntries))
+	matched := make([]matchedProofVC, 0, len(sortedEntries))
 	unmatched := make([]ProofLockEntry, 0)
 	// Pass 1: preserve exact (func, vc_id) affinity when semantics match (ignoring file/line/col).
 	for _, en := range sortedEntries {
 		k := vcKey{fn: en.Func, vcID: en.VCID}
 		if ev, ok := emittedByID[k]; ok && !verified[k] && en.Kind == ev.vc.Kind && en.Op == ev.vc.Op && en.VCSHA256 == ev.hash {
 			verified[k] = true
+			matched = append(matched, matchedProofVC{entry: en, unit: ev.unit, vc: ev.vc})
 			continue
 		}
 		unmatched = append(unmatched, en)
@@ -71,7 +84,10 @@ func matchProofLock(lockPath string, units []*FuncUnit, pl *ProofLock) (map[vcKe
 			pos++
 		}
 		if pos < len(cands) {
-			verified[cands[pos]] = true
+			ck := cands[pos]
+			verified[ck] = true
+			ev := emittedByID[ck]
+			matched = append(matched, matchedProofVC{entry: en, unit: ev.unit, vc: ev.vc})
 			semCursor[sk] = pos + 1
 			continue
 		}
@@ -79,47 +95,34 @@ func matchProofLock(lockPath string, units []*FuncUnit, pl *ProofLock) (map[vcKe
 		k := vcKey{fn: en.Func, vcID: en.VCID}
 		if ev, ok := emittedByID[k]; ok && !verified[k] {
 			if en.Kind != ev.vc.Kind || en.Op != ev.vc.Op {
-				return nil, fmt.Errorf("proof lock %q: metadata mismatch for %s/%s", lockPath, en.Func, en.VCID)
+				return nil, nil, fmt.Errorf("proof lock %q: metadata mismatch for %s/%s", lockPath, en.Func, en.VCID)
 			}
-			return nil, fmt.Errorf("proof lock %q: SHA-256 mismatch for %s/%s; regenerate via probatio-ire prove --solver <bin> --proof-lock-out <file>", lockPath, en.Func, en.VCID)
+			return nil, nil, fmt.Errorf("proof lock %q: SHA-256 mismatch for %s/%s; regenerate via probatio-ire prove --solver <bin> --proof-lock-out <file>", lockPath, en.Func, en.VCID)
 		}
-		return nil, fmt.Errorf("proof lock %q: stale or unknown verification condition %s/%s", lockPath, en.Func, en.VCID)
+		return nil, nil, fmt.Errorf("proof lock %q: stale or unknown verification condition %s/%s", lockPath, en.Func, en.VCID)
 	}
-	return verified, nil
+	return verified, matched, nil
 }
 
 // VerifyProofLock strictly validates lockPath against freshly re-emitted SMT-LIB2
 // QF_BV VCs for cp using semantic hashes (invariant to file/line/col shifts) without
 // mutating cp.
-var defaultAllowedSolvers = []string{"z3", "cvc5", "bitwuzla", "yices-smt2", "boolector"}
+var defaultAllowedSolvers = rt.DefaultAllowedProofSolvers
 
 func canonicalAllowedSolver(raw string) (string, bool) {
-	if strings.TrimSpace(raw) == "" {
-		return "", false
-	}
-	for _, r := range raw {
-		if r < 0x20 || r == 0x7f {
-			return "", false
-		}
-	}
-	base := normalizeBinaryBase(raw)
-	for _, canon := range defaultAllowedSolvers {
-		if matchCanonicalSolver(base, canon) {
-			return canon, true
-		}
-	}
-	return "", false
+	return rt.CanonicalAllowedProofSolver(raw)
 }
 
 // ProofLockPolicy pins optional solver provenance and signature requirements when verifying a proof lock.
 type ProofLockPolicy struct {
-	AllowedSolvers   []string
-	ExpectedVersion  string
-	ExpectedSeed     string
-	ExpectedFlags    []string
-	RequireMetadata  bool
-	PublicKey        ed25519.PublicKey
-	RequireSignature bool
+	AllowedSolvers         []string
+	ExpectedVersion        string
+	ExpectedSeed           string
+	ExpectedFlags          []string
+	ExpectedManifestSHA256 string
+	RequireMetadata        bool
+	PublicKey              ed25519.PublicKey
+	RequireSignature       bool
 }
 
 func validateProofLockPolicy(lockPath string, pl *ProofLock, policy ProofLockPolicy) (sigVerified bool, err error) {
@@ -132,12 +135,25 @@ func validateProofLockPolicy(lockPath string, pl *ProofLock, policy ProofLockPol
 		}
 		sigVerified = true
 	}
+	if policy.ExpectedManifestSHA256 != "" && pl.ManifestSHA256 != "" && pl.ManifestSHA256 != policy.ExpectedManifestSHA256 {
+		return false, fmt.Errorf("proof lock %q: manifest_sha256 mismatch: lock=%s expected=%s", lockPath, pl.ManifestSHA256, policy.ExpectedManifestSHA256)
+	}
 	if len(policy.AllowedSolvers) > 0 {
 		base := normalizeBinaryBase(pl.Solver)
 		matched := false
 		for _, allowed := range policy.AllowedSolvers {
 			ab := normalizeBinaryBase(allowed)
-			if ab != "" && matchCanonicalSolver(base, ab) {
+			if ab == "" {
+				continue
+			}
+			if ab == LeanBVSolverName {
+				if base == LeanBVSolverName {
+					matched = true
+					break
+				}
+				continue
+			}
+			if matchCanonicalSolver(base, ab) {
 				matched = true
 				break
 			}
@@ -153,8 +169,11 @@ func validateProofLockPolicy(lockPath string, pl *ProofLock, policy ProofLockPol
 		if len(pl.SolverFlags) == 0 {
 			return false, fmt.Errorf("proof lock %q: policy requires non-empty solver_flags", lockPath)
 		}
-		if pl.SolverSeed == nil {
+		if !IsLeanBVSolver(pl.Solver) && pl.SolverSeed == nil {
 			return false, fmt.Errorf("proof lock %q: policy requires solver_seed", lockPath)
+		}
+		if IsLeanBVSolver(pl.Solver) && pl.LeanProof == nil {
+			return false, fmt.Errorf("proof lock %q: policy requires lean_proof metadata", lockPath)
 		}
 	}
 	if policy.ExpectedVersion != "" && pl.SolverVersion != policy.ExpectedVersion {
@@ -180,7 +199,57 @@ func validateProofLockPolicy(lockPath string, pl *ProofLock, policy ProofLockPol
 			return false, fmt.Errorf("proof lock %q: solver_flags %v do not match policy %v", lockPath, pl.SolverFlags, policy.ExpectedFlags)
 		}
 	}
+	if pl.LeanProof != nil {
+		if err := ValidateLeanAxiomCategoryList(pl.LeanProof.Axioms, true); err != nil {
+			return false, fmt.Errorf("proof lock %q: invalid lean_proof axioms: %w", lockPath, err)
+		}
+	}
 	return sigVerified, nil
+}
+
+func verifyLeanVCFileDigests(lockPath string, matched []matchedProofVC, pl *ProofLock) error {
+	if pl == nil || !IsLeanBVSolver(pl.Solver) {
+		return nil
+	}
+	if pl.LeanProof == nil {
+		return fmt.Errorf("proof lock %q: missing lean_proof metadata", lockPath)
+	}
+	pdir, err := FindLeanProjectDir()
+	if err != nil {
+		return fmt.Errorf("proof lock %q: locate formal/lean for provenance check: %w", lockPath, err)
+	}
+	supportInfo, err := ReadLeanSupportInfo(pdir)
+	if err != nil {
+		return fmt.Errorf("proof lock %q: read Lean support digests: %w", lockPath, err)
+	}
+	if pl.LeanProof.Toolchain != supportInfo.Toolchain {
+		return fmt.Errorf("proof lock %q: lean toolchain mismatch: lock=%q project=%q", lockPath, pl.LeanProof.Toolchain, supportInfo.Toolchain)
+	}
+	if pl.LeanProof.PreludeSHA256 != supportInfo.PreludeSHA256 {
+		return fmt.Errorf("proof lock %q: prelude_sha256 mismatch: lock=%s project=%s", lockPath, pl.LeanProof.PreludeSHA256, supportInfo.PreludeSHA256)
+	}
+	if pl.LeanProof.PreludeCoreSHA256 != "" && pl.LeanProof.PreludeCoreSHA256 != supportInfo.PreludeCoreSHA256 {
+		return fmt.Errorf("proof lock %q: prelude_core_sha256 mismatch: lock=%s project=%s", lockPath, pl.LeanProof.PreludeCoreSHA256, supportInfo.PreludeCoreSHA256)
+	}
+	if pl.LeanProof.CoreSoundnessSHA256 != supportInfo.CoreSoundnessSHA256 {
+		return fmt.Errorf("proof lock %q: core_soundness_sha256 mismatch: lock=%s project=%s", lockPath, pl.LeanProof.CoreSoundnessSHA256, supportInfo.CoreSoundnessSHA256)
+	}
+	if pl.LeanProof.LakefileSHA256 != "" && pl.LeanProof.LakefileSHA256 != supportInfo.LakefileSHA256 {
+		return fmt.Errorf("proof lock %q: lakefile_sha256 mismatch: lock=%s project=%s", lockPath, pl.LeanProof.LakefileSHA256, supportInfo.LakefileSHA256)
+	}
+	if pl.LeanProof.LakeManifestSHA256 != "" && pl.LeanProof.LakeManifestSHA256 != supportInfo.LakeManifestSHA256 {
+		return fmt.Errorf("proof lock %q: lake_manifest_sha256 mismatch: lock=%s project=%s", lockPath, pl.LeanProof.LakeManifestSHA256, supportInfo.LakeManifestSHA256)
+	}
+	for _, m := range matched {
+		_, _, wantSHA, err := RenderLeanBVFile(m.unit, []VC{m.vc})
+		if err != nil {
+			return fmt.Errorf("proof lock %q: render Lean VC for %s/%s: %w", lockPath, m.entry.Func, m.entry.VCID, err)
+		}
+		if m.entry.LeanVCFileSHA256 != wantSHA {
+			return fmt.Errorf("proof lock %q: lean_vc_file_sha256 mismatch for %s/%s", lockPath, m.entry.Func, m.entry.VCID)
+		}
+	}
+	return nil
 }
 
 // VerifyProofLockWithPolicy validates lockPath against cp and enforces policy provenance constraints.
@@ -193,8 +262,11 @@ func VerifyProofLockWithPolicy(cp *checker.CheckedProgram, lockPath string, poli
 		return err
 	}
 	units := EmitProgram(cp)
-	verified, err := matchProofLock(lockPath, units, pl)
+	verified, matched, err := matchProofLock(lockPath, units, pl)
 	if err != nil {
+		return err
+	}
+	if err := verifyLeanVCFileDigests(lockPath, matched, pl); err != nil {
 		return err
 	}
 	for _, u := range units {
@@ -229,18 +301,34 @@ func ApplyProofLock(cp *checker.CheckedProgram, lockPath string) (int, error) {
 // ApplyProofLockWithPolicy behaves like ApplyProofLock while enforcing solver provenance
 // and Ed25519 signature policy plus lightweight self-check refutation/confirmation.
 func ApplyProofLockWithPolicy(cp *checker.CheckedProgram, lockPath string, policy ProofLockPolicy) (int, error) {
-	pl, err := LoadProofLock(lockPath)
+	_, _, applied, err := ApplyProofLockWithPolicyVerified(cp, lockPath, policy)
+	return applied, err
+}
+
+// ApplyProofLockWithPolicyVerified reads lockPath once, validates it against cp and
+// policy, promotes proved arithmetic ops, and returns the verified lock and raw SHA-256.
+func ApplyProofLockWithPolicyVerified(cp *checker.CheckedProgram, lockPath string, policy ProofLockPolicy) (*ProofLock, string, int, error) {
+	raw, err := os.ReadFile(lockPath)
 	if err != nil {
-		return 0, err
+		return nil, "", 0, fmt.Errorf("read proof lock %q: %w", lockPath, err)
+	}
+	rawSum := sha256.Sum256(raw)
+	rawSHA := hex.EncodeToString(rawSum[:])
+	pl, err := LoadProofLockBytes(lockPath, raw)
+	if err != nil {
+		return nil, "", 0, err
 	}
 	sigVerified, err := validateProofLockPolicy(lockPath, pl, policy)
 	if err != nil {
-		return 0, err
+		return nil, "", 0, err
 	}
 	units := EmitProgram(cp)
-	verified, err := matchProofLock(lockPath, units, pl)
+	verified, matched, err := matchProofLock(lockPath, units, pl)
 	if err != nil {
-		return 0, err
+		return nil, "", 0, err
+	}
+	if err := verifyLeanVCFileDigests(lockPath, matched, pl); err != nil {
+		return nil, "", 0, err
 	}
 	selfStatus := make(map[vcKey]SelfCheckStatus, len(verified))
 	for _, u := range units {
@@ -254,7 +342,7 @@ func ApplyProofLockWithPolicy(cp *checker.CheckedProgram, lockPath string, polic
 			}
 			st, detail := SelfCheckVC(u, vc)
 			if st == SelfCheckRefuted {
-				return 0, fmt.Errorf("proof lock %q: self-check refuted %s/%s (%s)", lockPath, u.Name, vc.ID, detail)
+				return nil, "", 0, fmt.Errorf("proof lock %q: self-check refuted %s/%s (%s)", lockPath, u.Name, vc.ID, detail)
 			}
 			selfStatus[k] = st
 		}
@@ -363,7 +451,7 @@ func ApplyProofLockWithPolicy(cp *checker.CheckedProgram, lockPath string, polic
 			})
 		}
 	}
-	return applied, nil
+	return pl, rawSHA, applied, nil
 }
 
 func markCoreStmtsProvedSafe(stmts []checker.CoreStmt, isProved func(ast.Pos, string) bool) {

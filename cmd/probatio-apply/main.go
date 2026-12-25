@@ -26,6 +26,7 @@ type planDocument struct {
 	HasReads       bool
 	Plan           []planOp
 	Witnesses      []rt.PlanWitness
+	ProofMeta      *rt.PlanProofMeta
 }
 
 type planFile struct {
@@ -92,15 +93,21 @@ type policyDoc struct {
 	RequiredTags          []string
 	FlowRequiredTags      map[string][]string
 	FlowConsumedTags      map[string][]string
-	Invariants            []rt.InvariantRule
-	HasSchemas            bool
-	Schemas               map[string]schemaRule
+	Invariants             []rt.InvariantRule
+	HasSchemas             bool
+	Schemas                map[string]schemaRule
+	RequireProofVerifier   string
+	RequireProofLockSHA256 string
+	RequireProofLockSigned bool
+	RequireProofLockKeyID  string
 }
 
 type applyOptions struct {
 	BaseDir            string
 	PolicyPath         string
 	BaselinePolicyPath string
+	ProofLockPath      string
+	ProofLockPubPath   string
 	AllowNoPolicy      bool
 	Rollback           bool
 	CheckOnly          bool
@@ -126,6 +133,12 @@ type applyResult struct {
 	WitnessesUnsupported int      `json:"witnesses_unsupported,omitempty"`
 	InvariantsChecked    int      `json:"invariants_checked,omitempty"`
 	WitnessMermaidFile   string   `json:"witness_mermaid_file,omitempty"`
+	ProofVerifier        string   `json:"proof_verifier,omitempty"`
+	ProofLockSHA256      string   `json:"proof_lock_sha256,omitempty"`
+	ProofVCs             int      `json:"proof_vcs,omitempty"`
+	ProofKernelChecked   bool     `json:"proof_kernel_checked,omitempty"`
+	ProofSignedVerified  bool     `json:"proof_signed_verified,omitempty"`
+	ProofKeyID           string   `json:"proof_key_id,omitempty"`
 	Error                string   `json:"error,omitempty"`
 }
 
@@ -137,6 +150,8 @@ func runCLI(args []string) int {
 	baseDir := "."
 	policyPath := ""
 	baselinePolicyPath := ""
+	proofLockPath := ""
+	proofLockPubPath := ""
 	rollbackOut := ""
 	replayBin := ""
 	replaySHA256 := ""
@@ -182,6 +197,24 @@ func runCLI(args []string) int {
 			baselinePolicyPath = args[i]
 		case strings.HasPrefix(a, "--baseline-policy="):
 			baselinePolicyPath = strings.TrimPrefix(a, "--baseline-policy=")
+		case a == "--proof-lock":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-apply: missing argument for --proof-lock")
+				return 2
+			}
+			i++
+			proofLockPath = args[i]
+		case strings.HasPrefix(a, "--proof-lock="):
+			proofLockPath = strings.TrimPrefix(a, "--proof-lock=")
+		case a == "--proof-lock-pub":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "probatio-apply: missing argument for --proof-lock-pub")
+				return 2
+			}
+			i++
+			proofLockPubPath = args[i]
+		case strings.HasPrefix(a, "--proof-lock-pub="):
+			proofLockPubPath = strings.TrimPrefix(a, "--proof-lock-pub=")
 		case a == "--rollback-out":
 			if i+1 >= len(args) {
 				fmt.Fprintln(os.Stderr, "probatio-apply: missing argument for --rollback-out")
@@ -252,12 +285,18 @@ func runCLI(args []string) int {
 		fmt.Fprintln(os.Stderr, "probatio-apply: --rollback cannot be combined with --rebase or --rebase-after")
 		return 2
 	}
+	if proofLockPubPath != "" && proofLockPath == "" {
+		fmt.Fprintln(os.Stderr, "probatio-apply: --proof-lock-pub requires --proof-lock")
+		return 2
+	}
 	var res applyResult
 	var err error
 	opts := applyOptions{
 		BaseDir:            baseDir,
 		PolicyPath:         policyPath,
 		BaselinePolicyPath: baselinePolicyPath,
+		ProofLockPath:      proofLockPath,
+		ProofLockPubPath:   proofLockPubPath,
 		AllowNoPolicy:      allowNoPolicy,
 		Rollback:           rollbackMode,
 		CheckOnly:          checkOnly,
@@ -309,7 +348,7 @@ func runCLI(args []string) int {
 }
 
 func printUsage(w *os.File) {
-	fmt.Fprintln(w, "Usage: probatio-apply --policy <policy.json> [--baseline-policy <old-policy.json>] [--dir <base-dir>] [--rollback] [--rebase | --rebase-after <prior-or-rollback.json>] [--rollback-out <inverse.json>] [--replay-bin <compiled-bin>] [--replay-sha256 <hex>] [--witness-mermaid-out <file.mmd>] [--check-only] [--allow-no-policy] [--json] <plan.json> [plan2.json ...]")
+	fmt.Fprintln(w, "Usage: probatio-apply --policy <policy.json> [--baseline-policy <old-policy.json>] [--proof-lock <proof.lock.json>] [--proof-lock-pub <pub.json>] [--dir <base-dir>] [--rollback] [--rebase | --rebase-after <prior-or-rollback.json>] [--rollback-out <inverse.json>] [--replay-bin <compiled-bin>] [--replay-sha256 <hex>] [--witness-mermaid-out <file.mmd>] [--check-only] [--allow-no-policy] [--json] <plan.json> [plan2.json ...]")
 }
 
 func writeJSON(w *os.File, v any) {

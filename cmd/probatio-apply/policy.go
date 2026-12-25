@@ -175,6 +175,41 @@ func loadPolicy(path string) (*policyDoc, error) {
 				return nil, err
 			}
 			pol.Invariants = invs
+		case "require_proof_verifier":
+			s, err := expectString(f.Node, "policy.require_proof_verifier")
+			if err != nil {
+				return nil, err
+			}
+			switch s {
+			case "", "z3", "cvc5", "bitwuzla", "yices-smt2", "boolector", rt.LeanBVSolverName:
+			default:
+				return nil, fmt.Errorf("policy.require_proof_verifier %q is not a recognized canonical verifier", s)
+			}
+			pol.RequireProofVerifier = s
+		case "require_proof_lock_sha256":
+			s, err := expectString(f.Node, "policy.require_proof_lock_sha256")
+			if err != nil {
+				return nil, err
+			}
+			if s != "" && !isSHA256Hex(s) {
+				return nil, fmt.Errorf("policy.require_proof_lock_sha256 must be 64 lowercase hex chars")
+			}
+			pol.RequireProofLockSHA256 = s
+		case "require_proof_lock_signed":
+			b, err := expectBool(f.Node, "policy.require_proof_lock_signed")
+			if err != nil {
+				return nil, err
+			}
+			pol.RequireProofLockSigned = b
+		case "require_proof_lock_key_id":
+			s, err := expectString(f.Node, "policy.require_proof_lock_key_id")
+			if err != nil {
+				return nil, err
+			}
+			if s != "" && !rt.IsLowerKeyIDHex(s) {
+				return nil, fmt.Errorf("policy.require_proof_lock_key_id must be 32 lowercase hex chars")
+			}
+			pol.RequireProofLockKeyID = s
 		default:
 			return nil, fmt.Errorf("policy: unknown field %q", f.Key)
 		}
@@ -192,6 +227,18 @@ func checkPolicyMonotonicLock(base, cur *policyDoc) []string {
 	var out []string
 	if base.Deterministic && !cur.Deterministic {
 		out = append(out, "deterministic relaxed from true to false")
+	}
+	if base.RequireProofVerifier != "" && cur.RequireProofVerifier != base.RequireProofVerifier {
+		out = append(out, fmt.Sprintf("require_proof_verifier changed from %q to %q", base.RequireProofVerifier, cur.RequireProofVerifier))
+	}
+	if base.RequireProofLockSHA256 != "" && cur.RequireProofLockSHA256 != base.RequireProofLockSHA256 {
+		out = append(out, fmt.Sprintf("require_proof_lock_sha256 changed from %q to %q", base.RequireProofLockSHA256, cur.RequireProofLockSHA256))
+	}
+	if base.RequireProofLockSigned && !cur.RequireProofLockSigned {
+		out = append(out, "require_proof_lock_signed relaxed from true to false")
+	}
+	if base.RequireProofLockKeyID != "" && cur.RequireProofLockKeyID != base.RequireProofLockKeyID {
+		out = append(out, fmt.Sprintf("require_proof_lock_key_id changed from %q to %q", base.RequireProofLockKeyID, cur.RequireProofLockKeyID))
 	}
 	for f := range cur.AllowedFiles {
 		if !base.AllowedFiles[f] {

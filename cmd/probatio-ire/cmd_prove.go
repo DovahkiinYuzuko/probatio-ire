@@ -8,10 +8,12 @@ import (
 	"path/filepath"
 	"probatio-ire/internal/diag"
 	"probatio-ire/internal/driver"
+	"probatio-ire/internal/manifest"
 	"probatio-ire/internal/prove"
 	"probatio-ire/internal/purity"
 	"probatio-ire/internal/smt"
 	"probatio-ire/internal/witness"
+	"probatio-ire/runtime/rt"
 	"strconv"
 	"strings"
 )
@@ -172,6 +174,12 @@ func cmdProve(args []string) int {
 			fmt.Fprintf(os.Stderr, "probatio-ire prove: build proof lock: %v\n", err)
 			return 1
 		}
+		manifestSHA, err := manifest.DigestJSON(manifest.Build(cp))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "probatio-ire prove: compute manifest_sha256: %v\n", err)
+			return 1
+		}
+		pl.ManifestSHA256 = manifestSHA
 		if proofLockSignKey != "" {
 			priv, _, err := witness.LoadPrivateKey(proofLockSignKey)
 			if err != nil {
@@ -188,7 +196,7 @@ func cmdProve(args []string) int {
 			fmt.Fprintf(os.Stderr, "probatio-ire prove: encode proof lock: %v\n", err)
 			return 1
 		}
-		if err := os.WriteFile(proofLockOut, b, 0644); err != nil {
+		if err := rt.WriteFileAtomic(proofLockOut, b, 0644); err != nil {
 			fmt.Fprintf(os.Stderr, "probatio-ire prove: write proof lock: %v\n", err)
 			return 1
 		}

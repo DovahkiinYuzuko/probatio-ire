@@ -144,29 +144,48 @@ func CheckBaselineManifestBuild(cp *checker.CheckedProgram, baselinePath string)
 	return nil, out
 }
 
-func prepareCheckedProgram(target string, opts CompileOptions, requireMain bool) (*checker.CheckedProgram, *manifest.Manifest, []diag.Diagnostic) {
+func prepareCheckedProgram(target string, opts CompileOptions, requireMain bool) (*checker.CheckedProgram, *manifest.Manifest, *verifiedProofLock, []diag.Diagnostic) {
 	cp, ds := Check(target)
 	if len(ds) > 0 {
-		return nil, nil, ds
+		return nil, nil, nil, ds
 	}
 	prebuiltM, bds := CheckBaselineManifestBuild(cp, opts.BaselineManifest)
 	if len(bds) > 0 {
-		return nil, nil, bds
+		return nil, nil, nil, bds
 	}
+	var vpl *verifiedProofLock
 	if opts.ProofLock != "" {
-		if _, err := smt.ApplyProofLockWithPolicy(cp, opts.ProofLock, opts.ProofLockPolicy); err != nil {
-			return nil, nil, []diag.Diagnostic{{
+		pol := opts.ProofLockPolicy
+		if pol.ExpectedManifestSHA256 == "" {
+			if prebuiltM == nil {
+				prebuiltM = manifest.Build(cp)
+			}
+			mSHA, merr := manifest.DigestJSON(prebuiltM)
+			if merr != nil {
+				return nil, nil, nil, []diag.Diagnostic{{
+					Code:     "E_PROOF_LOCK",
+					Rule:     "proof_lock",
+					Category: diag.CatCodeFix,
+					Message:  fmt.Sprintf("failed to compute manifest_sha256: %v", merr),
+				}}
+			}
+			pol.ExpectedManifestSHA256 = mSHA
+		}
+		pl, rawSHA, _, err := smt.ApplyProofLockWithPolicyVerified(cp, opts.ProofLock, pol)
+		if err != nil {
+			return nil, nil, nil, []diag.Diagnostic{{
 				Code:     "E_PROOF_LOCK",
 				Rule:     "proof_lock",
 				Category: diag.CatCodeFix,
 				Message:  err.Error(),
-				Hint:     "Regenerate proof.lock.json using `probatio-ire prove --solver <z3> --proof-lock-out proof.lock.json <path>`.",
+				Hint:     "Regenerate proof.lock.json using `probatio-ire prove --solver <z3|lean-bv-decide> --proof-lock-out proof.lock.json <path>`.",
 			}}
 		}
+		vpl = &verifiedProofLock{pl: pl, rawSHA: rawSHA}
 	}
 	if requireMain {
 		if _, hasMain := cp.Funcs["main"]; !hasMain {
-			return nil, nil, []diag.Diagnostic{{
+			return nil, nil, nil, []diag.Diagnostic{{
 				Code:     "PIRE501",
 				Rule:     "missing_entry",
 				Category: diag.CatCodeFix,
@@ -176,7 +195,7 @@ func prepareCheckedProgram(target string, opts CompileOptions, requireMain bool)
 			}}
 		}
 	}
-	return cp, prebuiltM, nil
+	return cp, prebuiltM, vpl, nil
 }
 
 func emitCheckedModule(cp *checker.CheckedProgram, prebuiltM *manifest.Manifest) (map[string][]byte, []diag.Diagnostic) {
@@ -213,7 +232,7 @@ func emitCheckedModuleWithOptions(cp *checker.CheckedProgram, opts CompileOption
 }
 
 func prepareModuleWithOptions(target string, opts CompileOptions, requireMain bool) (map[string][]byte, []diag.Diagnostic) {
-	cp, prebuiltM, ds := prepareCheckedProgram(target, opts, requireMain)
+	cp, prebuiltM, _, ds := prepareCheckedProgram(target, opts, requireMain)
 	if len(ds) > 0 {
 		return nil, ds
 	}
@@ -464,7 +483,7 @@ func RunWithOptions(target string, opts RunOptions, stdout, stderr io.Writer) (i
 		}}
 	}
 
-	cp, prebuiltM, ds := prepareCheckedProgram(target, CompileOptions{
+	cp, prebuiltM, vpl, ds := prepareCheckedProgram(target, CompileOptions{
 		ProofLock:        opts.ProofLock,
 		ProofLockPolicy:  opts.ProofLockPolicy,
 		BaselineManifest: opts.BaselineManifest,
@@ -493,6 +512,11 @@ func RunWithOptions(target string, opts RunOptions, stdout, stderr io.Writer) (i
 					Message:         "Core IR interpreter failed: " + err.Error(),
 					DoNotWorkaround: true,
 				}}
+			}
+			if isDryPlan && code == 0 && vpl != nil && opts.PlanOut != "" {
+				if pds := attachProofMetaToPlanFile(opts.PlanOut, vpl); len(pds) > 0 {
+					return 1, pds
+				}
 			}
 			return code, nil
 		}
@@ -546,6 +570,11 @@ func RunWithOptions(target string, opts RunOptions, stdout, stderr io.Writer) (i
 			Category: diag.CatCodeFix,
 			Message:  "failed to run compiled binary: " + err.Error(),
 		}}
+	}
+	if isDryPlan && vpl != nil && opts.PlanOut != "" {
+		if pds := attachProofMetaToPlanFile(opts.PlanOut, vpl); len(pds) > 0 {
+			return 1, pds
+		}
 	}
 	return 0, nil
 }
