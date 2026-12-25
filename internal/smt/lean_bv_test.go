@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"probatio-ire/internal/ast"
 	"probatio-ire/internal/checker"
@@ -142,10 +143,25 @@ func TestParseAndValidateLeanAxioms(t *testing.T) {
 	}
 }
 
-func TestLeanBVEndToEndSamplesAndTamperRejection(t *testing.T) {
+func requireLeanToolchain(t *testing.T) {
+	t.Helper()
+	requireLean := os.Getenv("PROBATIO_REQUIRE_LEAN") == "1"
 	if _, err := FindLeanProjectDir(); err != nil {
+		if requireLean {
+			t.Fatalf("PROBATIO_REQUIRE_LEAN=1 but formal/lean not available: %v", err)
+		}
 		t.Skipf("formal/lean not available: %v", err)
 	}
+	if _, err := exec.LookPath("lake"); err != nil {
+		if requireLean {
+			t.Fatalf("PROBATIO_REQUIRE_LEAN=1 but lake binary not found in PATH: %v", err)
+		}
+		t.Skipf("lake binary not found in PATH: %v", err)
+	}
+}
+
+func TestLeanBVEndToEndSamplesAndTamperRejection(t *testing.T) {
+	requireLeanToolchain(t)
 	samples := []struct {
 		name string
 		src  string
@@ -342,9 +358,7 @@ fn midpoint(a: int, b: int) -> int {
 }
 
 func TestLeanBVRefutesOverflowAndMatchesSMTSdivZero(t *testing.T) {
-	if _, err := FindLeanProjectDir(); err != nil {
-		t.Skipf("formal/lean not available: %v", err)
-	}
+	requireLeanToolchain(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 
@@ -445,9 +459,7 @@ func TestLeanBVHelperTransitiveClosureAndMulOkTimeoutAndTagProofs(t *testing.T) 
 		}
 	}
 
-	if _, err := FindLeanProjectDir(); err != nil {
-		t.Skipf("formal/lean not available: %v", err)
-	}
+	requireLeanToolchain(t)
 
 	// 2. 128-bit mul_ok timing (bounded PROVED) and timeout behavior (UNVERIFIED, no hang).
 	t.Run("mul_ok_timing_and_timeout", func(t *testing.T) {

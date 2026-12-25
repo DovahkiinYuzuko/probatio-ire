@@ -601,3 +601,246 @@ jobs:
         env:
           PROBATIO_IRE_BIN: ${{ runner.temp }}/probatio-ire
         run: uv run pytest -v
+
+  lean-verify:
+    name: Lean 4 formal verification & paranoid check
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: false
+
+      - name: Resolve Go build cache path
+        id: go-cache-path
+        shell: bash
+        run: echo "dir=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Go build cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.go-cache-path.outputs.dir }}
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', '**/*.go') }}
+          restore-keys: |
+            go-build-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Read Lean toolchain from formal/lean/lean-toolchain
+        id: lean-tc
+        shell: bash
+        run: |
+          set -euo pipefail
+          tc="$(tr -d '[:space:]' < formal/lean/lean-toolchain)"
+          [ -n "$tc" ] || { echo "ERROR: formal/lean/lean-toolchain is empty" >&2; exit 1; }
+          echo "toolchain=${tc}" >> "$GITHUB_OUTPUT"
+          echo "Using Lean toolchain: ${tc}"
+
+      - name: Install bubblewrap for lake check sandbox
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          which bwrap
+
+      - name: Cache elan toolchains and Lake build cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.elan
+            formal/lean/.lake
+          key: lean-${{ runner.os }}-${{ runner.arch }}-${{ steps.lean-tc.outputs.toolchain }}-${{ hashFiles('formal/lean/lakefile.toml', 'formal/lean/lake-manifest.json', 'formal/lean/Probatio.lean', 'formal/lean/Probatio/**/*.lean') }}
+          restore-keys: |
+            lean-${{ runner.os }}-${{ runner.arch }}-${{ steps.lean-tc.outputs.toolchain }}-
+
+      - name: Install elan and pinned Lean toolchain
+        shell: bash
+        env:
+          LEAN_TOOLCHAIN: ${{ steps.lean-tc.outputs.toolchain }}
+        run: |
+          set -euo pipefail
+          if [ ! -x "$HOME/.elan/bin/elan" ]; then
+            curl -sSf https://elan.lean-lang.org/elan-init.sh | sh -s -- --default-toolchain none -y
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
+          "$HOME/.elan/bin/elan" override set --path formal/lean "$LEAN_TOOLCHAIN" || true
+          (cd formal/lean && "$HOME/.elan/bin/lean" --version && "$HOME/.elan/bin/lake" --version)
+
+      - name: Check forbidden Lean syntax
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          root = pathlib.Path("formal/lean")
+          forbidden = re.compile(r"\bsorry\b|\badmit\b|^\s*axiom\s|\bnative_decide\b|\bunsafe\b|@\[extern|@\[implemented_by", re.M)
+          errors = []
+          checked = 0
+          for p in sorted(root.rglob("*.lean")):
+              if ".lake" in p.parts:
+                  continue
+              checked += 1
+              text = p.read_text(encoding="utf-8")
+              for m in forbidden.finditer(text):
+                  line = text.count("\n", 0, m.start()) + 1
+                  errors.append(f"{p}:{line}: forbidden construct {m.group(0)!r}")
+          if checked == 0:
+              print("ERROR: no .lean files found under formal/lean", file=sys.stderr)
+              sys.exit(1)
+          if errors:
+              print("\n".join(errors), file=sys.stderr)
+              sys.exit(1)
+          print(f"OK: checked {checked} .lean file(s); no forbidden constructs found")
+          PY
+
+      - name: Build formal/lean
+        working-directory: formal/lean
+        run: lake build
+
+      - name: Verify CoreBVSoundness uses only standard 3 axioms
+        working-directory: formal/lean
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, subprocess, sys
+
+          src = pathlib.Path("Probatio/CoreBVSoundness.lean").read_text(encoding="utf-8")
+          scope_stack = []
+          theorems = []
+          in_block_comment = 0
+          for raw in src.splitlines():
+              cleaned = []
+              i = 0
+              while i < len(raw):
+                  if in_block_comment > 0:
+                      if raw[i:i+2] == "/-":
+                          in_block_comment += 1
+                          i += 2
+                      elif raw[i:i+2] == "-/":
+                          in_block_comment -= 1
+                          i += 2
+                      else:
+                          i += 1
+                      continue
+                  if raw[i:i+2] == "/-":
+                      in_block_comment += 1
+                      i += 2
+                      continue
+                  if raw[i:i+2] == "--":
+                      break
+                  cleaned.append(raw[i])
+                  i += 1
+              line = "".join(cleaned).strip()
+              if not line:
+                  continue
+              m_ns = re.match(r"^namespace\s+([A-Za-z0-9_.]+)$", line)
+              if m_ns:
+                  scope_stack.append(("ns", m_ns.group(1)))
+                  continue
+              if re.match(r"^(?:mutual|section)(?:\s|$)", line):
+                  scope_stack.append(("other", None))
+                  continue
+              m_end = re.match(r"^end(?:\s+([A-Za-z0-9_.]+))?$", line)
+              if m_end and scope_stack:
+                  end_name = m_end.group(1)
+                  kind, name = scope_stack[-1]
+                  if end_name is None or (kind == "ns" and (name == end_name or name.endswith("." + end_name))):
+                      scope_stack.pop()
+                  continue
+              m_thm = re.match(r"^(?:theorem|lemma)\s+([A-Za-z0-9_]+)\b", line)
+              if m_thm:
+                  ns_parts = [name for kind, name in scope_stack if kind == "ns"]
+                  full = ".".join(ns_parts + [m_thm.group(1)])
+                  theorems.append(full)
+
+          if not theorems:
+              print("ERROR: no theorems extracted from CoreBVSoundness.lean", file=sys.stderr)
+              sys.exit(1)
+
+          stdin = "import Probatio.CoreBVSoundness\n" + "\n".join(f"#print axioms {t}" for t in theorems) + "\n"
+          proc = subprocess.run(["lake", "env", "lean", "--stdin"], input=stdin, text=True, capture_output=True)
+          if proc.returncode != 0:
+              print(proc.stdout, file=sys.stderr)
+              print(proc.stderr, file=sys.stderr)
+              sys.exit(proc.returncode)
+
+          out = proc.stdout + "\n" + proc.stderr
+          allowed = {"propext", "Classical.choice", "Quot.sound"}
+          deps_re = re.compile(r"'([^']+)'\s+depends on axioms:\s*\[([^\]]*)\]")
+          none_re = re.compile(r"'([^']+)'\s+does not depend on any axioms")
+          parsed = {}
+          for m in deps_re.finditer(out):
+              name = m.group(1).strip()
+              body = m.group(2).strip()
+              parsed[name] = [x.strip() for x in body.split(",") if x.strip()] if body else []
+          for m in none_re.finditer(out):
+              parsed[m.group(1).strip()] = []
+
+          errors = []
+          for t in theorems:
+              if t not in parsed:
+                  errors.append(f"missing #print axioms output for {t}")
+                  continue
+              bad = [ax for ax in parsed[t] if ax not in allowed]
+              if bad:
+                  errors.append(f"{t} uses disallowed axioms: {bad}")
+          if errors:
+              print("\n".join(errors), file=sys.stderr)
+              sys.exit(1)
+          print(f"OK: verified {len(theorems)} theorem(s) in Probatio.CoreBVSoundness use only standard 3 axioms")
+          PY
+
+      - name: Run lake check --paranoid on pure-kernel CoreBVSoundness target
+        shell: bash
+        run: |
+          set -euo pipefail
+          CORE_DIR="${RUNNER_TEMP}/probatio-lean-core-check"
+          rm -rf "$CORE_DIR"
+          mkdir -p "$CORE_DIR/Probatio"
+          cp formal/lean/lean-toolchain "$CORE_DIR/"
+          cp formal/lean/lake-manifest.json "$CORE_DIR/"
+          cp formal/lean/Probatio/Prelude.lean "$CORE_DIR/Probatio/"
+          cp formal/lean/Probatio/CoreBVSoundness.lean "$CORE_DIR/Probatio/"
+          cat > "$CORE_DIR/lakefile.toml" <<'EOF'
+          name = "probatio_core_check"
+          defaultTargets = ["ProbatioCore"]
+
+          [[lean_lib]]
+          name = "ProbatioCore"
+          roots = ["Probatio.Prelude", "Probatio.CoreBVSoundness"]
+          EOF
+          (cd "$CORE_DIR" && lake build ProbatioCore && lake check --paranoid --json | tee "${RUNNER_TEMP}/lake-check-core.json")
+          {
+            echo "### lake check --paranoid (ProbatioCore)"
+            echo '```json'
+            cat "${RUNNER_TEMP}/lake-check-core.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Probe lake check --paranoid on full Probatio (includes Samples with _native.bv_decide)
+        continue-on-error: true
+        working-directory: formal/lean
+        shell: bash
+        run: |
+          set -uo pipefail
+          lake check --paranoid --json > "${RUNNER_TEMP}/lake-check-full.json" 2>&1
+          ec=$?
+          {
+            echo "### lake check --paranoid (full Probatio, exit=${ec})"
+            echo '```json'
+            tail -n 200 "${RUNNER_TEMP}/lake-check-full.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "${RUNNER_TEMP}/lake-check-full.json"
+          exit "$ec"
+
+      - name: Run Go Lean integration tests (required)
+        env:
+          PROBATIO_REQUIRE_LEAN: "1"
+        run: go test -v -count=1 ./internal/smt -run "TestLeanBV|TestParseAndValidateLeanAxioms|TestRenderLeanBVFile|TestFormalLeanContainsNoSorryAdmitOrAxiom"
